@@ -134,3 +134,6 @@ pro-shots/
 /*.exe
 /*.zip
 /.claude/
+
+# whisper 模型下载缓存（运行时生成，勿提交）
+/voice_models/

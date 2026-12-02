@@ -1259,7 +1259,19 @@ def _fast_probe_record_video_in_chat_attach(
 
 @router.get("/api/chat/avatar", summary="获取联系人头像")
 @router.head("/api/chat/avatar", include_in_schema=False)
-async def get_chat_avatar(username: str, account: Optional[str] = None, source: str = "auto"):
+def get_chat_avatar(username: str, account: Optional[str] = None, source: str = "auto"):
+    # NOTE: deliberately `def`, not `async def`.
+    #
+    # Apart from one remote download (now a plain blocking call) the whole body
+    # is filesystem + sqlite + WCDB realtime broker work. Under `async def`
+    # FastAPI ran that on the event loop, so one avatar request stalled every
+    # other endpoint. Opening a chat list fires hundreds of avatar requests in
+    # a burst (measured: 345 within one minute at ~120ms each), which serialised
+    # into tens of seconds and made `/api/chat/sessions` fail in the UI with
+    # "Failed to fetch".
+    #
+    # As a plain `def`, Starlette dispatches it to its threadpool where blocking
+    # is expected and calls run in parallel.
     if not username:
         raise HTTPException(status_code=400, detail="Missing username.")
     account_dir = _resolve_account_dir(account)
@@ -1514,8 +1526,7 @@ async def get_chat_avatar(username: str, account: Optional[str] = None, source: 
         lm0 = str((url_entry or {}).get("last_modified") or "").strip()
         try:
             trace("remote-download:start", hasEtag=bool(etag0), hasLastModified=bool(lm0))
-            payload, ct, etag_new, lm_new, not_modified = await asyncio.to_thread(
-                _download_remote_avatar,
+            payload, ct, etag_new, lm_new, not_modified = _download_remote_avatar(
                 remote_url,
                 etag=etag0,
                 last_modified=lm0,
