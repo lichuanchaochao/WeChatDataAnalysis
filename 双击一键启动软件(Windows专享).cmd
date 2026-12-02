@@ -16,8 +16,7 @@ if exist "%APP_EXE%" goto run_installed
 if exist "%ALT_EXE%" goto run_unpacked
 
 REM 2. Source checkout
-echo Starting local backend and UI...
-goto pick_python
+goto run_source
 
 :run_installed
 echo Found installed desktop build, opening...
@@ -29,38 +28,24 @@ echo Found local packaged build, opening...
 start "" "%ALT_EXE%"
 exit /b 0
 
-:pick_python
-set "PYTHON_CMD="
-if exist ".venv\Scripts\python.exe" set "PYTHON_CMD=.venv\Scripts\python.exe"
-if not defined PYTHON_CMD (
-    where uv >nul 2>nul
-    if not errorlevel 1 set "PYTHON_CMD=uv run python"
-)
-if not defined PYTHON_CMD (
-    where python >nul 2>nul
-    if not errorlevel 1 set "PYTHON_CMD=python"
-)
-if not defined PYTHON_CMD (
-    echo [ERROR] Python or uv not found. Install Python 3.11 first.
-    pause
-    exit /b 1
-)
+:run_source
+echo Starting local backend and UI...
 
-REM 3. Prefer the checkout src/ over the copy uv puts in .venv
-if exist "src\wechat_decrypt_tool" set "PYTHONPATH=%~dp0src;%PYTHONPATH%"
-
-REM 4. Hint about native core only; main.py discovers it itself
-if not defined WCE_NATIVE_CORE_SOURCE_DIR if not exist "%LOCALAPPDATA%\WeChatDataAnalysis\source-native-core" (
-    echo [HINT] native core not found. Run once:
-    echo        cd desktop
-    echo        npm ci
-    echo        npm run dev
-)
-
-%PYTHON_CMD% main.py
+REM The backend is launched DETACHED (via WMI) so that closing this window
+REM does not kill the service. This was the cause of "Failed to fetch"
+REM everywhere: the window closed, Windows took the child python with it.
+powershell -NoProfile -ExecutionPolicy Bypass -File "tools\dev\start-backend.ps1" -Detached -OpenBrowser
 
 if errorlevel 1 (
     echo.
-    echo [EXITED] See the errors above. Press any key to close.
+    echo [EXITED] Backend failed to start. See output\logs\ for details.
     pause >nul
+    exit /b 1
 )
+
+echo.
+echo Backend is running in the background. This window can be closed.
+echo   stop:   tools\dev\start-backend.ps1 -Stop
+echo   status: tools\dev\start-backend.ps1 -Status
+echo.
+timeout /t 6 >nul

@@ -123,24 +123,43 @@ if ($Port -ne 10392) { $env:WECHAT_TOOL_PORT = "$Port" }
 New-Item -ItemType Directory -Force -Path (Split-Path $outLog) | Out-Null
 
 if ($Detached) {
-    # 关键：用 Start-Process 创建独立进程，不随当前窗口退出
-    $proc = Start-Process -FilePath $pythonExe `
-        -ArgumentList 'main.py' `
-        -WorkingDirectory $repoRoot `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $outLog `
-        -RedirectStandardError $errLog `
-        -PassThru
-    $proc.Id | Set-Content $pidFile -Encoding ascii
-    Write-Host "[dev] backend started detached pid=$($proc.Id)" -ForegroundColor Green
-    Write-Host "[dev] stdout: $outLog"
-    Write-Host "[dev] stderr: $errLog"
+    # 关键：必须创建"没有父进程"的独立进程，否则父 PowerShell 一退出
+    # （关窗口 / 命令行结束），Windows 会连带终止子进程树 —— 这正是用户
+    # 那 71 秒后服务消失、所有接口 Failed to fetch 的原因。
+    #
+    # Start-Process 仍会建立父子关系，实测杀父后子进程一起死。改用 WMI
+    # Win32_Process.Create：WMI 服务（WmiPrvSE.exe）代为创建，父进程是 WMI
+    # 宿主而非当前 shell，因此不受当前控制台生命周期影响。
+    #
+    # 同时不用 -RedirectStandardOutput/Error：那会架管道，父进程一退管道
+    # 即断，uvicorn 写日志报错后进程会死。main.py 自己会写
+    # output/logs/<date>/*_wechat_tool.log，足够排查。
 
-    # 等健康检查
+    $cmdLine = '"{0}" main.py' -f $pythonExe
+    Write-Host "[dev] launching via WMI: $cmdLine"
+
+    $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine      = $cmdLine
+        CurrentDirectory = $repoRoot
+    }
+    if ($created.ReturnValue -ne 0) {
+        Write-Host "[dev] WMI Create failed, ReturnValue=$($created.ReturnValue)" -ForegroundColor Red
+        exit 1
+    }
+    $backendPid = [int]$created.ProcessId
+    $backendPid | Set-Content $pidFile -Encoding ascii
+    Write-Host "[dev] backend started detached pid=$backendPid (parent = WMI host)" -ForegroundColor Green
+
+    # 等健康检查。冷启动要加载 AI 组件 + native-core 校验，实测 6-30 秒，
+    # 给足 60 秒；期间进程若已退出则立即失败并提示看日志。
     $ok = $false
-    for ($i = 0; $i -lt 40; $i++) {
+    for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep -Milliseconds 500
-        if ($proc.HasExited) { break }
+        $alive = Get-Process -Id $backendPid -ErrorAction SilentlyContinue
+        if (-not $alive) {
+            Write-Host "[dev] backend exited early (pid $backendPid gone)" -ForegroundColor Red
+            break
+        }
         try {
             $null = Invoke-RestMethod "http://127.0.0.1:$Port/api/health" -TimeoutSec 2
             $ok = $true; break
@@ -148,10 +167,13 @@ if ($Detached) {
     }
     if ($ok) {
         Write-Host "[dev] health OK -> http://127.0.0.1:$Port" -ForegroundColor Green
+        Write-Host "[dev] 关闭本窗口不影响服务；停止用: .\tools\dev\start-backend.ps1 -Stop"
         if ($OpenBrowser) { Start-Process "http://127.0.0.1:$Port" }
     } else {
-        Write-Host "[dev] backend failed to become healthy. Last stderr:" -ForegroundColor Red
-        if (Test-Path $errLog) { Get-Content $errLog -Tail 25 }
+        Write-Host "[dev] backend did not become healthy. Recent app log:" -ForegroundColor Red
+        $todayLog = Get-ChildItem (Join-Path $repoRoot 'output\logs') -Recurse -Filter '*_wechat_tool.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($todayLog) { Get-Content $todayLog.FullName -Tail 20 -Encoding UTF8 }
         exit 1
     }
 } else {
