@@ -10,11 +10,21 @@
 
 import multiprocessing
 import os
+import sys
 from pathlib import Path
 
 # Keep standalone/frozen launches safe when scanner code uses multiprocessing.
 if __name__ == "__main__":
     multiprocessing.freeze_support()
+
+# Prefer the checkout's `src/` over any copy bundled into `.venv` by
+# `uv sync --no-editable`. Without this, editing `src/` has no effect until the
+# package is reinstalled, which is a confusing trap during development.
+_REPO_SRC = Path(__file__).resolve().parent / "src"
+if _REPO_SRC.is_dir() and not getattr(sys, "frozen", False):
+    _src_str = os.fspath(_REPO_SRC)
+    if _src_str not in sys.path:
+        sys.path.insert(0, _src_str)
 
 import uvicorn
 
@@ -42,6 +52,12 @@ def main():
     print("微信解密工具 API 服务")
     print("=" * 60)
     print("正在启动服务...")
+    try:
+        import wechat_decrypt_tool as _pkg
+
+        print(f"代码来源: {Path(_pkg.__file__).resolve()}")
+    except Exception:
+        pass
     if port_source == "env":
         print("端口来源: 环境变量 WECHAT_TOOL_PORT")
     elif port_source == "settings":

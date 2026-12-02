@@ -1592,6 +1592,45 @@ def _native_core_broker_name() -> str:
     )
 
 
+def _scan_source_native_core_cache(root: Path, library_name: str) -> Path | None:
+    """Return the newest `<root>/<version>/native-core` that actually holds the client library.
+
+    `desktop/scripts/*` downloads the pinned installer into this cache on the
+    first `npm run dev`, so a plain `python main.py` should find it without the
+    caller having to export `WCE_NATIVE_CORE_SOURCE_DIR`. Version directory
+    names embed a build hash and change with every upstream pin, so they are
+    discovered rather than hardcoded.
+    """
+
+    try:
+        if not root.is_dir():
+            return None
+        version_dirs = [d for d in root.iterdir() if d.is_dir()]
+    except OSError:
+        return None
+
+    candidates = [d / "native-core" for d in version_dirs]
+    candidates.extend(version_dirs)  # tolerate a flat layout
+
+    def _mtime(path: Path) -> float:
+        try:
+            return path.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    usable = [c for c in candidates if _safe_is_file(c / library_name)]
+    if not usable:
+        return None
+    return max(usable, key=_mtime)
+
+
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
+
+
 def _native_core_entrypoint_directory() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent / "native"
@@ -1604,6 +1643,7 @@ def _native_core_entrypoint_directory() -> Path:
                 raise NativeCoreComponentMissingError(
                     f"Configured source native-core directory is invalid: {configured}"
                 ) from exc
+        library_name = _native_library_name()
         if sys.platform == "darwin":
             mac_local = Path(__file__).resolve().parent / "native" / "macos" / "native-core"
             if (mac_local / "libwechatdb_client.dylib").is_file():
@@ -1611,6 +1651,18 @@ def _native_core_entrypoint_directory() -> Path:
             mac_cache = Path.home() / "Library" / "Caches" / "WeChatDataAnalysis" / "source-native-core" / "macos-source-runtime-20260809-71122b5b-8e355001-6b3f55102cee" / "native-core"
             if (mac_cache / "libwechatdb_client.dylib").is_file():
                 return mac_cache
+        elif sys.platform == "win32":
+            # `desktop/scripts/ensure-source-native-core.cjs` unpacks the pinned
+            # installer here on the first `npm run dev`; reuse it so a source
+            # checkout can start with `python main.py` alone.
+            local_appdata = str(os.environ.get("LOCALAPPDATA", "") or "").strip()
+            if local_appdata:
+                windows_cache = _scan_source_native_core_cache(
+                    Path(local_appdata) / "WeChatDataAnalysis" / "source-native-core",
+                    library_name,
+                )
+                if windows_cache is not None:
+                    return windows_cache
     return Path(__file__).resolve().parent / "native"
 
 
