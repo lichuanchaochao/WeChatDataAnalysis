@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -11,6 +12,26 @@ from ..platform_support import is_windows, runtime_capabilities
 from .wechat_detection import check_wechat_status
 
 router = APIRouter()
+
+# `img_helper` injects a DLL into the running WeChat process (`LoadLibrary` +
+# `InitImgHelper(pid)`). `开发维护手册.md:203-205` forbids exactly that, the
+# feature has no remaining UI entry point, and it is the most detectable thing
+# this project can do to WeChat. Kept behind an explicit, opt-in unlock so a
+# stray API call cannot enable it; nothing enables it by default.
+_IMG_HELPER_UNLOCK_ENV = "WECHAT_TOOL_ALLOW_IMG_HELPER_HOOK"
+_IMG_HELPER_LOCKED_REASON = (
+    "大图下载 Hook 会向微信进程注入 DLL，属于本项目明确禁止的注入/Hook 行为，默认锁定。"
+    f"确需调试请设置环境变量 {_IMG_HELPER_UNLOCK_ENV}=1 后重启后端。"
+)
+
+
+def _img_helper_unlocked() -> bool:
+    return str(os.environ.get(_IMG_HELPER_UNLOCK_ENV, "") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
 
 @router.get("/api/system/platform", summary="获取当前平台与功能能力")
@@ -75,7 +96,12 @@ async def pick_directory(title: str = "请选择目录", initial_dir: str = ""):
 
 @router.get("/api/system/img_helper/status", summary="获取大图下载辅助插件状态")
 async def get_img_helper_status():
-    return {"supported": is_windows(), "enabled": IMG_HELPER.is_enabled if is_windows() else False}
+    return {
+        "supported": is_windows() and _img_helper_unlocked(),
+        "enabled": (IMG_HELPER.is_enabled if is_windows() else False) and _img_helper_unlocked(),
+        "unlocked": _img_helper_unlocked(),
+        "disabledReason": None if _img_helper_unlocked() else _IMG_HELPER_LOCKED_REASON,
+    }
 
 
 class ImgHelperToggleRequest(BaseModel):
@@ -87,6 +113,15 @@ async def toggle_img_helper(req: ImgHelperToggleRequest):
     if not req.enabled:
         IMG_HELPER.disable()
         return {"status": "success", "supported": is_windows(), "enabled": False}
+
+    # Enabling injects a DLL into the running WeChat process. That is exactly
+    # what `开发维护手册.md:203-205` forbids (不注入进程 / 不 Hook 内存), the
+    # feature is no longer referenced by the UI, and it is the most likely
+    # thing to be flagged by WeChat's own risk control. Keep the endpoint so
+    # existing installations do not get a 404, but require an explicit opt-in
+    # env var instead of a single API call.
+    if not _img_helper_unlocked():
+        raise HTTPException(status_code=403, detail=_IMG_HELPER_LOCKED_REASON)
 
     if not is_windows():
         raise HTTPException(status_code=400, detail="自动下载大图 Hook 仅支持 Windows。")

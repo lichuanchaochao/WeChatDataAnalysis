@@ -102,7 +102,16 @@ class MEMORY_BASIC_INFORMATION(ctypes.Structure):
 
 # 打开目标进程
 def open_process(pid):
-    return ctypes.windll.kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
+    # Read-only access. We never write to WeChat's memory, and asking for
+    # PROCESS_ALL_ACCESS (0x1F0FFF) makes anti-cheat / EDR software treat this
+    # as a potential process tamperer. `read_bytes_from_pid` below already uses
+    # the same minimal mask, so this also removes an inconsistency.
+    #
+    # Returns 0 on failure (not an exception) because existing callers do
+    # `if not process_handle` / pass the handle straight into
+    # ReadProcessMemory, which already reports the failure.
+    access = PROCESS_VM_READ | PROCESS_QUERY_INFORMATION
+    return ctypes.windll.kernel32.OpenProcess(access, False, pid)
 
 
 # 读取目标进程内存
