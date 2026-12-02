@@ -2,6 +2,7 @@
 
 import mimetypes
 import os
+import sys
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -237,6 +238,78 @@ class _SPAStaticFiles(StaticFiles):
             return self._apply_cache_headers("index.html", FileResponse(str(self._fallback_index)))
 
 
+def _frontend_ui_candidates() -> list[Path]:
+    """Ordered Nuxt output locations to probe, best-effort.
+
+    `WECHAT_TOOL_UI_DIR` stays first so packaged desktop builds and explicit
+    overrides keep winning.  Everything after it exists because
+    `Path(__file__).resolve().parents[2]` only reaches the repo root when the
+    package is imported straight from `src/`.  `uv sync --no-editable` (the
+    documented dev install) copies the package into `.venv/Lib/site-packages`,
+    where `parents[2]` is `.venv/Lib` and the UI silently went unmounted.
+    """
+
+    candidates: list[Path] = []
+
+    ui_dir_env = os.environ.get("WECHAT_TOOL_UI_DIR", "").strip()
+    if ui_dir_env:
+        candidates.append(Path(ui_dir_env))
+
+    package_dir = Path(__file__).resolve().parent
+
+    # Source-tree layout: <repo>/src/wechat_decrypt_tool/api.py
+    candidates.append(package_dir.parents[1] / "frontend" / ".output" / "public")
+    # Checked-in desktop copy of the generated UI.
+    candidates.append(package_dir.parents[1] / "desktop" / "resources" / "ui")
+
+    # Walk up from wherever this module actually lives, so a non-editable
+    # install inside <repo>/.venv/Lib/site-packages still finds the repo.
+    for ancestor in package_dir.parents:
+        candidates.append(ancestor / "frontend" / ".output" / "public")
+        candidates.append(ancestor / "desktop" / "resources" / "ui")
+    # The interpreter itself: <repo>/.venv/Scripts/python.exe
+    try:
+        executable_dir = Path(sys.executable).resolve().parent
+        for ancestor in (executable_dir, *executable_dir.parents):
+            candidates.append(ancestor / "frontend" / ".output" / "public")
+            candidates.append(ancestor / "desktop" / "resources" / "ui")
+    except Exception:
+        pass
+    # The current working directory: `uv run main.py` from the repo root.
+    try:
+        cwd = Path.cwd().resolve()
+        for ancestor in (cwd, *cwd.parents):
+            candidates.append(ancestor / "frontend" / ".output" / "public")
+            candidates.append(ancestor / "desktop" / "resources" / "ui")
+    except Exception:
+        pass
+
+    # PyInstaller bundle / packaged desktop payload.
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        candidates.append(Path(bundle_root) / "ui")
+        candidates.append(Path(bundle_root) / "frontend" / ".output" / "public")
+    try:
+        executable_dir = Path(sys.executable).resolve().parent
+        candidates.append(executable_dir / "ui")
+        candidates.append(executable_dir.parent / "ui")
+    except Exception:
+        pass
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for candidate in candidates:
+        try:
+            key = os.path.normcase(os.fspath(candidate))
+        except Exception:
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
 def _maybe_mount_frontend() -> None:
     """Serve the generated Nuxt static site at `/` if present.
 
@@ -244,26 +317,28 @@ def _maybe_mount_frontend() -> None:
     http://127.0.0.1:<port>/ from the same backend that serves `/api/*`.
     """
 
-    ui_dir_env = os.environ.get("WECHAT_TOOL_UI_DIR", "").strip()
-
-    candidates: list[Path] = []
-    if ui_dir_env:
-        candidates.append(Path(ui_dir_env))
-
-    # Repo default: `frontend/.output/public` after `npm --prefix frontend run generate`.
-    repo_root = Path(__file__).resolve().parents[2]
-    candidates.append(repo_root / "frontend" / ".output" / "public")
+    candidates = _frontend_ui_candidates()
 
     ui_dir: Path | None = None
+    tried: list[str] = []
     for p in candidates:
         try:
             if (p / "index.html").is_file():
                 ui_dir = p
                 break
+            tried.append(str(p))
         except Exception:
-            continue
+            tried.append(str(p))
 
     if not ui_dir:
+        # Silent failures here look like a working backend that serves 404 at
+        # `/`, which is very hard to diagnose.  Say what was probed.
+        logger.warning(
+            "No frontend UI found; `/` will return 404. Set WECHAT_TOOL_UI_DIR to "
+            "`frontend/.output/public`. Probed %d path(s): %s",
+            len(tried),
+            ", ".join(tried[:12]) + (" ..." if len(tried) > 12 else ""),
+        )
         return
 
     try:

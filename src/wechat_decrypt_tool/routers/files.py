@@ -82,6 +82,38 @@ def _format_size(size_bytes: int) -> str:
     return f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
+def _payload_title(raw: Any) -> str:
+    """Real file name from `message_fts.payload_json`.
+
+    `message_meta.text` / `message_fts.text` is the tokenized FTS body: one
+    space per character, and `content` + `title` concatenated with a newline
+    (see `chat_search_index._build_worker`). Running it through
+    `_clean_fts_filename` therefore yields a doubled name and every disk
+    lookup misses. The parsed title lives in `payload_json` and is exact.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+    except Exception:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return str(data.get("title") or "").strip()
+
+
+def _chat_file_is_on_disk(file_map: dict[str, Path], filename: str) -> bool:
+    """Dict-only existence check, without touching the filesystem.
+
+    `_build_disk_indexes` walks the whole `msg/file` tree up front, so a file
+    that is really on disk is already a key of `file_map`. This is used for the
+    summary counters, which need every row, so it must stay free.
+    """
+    fn = str(filename or "").strip().lower()
+    return bool(fn) and fn in file_map
+
+
 def _clean_fts_filename(text: str) -> str:
     s = str(text or "").strip()
     # If characters are single-spaced (like FTS segmented text), condense them
@@ -259,27 +291,57 @@ async def list_unified_files(
     if source in ("all", "chat"):
         index_db_path = account_dir / "chat_search_index.db"
         if index_db_path.exists():
+            conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(str(index_db_path))
                 conn.row_factory = sqlite3.Row
-                # Select files, videos, voices
+                # Select files, videos, voices.
+                # `payload_json` carries the parsed message (and therefore the
+                # real `title`); `text` is only the tokenized FTS body and must
+                # not be used to rebuild a file name. See `_payload_title`.
+                #
+                # Older indexes are still accepted as ready by
+                # `chat_search_index._index_ready` (a `schema_version is None`
+                # index is not rebuilt), so `message_fts` may predate
+                # `payload_json` (v4), `server_id` or `sender_username`. Asking
+                # for a missing column raises, the `except` below swallows it
+                # and the whole list comes back empty -- worse than the bug this
+                # replaced -- so every optional column is probed and aliased.
+                #
+                # Rows are read by name (`conn.row_factory = sqlite3.Row`), so
+                # the `NULL AS <name>` aliases keep the accessors below valid.
+                fts_columns = {
+                    str(col[1] or "").lower()
+                    for col in conn.execute("PRAGMA table_info(message_fts)")
+                }
+
+                def _fts_col(name: str) -> str:
+                    return name if name in fts_columns else f"NULL AS {name}"
+
                 query = (
-                    "SELECT rowid, text, username, render_type, create_time, local_id, server_id, sender_username "
-                    "FROM message_meta WHERE render_type IN ('file', 'video', 'voice') "
-                    "ORDER BY create_time DESC"
+                    f"SELECT rowid, text, {_fts_col('payload_json')}, username, render_type, "
+                    f"create_time, {_fts_col('local_id')}, {_fts_col('server_id')}, "
+                    f"{_fts_col('sender_username')} "
+                    "FROM message_fts WHERE render_type IN ('file', 'video', 'voice') "
+                    "ORDER BY CAST(create_time AS INTEGER) DESC"
                 )
                 rows = conn.execute(query).fetchall()
-                conn.close()
 
                 for r in rows:
                     raw_text = r["text"] or ""
-                    clean_name = _clean_fts_filename(raw_text)
                     rt = r["render_type"]
                     ctime = int(r["create_time"] or 0)
                     sid = str(r["server_id"] or "")
                     lid = str(r["local_id"] or "")
                     username = str(r["username"] or "")
                     sender_u = str(r["sender_username"] or "")
+
+                    # Prefer the exact parsed title; fall back to the legacy
+                    # FTS-body rebuild only for rows indexed before the
+                    # payload_json column existed.
+                    clean_name = _payload_title(r["payload_json"])
+                    if not clean_name:
+                        clean_name = _clean_fts_filename(raw_text)
 
                     # Determine extension and category
                     ext = ""
@@ -326,10 +388,10 @@ async def list_unified_files(
                     if username in exclude_set:
                         continue
 
-                    # Check disk existence
-                    disk_path = _find_chat_disk_file(file_map, wxid_dir, clean_name, ctime, ext)
-                    size_bytes = disk_path.stat().st_size if disk_path and disk_path.exists() else -1
-
+                    # Disk resolution is deliberately deferred: it stats the
+                    # filesystem and used to run once per row of the entire
+                    # account before pagination. `_chat_file_is_on_disk` is a
+                    # dict hit and is enough for the summary counters.
                     item = {
                         "id": f"chat_{lid}_{sid}",
                         "source_type": "chat",
@@ -341,18 +403,24 @@ async def list_unified_files(
                         "filename": clean_name,
                         "extension": ext,
                         "category": cat,
-                        "size_bytes": size_bytes,
-                        "size_formatted": _format_size(size_bytes),
+                        "size_bytes": -1,
+                        "size_formatted": _format_size(-1),
                         "create_time": ctime,
                         "time_formatted": datetime.fromtimestamp(ctime).strftime("%Y-%m-%d %H:%M:%S") if ctime else "",
-                        "is_local_exists": bool(disk_path and disk_path.exists()),
-                        "local_path": str(disk_path) if disk_path else "",
+                        "is_local_exists": _chat_file_is_on_disk(file_map, clean_name),
+                        "local_path": "",
                         "server_id": sid,
                         "local_id": lid,
                     }
                     all_items.append(item)
             except Exception as e:
                 logger.warning(f"Error querying chat files: {e}")
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
     # 2. Fetch Favorite Files if source is 'all' or 'favorite'
     if source in ("all", "favorite"):
@@ -487,6 +555,28 @@ async def list_unified_files(
 
     available_sources = sorted(source_stats.values(), key=lambda x: x["count"], reverse=True)
     paginated = all_items[offset : offset + limit]
+
+    # Resolve real disk paths for the requested page only. Favorites already
+    # carry a resolved path from their own scan; chat rows were left
+    # unresolved above to keep the per-request cost proportional to `limit`
+    # instead of the size of the whole account.
+    for item in paginated:
+        if item.get("source_type") != "chat" or item.get("local_path"):
+            continue
+        disk_path = _find_chat_disk_file(
+            file_map,
+            wxid_dir,
+            str(item.get("filename") or ""),
+            int(item.get("create_time") or 0),
+            str(item.get("extension") or ""),
+        )
+        if disk_path and disk_path.is_file():
+            size_bytes = disk_path.stat().st_size
+            item["size_bytes"] = size_bytes
+            item["size_formatted"] = _format_size(size_bytes)
+            item["is_local_exists"] = True
+            item["local_path"] = str(disk_path)
+
     return {
         "status": "success",
         "total": len(all_items),
