@@ -14,7 +14,7 @@ import ctypes
 import hashlib
 import sys
 from pathlib import Path
-from typing import List, Dict, Any, Union
+from typing import List, Dict, Any, Union, Optional
 from ctypes import wintypes
 from datetime import datetime
 
@@ -239,6 +239,42 @@ def _parse_mmkv_kv(data: bytes) -> dict:
     return kv
 
 
+def _read_global_config_plaintext(base_path: str) -> Optional[bytes]:
+    """解密 all_users/config/global_config 并返回 MMKV 明文字节。"""
+    config_path = os.path.join(base_path, "all_users", "config", "global_config")
+    meta_path = config_path + ".crc"
+    if not os.path.isfile(config_path) or not os.path.isfile(meta_path):
+        return None
+
+    raw = Path(config_path).read_bytes()
+    if len(raw) < 8:
+        return None
+    meta = Path(meta_path).read_bytes()
+    if len(meta) < 28:
+        return None
+    iv = meta[12:28]
+
+    data_len = struct.unpack("<I", raw[:4])[0]
+    if data_len <= 0 or 4 + data_len > len(raw):
+        # 有的微信版本把文件头写成 0，真正的载荷长度在 crc 的 28..32（crc 头 4 字节是该段的 crc32）
+        if len(meta) >= 32:
+            data_len = struct.unpack("<I", meta[28:32])[0]
+        if data_len <= 0 or 4 + data_len > len(raw):
+            return None
+
+    encrypted = raw[4:4 + data_len]
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        decryptor = Cipher(algorithms.AES(_GLOBAL_CONFIG_CRYPT_KEY), modes.CFB(iv)).decryptor()
+        return decryptor.update(encrypted) + decryptor.finalize()
+    except ImportError:
+        from Crypto.Cipher import AES
+        # PyCryptodome 中 CFB 模式默认 segment_size 是 8，需要指定为 128
+        return AES.new(
+            _GLOBAL_CONFIG_CRYPT_KEY, AES.MODE_CFB, iv=iv, segment_size=128
+        ).decrypt(encrypted)
+
+
 def parse_global_config(base_path: str) -> dict:
     """
     解析 all_users/config/global_config 获取最近登录用户信息。
@@ -247,38 +283,9 @@ def parse_global_config(base_path: str) -> dict:
     数据长度取文件头 4 字节小端 uint32，解密后按 MMKV varint 逐条解析 KV。
     """
     try:
-        config_path = os.path.join(base_path, "all_users", "config", "global_config")
-        meta_path = config_path + ".crc"
-        if not os.path.isfile(config_path) or not os.path.isfile(meta_path):
+        plaintext = _read_global_config_plaintext(base_path)
+        if not plaintext:
             return None
-
-        raw = Path(config_path).read_bytes()
-        if len(raw) < 8:
-            return None
-        meta = Path(meta_path).read_bytes()
-        if len(meta) < 28:
-            return None
-        iv = meta[12:28]
-
-        data_len = struct.unpack("<I", raw[:4])[0]
-        if data_len <= 0 or 4 + data_len > len(raw):
-            # 有的微信版本把文件头写成 0，真正的载荷长度在 crc 的 28..32（crc 头 4 字节是该段的 crc32）
-            if len(meta) >= 32:
-                data_len = struct.unpack("<I", meta[28:32])[0]
-            if data_len <= 0 or 4 + data_len > len(raw):
-                return None
-
-        encrypted = raw[4:4 + data_len]
-        try:
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-            decryptor = Cipher(algorithms.AES(_GLOBAL_CONFIG_CRYPT_KEY), modes.CFB(iv)).decryptor()
-            plaintext = decryptor.update(encrypted) + decryptor.finalize()
-        except ImportError:
-            from Crypto.Cipher import AES
-            # PyCryptodome 中 CFB 模式默认 segment_size 是 8，需要指定为 128
-            plaintext = AES.new(
-                _GLOBAL_CONFIG_CRYPT_KEY, AES.MODE_CFB, iv=iv, segment_size=128
-            ).decrypt(encrypted)
 
         kv = _parse_mmkv_kv(plaintext)
         result = {
@@ -292,6 +299,110 @@ def parse_global_config(base_path: str) -> dict:
     except Exception as e:
         logger.debug("解析 global_config 失败: %s", e)
         return None
+
+
+def parse_all_account_profiles_from_global_config(base_path: str) -> Dict[str, Dict[str, str]]:
+    """按 MMKV append 历史顺序提取所有曾在该设备登录过的账号昵称与头像。"""
+    profiles: Dict[str, Dict[str, str]] = {}
+    try:
+        plaintext = _read_global_config_plaintext(base_path)
+        if not plaintext:
+            return profiles
+
+        pos = 4
+        current_user: Optional[str] = None
+        while pos < len(plaintext):
+            key_len, pos = _decode_mmkv_varint(plaintext, pos)
+            if key_len <= 0 or pos + key_len > len(plaintext):
+                break
+            key = plaintext[pos:pos + key_len].decode("utf-8", errors="replace")
+            pos += key_len
+            value_len, pos = _decode_mmkv_varint(plaintext, pos)
+            if value_len < 0 or pos + value_len > len(plaintext):
+                break
+            payload = plaintext[pos:pos + value_len]
+            pos += value_len
+            if value_len == 0:
+                continue
+
+            val = _decode_mmkv_value(payload)
+            if key in ("mmkv_key_user_name", "mmkv_key_latest_login_username"):
+                if isinstance(val, str) and val.strip():
+                    current_user = val.strip()
+                    profiles.setdefault(current_user, {})
+            elif key.startswith("mmkv_key_user_info_before_login_"):
+                uid = key[len("mmkv_key_user_info_before_login_"):].strip()
+                if uid:
+                    current_user = uid
+                    profiles.setdefault(uid, {})
+            elif key == "mmkv_key_nick_name" and current_user:
+                if isinstance(val, str) and val.strip():
+                    profiles[current_user]["nickname"] = val.strip()
+            elif key == "mmkv_key_head_img_url" and current_user:
+                if isinstance(val, str) and val.strip():
+                    profiles[current_user]["avatar"] = val.strip()
+    except Exception as e:
+        logger.debug("提取多账号 global_config 信息失败: %s", e)
+    return profiles
+
+
+def _lookup_decrypted_account_profile(account_name: str) -> Dict[str, str]:
+    """若该账号已在本地解密过，从 contact.db 补充微信号(alias)、昵称和头像。"""
+    import sqlite3
+    from .app_paths import get_output_databases_dir
+
+    profile: Dict[str, str] = {}
+    try:
+        db_root = get_output_databases_dir()
+        if not db_root.is_dir():
+            return profile
+        base_wxid = _strip_account_dir_suffix(account_name)
+        candidates = [account_name, base_wxid]
+        contact_db: Optional[Path] = None
+        for cand in candidates:
+            p = db_root / cand / "contact.db"
+            if p.is_file():
+                contact_db = p
+                break
+        if contact_db is None:
+            for d in db_root.iterdir():
+                if d.is_dir() and _strip_account_dir_suffix(d.name) == base_wxid:
+                    p = d / "contact.db"
+                    if p.is_file():
+                        contact_db = p
+                        break
+        if contact_db is None:
+            return profile
+
+        conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT alias, nick_name, big_head_url, small_head_url "
+                "FROM contact WHERE username IN (?, ?) LIMIT 1",
+                (account_name, base_wxid),
+            ).fetchone()
+            if row:
+                if row[0]:
+                    profile["alias"] = str(row[0]).strip()
+                if row[1]:
+                    profile["nickname"] = str(row[1]).strip()
+                if row[2] or row[3]:
+                    profile["avatar"] = str(row[2] or row[3]).strip()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.debug("从已解密库读取账号资料失败 (%s): %s", account_name, e)
+    return profile
+
+
+def _strip_account_dir_suffix(name: str) -> str:
+    """将 wxid_xxxx_yyyy 目录名还原为 wxid_xxxx（非 wxid_ 目录返回原值）。"""
+    s = str(name or "").strip()
+    if s.startswith("wxid_"):
+        parts = s.split("_")
+        if len(parts) >= 3:
+            return "_".join(parts[:2])
+    return s
 
 
 def find_wechat_databases() -> List[str]:

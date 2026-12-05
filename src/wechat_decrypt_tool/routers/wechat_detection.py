@@ -16,9 +16,50 @@ async def detect_wechat_detailed(data_root_path: Optional[str] = None):
     """详细检测微信安装信息，包括版本、路径、消息目录等。"""
     logger.info("开始执行微信检测")
     try:
-        from ..wechat_detection import detect_wechat_installation, detect_current_logged_in_account
+        from ..wechat_detection import (
+            _lookup_decrypted_account_profile,
+            _strip_account_dir_suffix,
+            detect_current_logged_in_account,
+            detect_wechat_installation,
+            parse_all_account_profiles_from_global_config,
+        )
 
         info = detect_wechat_installation(data_root_path=data_root_path)
+
+        # 从 global_config（历史 append 记录）和本地已解密库补充每个账号的头像、昵称与微信号
+        profiles_by_wxid = {}
+        candidate_roots = []
+        if data_root_path:
+            candidate_roots.append(str(data_root_path))
+        for acc in info.get("accounts", []):
+            dd = str(acc.get("data_dir") or "").strip()
+            if dd:
+                import os
+                candidate_roots.append(os.path.dirname(os.path.normpath(dd)))
+        for root_dir in dict.fromkeys(r for r in candidate_roots if r):
+            for k, v in parse_all_account_profiles_from_global_config(root_dir).items():
+                existing = profiles_by_wxid.setdefault(k, {})
+                for field in ("nickname", "avatar", "alias"):
+                    if v.get(field) and not existing.get(field):
+                        existing[field] = v[field]
+
+        for acc in info.get("accounts", []):
+            acc_name = str(acc.get("account_name") or "").strip()
+            base_wxid = _strip_account_dir_suffix(acc_name)
+            merged = {}
+            for key in (acc_name, base_wxid):
+                if key in profiles_by_wxid:
+                    merged.update({k: v for k, v in profiles_by_wxid[key].items() if v})
+            decrypted_prof = _lookup_decrypted_account_profile(acc_name)
+            for field in ("nickname", "avatar", "alias"):
+                if decrypted_prof.get(field):
+                    merged[field] = decrypted_prof[field]
+            if merged.get("nickname") and not acc.get("nickname"):
+                acc["nickname"] = merged["nickname"]
+            if merged.get("avatar") and not acc.get("avatar"):
+                acc["avatar"] = merged["avatar"]
+            if merged.get("alias") and not acc.get("alias"):
+                acc["alias"] = merged["alias"]
 
         # 检测当前登录账号
         current_account_info = detect_current_logged_in_account(data_root_path)

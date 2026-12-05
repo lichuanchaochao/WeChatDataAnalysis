@@ -219,27 +219,27 @@
               >
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div class="flex min-w-0 items-center gap-2.5">
-                    <template v-if="isCurrentAccount(account.account_name) && currentAccountInfo?.avatar">
-                      <img :src="currentAccountInfo.avatar" class="h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover" alt="" />
+                    <template v-if="account.avatar || (isCurrentAccount(account.account_name) && currentAccountInfo?.avatar)">
+                      <img :src="account.avatar || currentAccountInfo.avatar" class="h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover" alt="" />
                     </template>
                     <template v-else>
                       <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86">
-                        <span class="text-[17px] font-semibold text-[#07C160]">{{ account.account_name?.charAt(0)?.toUpperCase() || 'U' }}</span>
+                        <span class="text-[17px] font-semibold text-[#07C160]">{{ (account.nickname || account.account_name)?.charAt(0)?.toUpperCase() || 'U' }}</span>
                       </div>
                     </template>
 
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
-                        <template v-if="isCurrentAccount(account.account_name) && currentAccountInfo?.nickname">
-                          <p class="truncate text-[18px] font-semibold tracking-[-0.03em] text-[#000000e6]">{{ currentAccountInfo.nickname }}</p>
+                        <template v-if="account.nickname || (isCurrentAccount(account.account_name) && currentAccountInfo?.nickname)">
+                          <p class="truncate text-[18px] font-semibold tracking-[-0.03em] text-[#000000e6]">{{ account.nickname || currentAccountInfo.nickname }}</p>
                         </template>
                         <template v-else>
                           <p class="truncate text-[16px] font-semibold text-[#000000e6]">{{ account.account_name || '未知账户' }}</p>
                         </template>
                       </div>
 
-                      <p v-if="isCurrentAccount(account.account_name) && currentAccountInfo?.nickname" class="mt-1 truncate font-mono text-[12px] text-[#7F7F7F]">
-                        wxid: {{ account.account_name }}
+                      <p v-if="account.alias || account.nickname || (isCurrentAccount(account.account_name) && currentAccountInfo?.nickname)" class="mt-1 truncate font-mono text-[12px] text-[#7F7F7F]">
+                        <template v-if="account.alias">微信号: {{ account.alias }} · </template>wxid: {{ account.account_name }}
                       </p>
 
                       <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-[#7F7F7F]">
