@@ -135,5 +135,8 @@ pro-shots/
 /*.zip
 /.claude/
 
-# whisper 模型下载缓存（运行时生成，勿提交）
+# whisper 模锟斤拷锟斤拷锟截伙拷锟芥（锟斤拷锟斤拷时锟斤拷锟缴ｏ拷锟斤拷锟结交锟斤拷
 /voice_models/
+
+/local_search_gpu/
+/local_search_models/

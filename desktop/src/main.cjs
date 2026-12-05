@@ -60,6 +60,14 @@ const {
 } = require("./windows-private-pki-runtime.cjs");
 const { ensureMacosPrivatePkiTrust } = require("./macos-private-pki-runtime.cjs");
 
+function isLocalUnsignedDesktopBuild() {
+  try {
+    const pkg = require("../package.json");
+    if (pkg && pkg.localImageQualityBuild === true) return true;
+  } catch {}
+  return false;
+}
+
 const DEFAULT_BACKEND_HOST = "127.0.0.1";
 const LAN_BACKEND_HOST = "0.0.0.0";
 const DEFAULT_BACKEND_PORT = parsePort(process.env.WECHAT_TOOL_PORT) ?? 10392;
@@ -1686,11 +1694,13 @@ function initAutoUpdater() {
   // Don't install automatically on quit; let the user choose when to restart/install.
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.disableDifferentialDownload = true;
-  configurePrivatePkiUpdateVerification(autoUpdater, {
-    isPackaged: app.isPackaged,
-    platform: process.platform,
-    resourcesPath: process.resourcesPath,
-  });
+  if (!isLocalUnsignedDesktopBuild()) {
+    configurePrivatePkiUpdateVerification(autoUpdater, {
+      isPackaged: app.isPackaged,
+      platform: process.platform,
+      resourcesPath: process.resourcesPath,
+    });
+  }
 
   autoUpdater.on("download-progress", (progress) => {
     sendToRenderer("app:downloadProgress", progress);
@@ -3536,10 +3546,11 @@ async function ensureMainWindowReady() {
 
 async function main() {
   await app.whenReady();
-  if (app.isPackaged && process.platform === "win32") {
+  const skipPrivatePki = isLocalUnsignedDesktopBuild();
+  if (app.isPackaged && !skipPrivatePki && process.platform === "win32") {
     resolvePrivatePkiRuntime(process.resourcesPath);
   }
-  if (app.isPackaged && process.platform === "darwin") {
+  if (app.isPackaged && !skipPrivatePki && process.platform === "darwin") {
     const evidence = ensureMacosPrivatePkiTrust({
       executablePath: process.execPath,
       resourcesPath: process.resourcesPath,
@@ -3547,6 +3558,9 @@ async function main() {
     logMain(
       `[private-pki] macos userTrust=${evidence.alreadyTrusted ? "cached" : "installed"} root=${evidence.rootSha256.slice(0, 12)} verifiedTargets=${evidence.verifiedTargetCount}`
     );
+  }
+  if (app.isPackaged && skipPrivatePki) {
+    logMain("[private-pki] skipped for local unsigned build");
   }
   await refreshRendererCacheForPackagedUi();
   Menu.setApplicationMenu(null);
