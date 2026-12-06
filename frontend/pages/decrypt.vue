@@ -99,6 +99,13 @@
                   提供的扫内存技术方案。
                 </span>
               </p>
+              <div
+                v-if="!isMacos"
+                class="mt-2.5 rounded-lg border border-[#F5C27A] bg-[#FFF8EB] px-3 py-2 text-xs leading-5 text-[#8A5300]"
+              >
+                <span class="font-semibold">风险与多开提示：</span>
+                优先使用 V4 内存扫描（只读内存、不会关闭微信）。若失败后切换到 <b>Hook 模式</b>，系统会<b>强制关闭电脑上所有正在运行的微信进程</b>并重新启动，存在触发微信安全提醒/风控的风险。若电脑同时登录了多个微信，使用 Hook 前请先<b>手动正常退出其他无需解密的微信</b>，只保留或仅重新登录当前要解密的那一个账号。
+              </div>
               <p v-if="formData.wechat_install_path" class="mt-2 text-xs text-[#7F7F7F] flex items-start">
                 <svg class="w-4 h-4 mr-1 mt-0.5 text-[#10AEEF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
@@ -2328,10 +2335,10 @@ const handleGetDbKey = async () => {
         title: '是否改用 Hook 获取密钥？',
         description: 'V4 内存扫描需要数据库存储路径来校验候选密钥。当前路径为空，可以返回填写，也可以直接切换到 Hook。',
         details: [
-          'Hook 可能会关闭并重新启动微信',
-          'Hook 可能触发微信客户端账号安全提醒，相关提醒也可能延迟出现',
-          '请关闭微信自动登录，并在弹出的微信窗口中手动登录',
-          '登录时请选择当前准备解密的同一个账号'
+          'Hook 会强制关闭电脑上正在运行的全部微信进程（包括其他多开账号），然后重启单个微信窗口',
+          '若您同时登录了多个微信，请先手动正常退出其他无需解密的微信，避免多个账号被同时强杀导致异常掉线风控',
+          'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
+          '请先关闭微信自动登录，并在随后弹出的微信窗口中仅手动登录当前准备解密的那一个账号'
         ],
         note: '选择“返回填写路径”不会执行 Hook，也不会关闭微信。',
         primaryLabel: '继续使用 Hook',
@@ -2359,10 +2366,10 @@ const handleGetDbKey = async () => {
         description: '可以继续改用 Hook 获取密钥。',
         errorMessage: `V4 内存扫描未能获取密钥：${detail}`,
         details: [
-          'Hook 可能会关闭并重新启动微信',
-          'Hook 可能触发微信客户端账号安全提醒，相关提醒也可能延迟出现',
-          '请关闭微信自动登录，并在弹出的微信窗口中手动登录',
-          '登录时请选择当前准备解密的同一个账号'
+          'Hook 会强制关闭电脑上正在运行的全部微信进程（包括其他多开账号），然后重启单个微信窗口',
+          '若您同时登录了多个微信，请先手动正常退出其他无需解密的微信，避免多个账号被同时强杀导致异常掉线风控',
+          'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
+          '请先关闭微信自动登录，并在随后弹出的微信窗口中仅手动登录当前准备解密的那一个账号'
         ],
         note: '选择“暂不切换”会停止本次获取，不影响现有微信数据。',
         primaryLabel: '继续使用 Hook',
