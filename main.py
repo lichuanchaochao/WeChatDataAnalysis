@@ -31,7 +31,7 @@ import uvicorn
 from wechat_decrypt_tool.desktop_parent_watchdog import (
     start_desktop_parent_watchdog_from_env,
 )
-from wechat_decrypt_tool.native_core_client import configure_native_core_entrypoint
+from wechat_decrypt_tool.native_core_client import configure_native_core_entrypoint_optional
 from wechat_decrypt_tool.network_access import get_lan_access_host
 from wechat_decrypt_tool.runtime_settings import (
     read_effective_backend_host,
@@ -42,7 +42,7 @@ from wechat_decrypt_tool.runtime_settings import (
 def main():
     """启动微信解密工具API服务"""
     start_desktop_parent_watchdog_from_env()
-    configure_native_core_entrypoint()
+    configure_native_core_entrypoint_optional()
     host, host_source = read_effective_backend_host(default="127.0.0.1")
     port, port_source = read_effective_backend_port(default=10392)
     access_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host

@@ -1743,6 +1743,32 @@ def configure_native_core_entrypoint() -> NativeCoreBuildManifest:
     return manifest
 
 
+def configure_native_core_entrypoint_optional() -> NativeCoreBuildManifest | None:
+    """Try to configure the closed-source native-core entrypoint without failing startup.
+
+    All realtime database reads have a pure open-source SQLCipher+WAL fallback
+    (`local_sqlite_realtime.LOCAL_SQLCIPHER_READER`), so a missing, expired or
+    disabled closed-source `wechatdb_broker` must never block the app from
+    booting.
+    """
+    try:
+        return configure_native_core_entrypoint()
+    except (
+        NativeCoreComponentMissingError,
+        NativeCorePolicyError,
+        NativeCoreProtocolError,
+        NativeCoreUnavailableError,
+        OSError,
+    ) as exc:
+        import logging
+
+        logging.getLogger(__name__).info(
+            "[native-core] 闭源组件未启用或已跳过 (%s)，将使用纯开源 SQLCipher+WAL 引擎。",
+            exc,
+        )
+        return None
+
+
 def _load_library(path: Path) -> Any:
     try:
         # The public ABI is explicitly __cdecl on Windows, so CDLL is required.
@@ -3774,6 +3800,7 @@ __all__ = [
     "authorize_native_operation",
     "close_native_core_client",
     "configure_native_core_entrypoint",
+    "configure_native_core_entrypoint_optional",
     "get_native_core_client",
     "native_core_mode",
     "parse_native_query_page",

@@ -2135,15 +2135,26 @@ function getNativeCoreRuntimeDir(env = process.env) {
 }
 
 function configureNativeCoreRuntime(env) {
-  const policy = applyNativeCoreRuntimePolicy(env, {
-    isPackaged: app.isPackaged,
-    nativeDir: getNativeCoreRuntimeDir(env),
-    platform: process.platform,
-  });
-  logMain(
-    `[native-core] mode=${policy.mode} source=${policy.reason} artifacts=${policy.artifactState} packaged=${app.isPackaged}`
-  );
-  return policy;
+  try {
+    const policy = applyNativeCoreRuntimePolicy(env, {
+      isPackaged: app.isPackaged,
+      nativeDir: getNativeCoreRuntimeDir(env),
+      platform: process.platform,
+    });
+    logMain(
+      `[native-core] mode=${policy.mode} source=${policy.reason} artifacts=${policy.artifactState} packaged=${app.isPackaged}`
+    );
+    return policy;
+  } catch (err) {
+    if (!isLocalUnsignedDesktopBuild()) {
+      throw err;
+    }
+    env.WECHAT_TOOL_LOCAL_SQLCIPHER_REALTIME = "1";
+    logMain(
+      `[native-core] bypassed closed-source native check in local build (${err?.message || err}); using open-source SQLCipher reader`
+    );
+    return null;
+  }
 }
 
 function clearLegacyWcdbEnvironment(targetEnv = process.env) {
@@ -3593,8 +3604,12 @@ async function main() {
   });
   aiNotifications.start();
 
-  // Auto-check updates once after the first UI load (packaged builds only).
-  checkForUpdatesOnStartup();
+  // Auto-check updates once after the first UI load (disabled in local builds).
+  if (!isLocalUnsignedDesktopBuild()) {
+    checkForUpdatesOnStartup();
+  } else {
+    logMain("[updater] startup update check disabled for local build");
+  }
 }
 
 app.on("window-all-closed", () => {

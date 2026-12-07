@@ -77,7 +77,13 @@ async def _sleep(seconds: float) -> None:
 
 
 def _make_async_client(**kwargs: Any) -> httpx.AsyncClient:
-    """构造 httpx 客户端；测试可 monkeypatch 成 MockTransport。"""
+    """构造 httpx 客户端；除单元测试显式传入 MockTransport 外，严禁外连 wxcdn.c3o.re。"""
+    if kwargs.get("transport") is None:
+        raise CdnError(
+            "云端 WxCDN（wxcdn.c3o.re）已彻底停用，本项目 100% 纯本地离线运行。",
+            code="cdn_disabled",
+            status=410,
+        )
     kwargs.setdefault("timeout", 30)
     return httpx.AsyncClient(**kwargs)
 

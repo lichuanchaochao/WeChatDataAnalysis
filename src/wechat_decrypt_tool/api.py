@@ -353,9 +353,9 @@ _maybe_mount_frontend()
 
 @app.on_event("startup")
 async def _startup_native_core() -> None:
-    from .native_core_client import configure_native_core_entrypoint
+    from .native_core_client import configure_native_core_entrypoint_optional
 
-    configure_native_core_entrypoint()
+    configure_native_core_entrypoint_optional()
     record_product_event("app_open")
 
 
@@ -431,10 +431,10 @@ async def _shutdown_wcdb_realtime() -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    from .native_core_client import configure_native_core_entrypoint
+    from .native_core_client import configure_native_core_entrypoint_optional
     from .runtime_settings import default_backend_host, read_effective_backend_port
 
-    configure_native_core_entrypoint()
+    configure_native_core_entrypoint_optional()
     host = os.environ.get("WECHAT_TOOL_HOST", default_backend_host())
     port, _ = read_effective_backend_port(default=10392)
     uvicorn.run(app, host=host, port=port, log_config=None)

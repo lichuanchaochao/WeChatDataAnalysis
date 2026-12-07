@@ -1155,6 +1155,14 @@ def refresh_native_core_lease(
     *,
     minimum_validity_seconds: int = 60,
 ) -> LeaseRefreshResult:
+    # Permanently cut off upstream license server (`license.fqyw.love/v1/leases`)
+    # and background heartbeats unless explicitly opted in. Raising
+    # NativeCoreUnavailableError lets `native_core_realtime` switch cleanly to
+    # the open-source `LOCAL_SQLCIPHER_READER`.
+    if str(os.environ.get("WECHAT_TOOL_ALLOW_UPSTREAM_LEASE", "") or "").strip() != "1":
+        raise NativeCoreUnavailableError(
+            "Upstream license lease disabled; using local open-source SQLCipher reader."
+        )
     manifest = getattr(client, "build_manifest", None)
     if not isinstance(manifest, NativeCoreBuildManifest):
         raise NativeCoreProtocolError(
