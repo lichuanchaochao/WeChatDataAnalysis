@@ -2080,17 +2080,24 @@ class VoiceTranscriptionService:
         path = self._cache_path(account_dir)
         if not path.exists():
             return None
+        row = None
+        hit_model = self.config.model
         with self._cache_lock:
             conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(str(path))
                 self._ensure_cache_schema(conn)
+                # Prefer exact match on current model; fall back to any other model's
+                # cached transcript for the same audio so switching models (e.g.
+                # medium -> small) never hides or re-transcribes existing results.
                 row = conn.execute(
-                    "SELECT text, detected_language, duration, text_version FROM transcript "
-                    "WHERE server_id = ? AND source_hash = ? AND model = ? AND language = ? LIMIT 1",
-                    (int(server_id), source_hash, self.config.model, self.config.language),
+                    "SELECT text, detected_language, duration, text_version, model FROM transcript "
+                    "WHERE server_id = ? AND source_hash = ? AND language = ? "
+                    "ORDER BY CASE WHEN model = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
+                    (int(server_id), source_hash, self.config.language, self.config.model),
                 ).fetchone()
                 if row:
+                    hit_model = str(row[4] or self.config.model)
                     normalized_text, needs_update = self._normalize_cached_text(row[0], row[3])
                     if needs_update:
                         conn.execute(
@@ -2102,7 +2109,7 @@ class VoiceTranscriptionService:
                                 time.time(),
                                 int(server_id),
                                 source_hash,
-                                self.config.model,
+                                hit_model,
                                 self.config.language,
                             ),
                         )
@@ -2123,7 +2130,7 @@ class VoiceTranscriptionService:
             "text": str(row[0] or ""),
             "language": str(row[1] or self.config.language),
             "duration": float(row[2] or 0.0),
-            "model": _public_model_name(self.config.model),
+            "model": _public_model_name(hit_model),
             "cached": True,
         }
 
@@ -2135,8 +2142,8 @@ class VoiceTranscriptionService:
         """批量读取已缓存的转写结果，并按当前文本版本原位升级。
 
         不加载模型、不触发识别；旧缓存可能写回简体文本和版本号。
-        缓存主键包含 source_hash（音频内容哈希），批量场景下无法预先计算，
-        而同一 svr_id 的语音内容唯一，因此按 (server_id, model, language) 匹配最新记录。
+        优先匹配当前选中的模型，若当前模型无缓存则自动复用其他模型最新的已转写结果，
+        避免切换模型后历史转写文字“消失”或被重复转写。
         """
         result: dict[int, dict[str, Any]] = {}
         ids: list[int] = []
@@ -2157,57 +2164,62 @@ class VoiceTranscriptionService:
         if not path.exists():
             return result
 
-        placeholders = ",".join("?" for _ in ids)
+        collected_rows: list[tuple[int, str, str, float, str]] = []
+        chunk_size = 500
         with self._cache_lock:
             conn: Optional[sqlite3.Connection] = None
             try:
                 conn = sqlite3.connect(str(path))
                 self._ensure_cache_schema(conn)
-                rows = conn.execute(
-                    "SELECT server_id, source_hash, text, detected_language, duration, text_version FROM transcript "
-                    f"WHERE model = ? AND language = ? AND server_id IN ({placeholders}) "
-                    "ORDER BY updated_at DESC",
-                    (self.config.model, self.config.language, *ids),
-                ).fetchall()
-                normalized_rows = []
-                for row in rows or []:
-                    normalized_text, needs_update = self._normalize_cached_text(row[2], row[5])
-                    if needs_update:
-                        conn.execute(
-                            "UPDATE transcript SET text = ?, text_version = ?, updated_at = ? "
-                            "WHERE server_id = ? AND source_hash = ? AND model = ? AND language = ?",
-                            (
-                                normalized_text,
-                                TRANSCRIPT_TEXT_VERSION,
-                                time.time(),
-                                int(row[0]),
-                                str(row[1]),
-                                self.config.model,
-                                self.config.language,
-                            ),
+                for offset in range(0, len(ids), chunk_size):
+                    chunk = ids[offset : offset + chunk_size]
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        "SELECT server_id, source_hash, text, detected_language, duration, text_version, model "
+                        "FROM transcript "
+                        f"WHERE language = ? AND server_id IN ({placeholders}) "
+                        "ORDER BY CASE WHEN model = ? THEN 0 ELSE 1 END, updated_at DESC",
+                        (self.config.language, *chunk, self.config.model),
+                    ).fetchall()
+                    for row in rows or []:
+                        hit_model = str(row[6] or self.config.model)
+                        normalized_text, needs_update = self._normalize_cached_text(row[2], row[5])
+                        if needs_update:
+                            conn.execute(
+                                "UPDATE transcript SET text = ?, text_version = ?, updated_at = ? "
+                                "WHERE server_id = ? AND source_hash = ? AND model = ? AND language = ?",
+                                (
+                                    normalized_text,
+                                    TRANSCRIPT_TEXT_VERSION,
+                                    time.time(),
+                                    int(row[0]),
+                                    str(row[1]),
+                                    hit_model,
+                                    self.config.language,
+                                ),
+                            )
+                        collected_rows.append(
+                            (int(row[0]), normalized_text, str(row[3] or ""), float(row[4] or 0.0), hit_model)
                         )
-                    normalized_rows.append((row[0], normalized_text, row[3], row[4]))
                 conn.commit()
-                rows = normalized_rows
             except VoiceTranscriptionError:
                 raise
             except Exception:
-                rows = []
+                collected_rows = []
             finally:
                 if conn is not None:
                     conn.close()
 
-        for row in rows or []:
-            sid = int(row[0])
+        for sid, text, detected_lang, duration, hit_model in collected_rows:
             if sid in result:
                 continue
             result[sid] = {
                 "status": "success",
                 "serverId": sid,
-                "text": str(row[1] or ""),
-                "language": str(row[2] or self.config.language),
-                "duration": float(row[3] or 0.0),
-                "model": _public_model_name(self.config.model),
+                "text": str(text or ""),
+                "language": str(detected_lang or self.config.language),
+                "duration": float(duration or 0.0),
+                "model": _public_model_name(hit_model),
                 "cached": True,
             }
         return result
@@ -3267,15 +3279,36 @@ class VoiceTranscriptionBatchManager:
                 )
             server_ids = sorted(set(server_ids).union(message_voice_ids).union(native))
             total = len(server_ids)
-            concurrency = min(concurrency, total) if total else 0
+            native_hits = 0
+            cached_hits = 0
+            remaining_ids = server_ids
+            if not force and server_ids:
+                native_hits = sum(1 for sid in server_ids if sid in native)
+                non_native_ids = [sid for sid in server_ids if sid not in native]
+                lookup_fn = getattr(service, "lookup_cached_transcripts", None)
+                raw_cached = (
+                    lookup_fn(account_dir, non_native_ids)
+                    if non_native_ids and callable(lookup_fn)
+                    else {}
+                )
+                pre_cached = raw_cached if isinstance(raw_cached, dict) else {}
+                cached_hits = len(pre_cached)
+                remaining_ids = [sid for sid in non_native_ids if sid not in pre_cached]
+
+            pre_completed = native_hits + cached_hits
+            concurrency = min(concurrency, len(remaining_ids)) if remaining_ids else 0
             self._update(
                 job_id,
                 total=total,
+                completed=pre_completed,
+                success=pre_completed,
+                native=native_hits,
+                cached=cached_hits,
                 concurrency=concurrency,
-                percent=100 if total == 0 else 0,
+                percent=100 if total == 0 or not remaining_ids else min(99, pre_completed * 100 // total),
             )
-            if total == 0:
-                self._update(job_id, status="done", currentServerId="", finishedAt=time.time())
+            if total == 0 or not remaining_ids:
+                self._update(job_id, status="done", percent=100, currentServerId="", finishedAt=time.time())
                 return
             configure = getattr(service, "configure_inference_concurrency", None)
             if callable(configure):
@@ -3285,12 +3318,12 @@ class VoiceTranscriptionBatchManager:
                     and not isinstance(configured, bool)
                     and configured > 0
                 ):
-                    concurrency = min(configured, total)
+                    concurrency = min(configured, len(remaining_ids))
                     self._update(job_id, concurrency=concurrency)
             if cancel_event.is_set():
                 self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
                 return
-            server_iter = iter(server_ids)
+            server_iter = iter(remaining_ids)
             pending: dict[Future, int] = {}
             exhausted = False
             with ThreadPoolExecutor(
