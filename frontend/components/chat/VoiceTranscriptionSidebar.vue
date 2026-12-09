@@ -184,7 +184,58 @@
             <div class="mt-2 grid grid-cols-3 gap-1.5 text-center">
               <div class="voice-stat"><strong>{{ voiceBatchProject }}</strong><span>本项目转写</span></div>
               <div class="voice-stat"><strong>{{ voiceBatchNative }}</strong><span>微信原生转写</span></div>
-              <div class="voice-stat"><strong>{{ voiceBatchFailed }}</strong><span>失败</span></div>
+              <button
+                type="button"
+                class="voice-stat"
+                :class="{ 'voice-stat-clickable': voiceBatchFailed > 0 }"
+                :disabled="voiceBatchFailed === 0"
+                @click="toggleFailureDetails"
+              >
+                <strong>{{ voiceBatchFailed }}</strong>
+                <span>{{ voiceBatchFailed > 0 ? (failureDetailsOpen ? '失败 ▲' : '失败 ▼') : '失败' }}</span>
+              </button>
+            </div>
+
+            <!-- 失败详情 + 分类筛选 + 一键重试 + CSV 导出 -->
+            <div v-if="voiceBatchFailed > 0 && failureDetailsOpen" class="voice-failure-panel mt-2.5 rounded-lg border p-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-1.5">
+                <span class="text-[11px] font-medium voice-panel-heading">失败详情 ({{ failureTotal }})</span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="voice-failure-btn is-primary"
+                    :disabled="voicePanelBusy || voiceBatchActive || failureServerIds.length === 0"
+                    @click="onRetryFailedItems"
+                  >一键重试({{ failureServerIds.length }})</button>
+                  <button
+                    type="button"
+                    class="voice-failure-btn"
+                    :disabled="failureTotal === 0"
+                    @click="onExportFailuresCsv"
+                  >导出 CSV</button>
+                </div>
+              </div>
+              <div class="mt-2 flex flex-wrap gap-1">
+                <button
+                  v-for="tab in failureCategoryTabs"
+                  :key="tab.key"
+                  type="button"
+                  class="voice-failure-chip"
+                  :class="{ 'is-active': failureCategory === tab.key }"
+                  @click="selectFailureCategory(tab.key)"
+                >{{ tab.label }} {{ tab.count }}</button>
+              </div>
+              <div v-if="failureLoading" class="voice-panel-muted mt-2 text-center py-2">正在加载失败明细...</div>
+              <div v-else-if="failureItems.length === 0" class="voice-panel-muted mt-2 text-center py-2">该分类下暂无失败记录</div>
+              <div v-else class="voice-failure-list mt-2 max-h-48 space-y-1.5 overflow-y-auto pr-0.5 scrollbar-custom">
+                <div v-for="item in failureItems" :key="item.serverId + '-' + item.failedAt" class="voice-failure-item rounded border px-2 py-1.5">
+                  <div class="flex items-center justify-between gap-1.5 text-[10px]">
+                    <span class="font-mono truncate voice-panel-heading" :title="item.serverId">#{{ item.serverId }}</span>
+                    <span class="voice-failure-tag shrink-0">{{ item.categoryLabel || item.category }}</span>
+                  </div>
+                  <p class="voice-panel-muted mt-0.5 break-words text-[10px]">{{ item.error }}</p>
+                </div>
+              </div>
             </div>
           </template>
           <p v-else class="voice-panel-muted mt-2">仅处理当前账号中尚无文字的语音。</p>
@@ -356,6 +407,93 @@ export default defineComponent({
       props.state.startVoiceBatch?.(engine)
     }
 
+    const failureDetailsOpen = ref(false)
+    const failureCategory = ref('all')
+    const failureLoading = ref(false)
+    const failureItems = ref([])
+    const failureTotal = ref(0)
+    const failureServerIds = ref([])
+
+    const failureCounts = computed(() => voiceBatchJob.value?.failureCounts || {})
+    const failureCategoryTabs = computed(() => {
+      const counts = failureCounts.value
+      return [
+        { key: 'all', label: '全部', count: voiceBatchFailed.value },
+        { key: 'voice_missing', label: '音频缺失', count: Number(counts.voice_missing || 0) },
+        { key: 'voice_corrupt', label: '文件损坏', count: Number(counts.voice_corrupt || 0) },
+        { key: 'read_failed', label: '读取失败', count: Number(counts.read_failed || 0) },
+        { key: 'recognition_failed', label: '识别失败', count: Number(counts.recognition_failed || 0) }
+      ].filter((t) => t.key === 'all' || t.count > 0)
+    })
+
+    const loadFailureDetails = async (cat = failureCategory.value) => {
+      if (!props.state.fetchVoiceBatchFailures || voiceBatchFailed.value <= 0) {
+        failureItems.value = []
+        failureTotal.value = 0
+        failureServerIds.value = []
+        return
+      }
+      failureLoading.value = true
+      try {
+        const res = await props.state.fetchVoiceBatchFailures({
+          category: cat,
+          page: 1,
+          pageSize: 200
+        })
+        failureItems.value = Array.isArray(res?.items) ? res.items : []
+        failureTotal.value = Number(res?.total || failureItems.value.length)
+        failureServerIds.value = Array.isArray(res?.serverIds) ? res.serverIds : []
+      } catch {
+        failureItems.value = []
+      } finally {
+        failureLoading.value = false
+      }
+    }
+
+    const toggleFailureDetails = () => {
+      failureDetailsOpen.value = !failureDetailsOpen.value
+      if (failureDetailsOpen.value) {
+        loadFailureDetails(failureCategory.value)
+      }
+    }
+
+    const selectFailureCategory = (cat) => {
+      failureCategory.value = cat
+      loadFailureDetails(cat)
+    }
+
+    const onRetryFailedItems = () => {
+      if (!commitConcurrencyDraft()) return
+      if (!failureServerIds.value.length) return
+      const retryIds = [...failureServerIds.value]
+      failureDetailsOpen.value = false
+      props.state.startVoiceBatch?.('local', { serverIds: retryIds, force: true })
+    }
+
+    const onExportFailuresCsv = () => {
+      const url = props.state.getVoiceBatchFailuresCsvUrl?.(failureCategory.value)
+      if (!url) return
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `voice-failures.csv`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+    }
+
+    watch(() => voiceBatchJob.value?.jobId, () => {
+      failureDetailsOpen.value = false
+      failureCategory.value = 'all'
+      failureItems.value = []
+      failureServerIds.value = []
+    })
+
+    watch(voiceBatchFailed, (count) => {
+      if (count > 0 && failureDetailsOpen.value && !voiceBatchActive.value) {
+        loadFailureDetails(failureCategory.value)
+      }
+    })
+
     return {
       ...props.state,
       voiceStatus,
@@ -392,7 +530,18 @@ export default defineComponent({
       onModelChange,
       onConcurrencyInput,
       commitConcurrencyDraft,
-      onStartVoiceBatch
+      onStartVoiceBatch,
+      failureDetailsOpen,
+      failureCategory,
+      failureLoading,
+      failureItems,
+      failureTotal,
+      failureServerIds,
+      failureCategoryTabs,
+      toggleFailureDetails,
+      selectFailureCategory,
+      onRetryFailedItems,
+      onExportFailuresCsv
     }
   }
 })
@@ -602,6 +751,68 @@ export default defineComponent({
 
 .voice-batch-cancel:hover:not(:disabled) {
   background: rgb(239 68 68 / 8%);
+}
+
+.voice-stat-clickable {
+  cursor: pointer;
+  border: 1px solid rgb(239 68 68 / 28%);
+}
+
+.voice-stat-clickable:hover {
+  background: rgb(239 68 68 / 8%);
+}
+
+.voice-failure-panel {
+  border-color: var(--sx-border, var(--search-panel-border, #e5e7eb));
+  background: var(--sx-subtle, var(--search-input-bg, #fafafa));
+}
+
+.voice-failure-btn {
+  border: 1px solid var(--sx-border, #d1d5db);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+  color: var(--sx-fg, #1f2937);
+  background: var(--sx-card, #fff);
+  transition: background-color 140ms ease;
+}
+
+.voice-failure-btn.is-primary {
+  border-color: var(--sx-brand, #07c160);
+  background: var(--sx-brand, #07c160);
+  color: var(--sx-brand-fg, #fff);
+}
+
+.voice-failure-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.voice-failure-chip {
+  border: 1px solid var(--sx-border, #e5e7eb);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10px;
+  color: var(--sx-muted-fg, #6b7280);
+  background: var(--sx-card, #fff);
+}
+
+.voice-failure-chip.is-active {
+  border-color: var(--sx-brand-border, #b7ebcf);
+  background: var(--sx-brand-soft, #ecfdf3);
+  color: var(--sx-brand-text, #047a3c);
+}
+
+.voice-failure-item {
+  border-color: var(--sx-border, #e5e7eb);
+  background: var(--sx-card, #fff);
+}
+
+.voice-failure-tag {
+  border-radius: 4px;
+  padding: 0 5px;
+  background: var(--sx-destructive-soft, #fef2f2);
+  color: var(--sx-destructive, #dc2626);
 }
 
 :global(html[data-theme='dark']) .voice-panel-warning {

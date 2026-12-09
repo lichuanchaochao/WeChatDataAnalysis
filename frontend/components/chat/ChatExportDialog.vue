@@ -214,7 +214,7 @@
               :class="{ 'chat-export-type-option--selected': exportTranscribeVoice && !privacyMode && exportMessageTypes.includes('voice') }">
               <input v-model="exportTranscribeVoice" type="checkbox"
                 :disabled="privacyMode || !exportMessageTypes.includes('voice')" />
-              <span>导出时将语音转为文字（使用设置中选择的本地模型）</span>
+              <span>导出时自动转写语音（优先复用本地已转写缓存，仅补转未转写语音）</span>
             </label>
           </section>
 

@@ -14,6 +14,7 @@ BACKEND_HOST_KEY = "backend_host"
 MCP_TOKEN_KEY = "mcp_token"
 VOICE_TRANSCRIPTION_DEVICE_KEY = "voice_transcription_device"
 VOICE_TRANSCRIPTION_MODEL_KEY = "voice_transcription_model"
+VOICE_TRANSCRIPTION_ENGINE_KEY = "voice_transcription_engine"
 VOICE_MODEL_DOWNLOAD_SOURCE_KEY = "voice_model_download_source"
 VOICE_MODEL_DOWNLOAD_ENDPOINTS = {
     "huggingface": "https://huggingface.co",
@@ -31,6 +32,12 @@ LOOPBACK_BACKEND_HOST = "127.0.0.1"
 LAN_BACKEND_HOST = "0.0.0.0"
 VOICE_TRANSCRIPTION_DEVICE_CPU = "cpu"
 VOICE_TRANSCRIPTION_DEVICE_CUDA = "cuda"
+VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER = "faster_whisper"
+VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX = "sherpa_onnx"
+VOICE_TRANSCRIPTION_ENGINES = (
+    VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER,
+    VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX,
+)
 
 
 def remote_calls_enabled(default: bool = False) -> bool:
@@ -332,6 +339,25 @@ def read_effective_voice_transcription_model(default: str = "medium") -> tuple[s
         return settings_model, "settings"
 
     return _normalize_voice_transcription_model(default) or "medium", "default"
+
+
+def read_voice_transcription_engine_setting() -> str:
+    try:
+        raw = str(_read_runtime_settings().get(VOICE_TRANSCRIPTION_ENGINE_KEY) or "").strip().lower()
+        if raw in VOICE_TRANSCRIPTION_ENGINES:
+            return raw
+    except Exception:
+        pass
+    return VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER
+
+
+def write_voice_transcription_engine_setting(engine: str) -> None:
+    normalized = str(engine or "").strip().lower()
+    if normalized not in VOICE_TRANSCRIPTION_ENGINES:
+        raise ValueError(f"Unsupported voice transcription engine: {engine!r}")
+    data = _read_runtime_settings()
+    data[VOICE_TRANSCRIPTION_ENGINE_KEY] = normalized
+    _write_runtime_settings(data)
 
 
 def read_voice_model_download_source() -> str:

@@ -1,25 +1,20 @@
 <template>
-  <div class="detection-result-page theme-scope theme-page relative min-h-screen overflow-hidden px-3 py-4 text-[#000000e6] sm:px-5 sm:py-5">
-    <div class="pointer-events-none absolute inset-0 bg-grid-pattern opacity-5"></div>
-    <div class="pointer-events-none absolute left-20 top-20 h-72 w-72 rounded-full bg-[#07C160] opacity-5 blur-3xl"></div>
-    <div class="pointer-events-none absolute right-20 top-40 h-96 w-96 rounded-full bg-[#10AEEF] opacity-5 blur-3xl"></div>
-    <div class="pointer-events-none absolute -bottom-8 left-40 h-80 w-80 rounded-full bg-[#91D300] opacity-5 blur-3xl"></div>
-
+  <div class="detection-result-page theme-scope theme-page relative min-h-screen overflow-hidden px-3 py-4 text-[var(--sx-fg)] sm:px-5 sm:py-5">
     <main class="relative z-10 mx-auto w-full max-w-6xl">
-      <div class="mb-3 flex flex-col gap-3 rounded-lg border border-[#DDEBE0] bg-[#F4FAF6]/82 p-4 backdrop-blur sm:p-5 lg:flex-row lg:items-start lg:justify-between">
+      <div class="mb-4 flex flex-col gap-3 rounded-xl border border-[var(--sx-border)] bg-[var(--sx-card)] p-4 sm:p-5 lg:flex-row lg:items-start lg:justify-between">
         <div class="min-w-0">
-          <p class="text-[12px] font-medium tracking-[0.16em] text-[#07C160]">本地检测</p>
-          <h1 class="mt-1.5 text-[30px] font-semibold leading-tight tracking-[-0.04em] text-[#000000e6] sm:text-[38px]">
+          <p class="text-[12px] font-medium tracking-[0.12em] text-[var(--sx-brand-text)]">本地检测</p>
+          <h1 class="mt-1.5 text-[28px] font-semibold leading-tight tracking-[-0.03em] text-[var(--sx-fg)] sm:text-[34px]">
             {{ loading ? '正在检测微信数据' : detectionResult?.error ? '需要手动指定目录' : '找到可操作的微信账号' }}
           </h1>
-          <p class="mt-2 max-w-3xl text-[14px] leading-6 text-[#6B7280]">
+          <p class="mt-2 max-w-3xl text-[13px] leading-6 text-[var(--sx-muted-fg)]">
             {{ loading ? '正在检查微信客户端、账号目录和数据库文件。' : detectionResult?.error ? '自动检测没有找到可用数据，可以在下方手动选择微信数据目录后重试。' : '选择要处理的账号进入解密提取。如果结果不完整，可以手动指定数据根目录后重新检测。' }}
           </p>
         </div>
 
         <NuxtLink
           to="/"
-          class="inline-flex shrink-0 items-center rounded-lg border border-[#CFEEDB] bg-[#F7FDF9]/82 px-2.5 py-1.5 text-xs font-medium text-[#07C160] transition hover:bg-[#F7FDF9] focus:outline-none focus:ring-2 focus:ring-[#07C160]/20"
+          class="inline-flex shrink-0 items-center rounded-lg border border-[var(--sx-border)] bg-[var(--sx-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--sx-fg)] transition hover:bg-[var(--sx-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--sx-ring)]/20"
         >
           <svg class="mr-1.5 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18" />

@@ -174,9 +174,57 @@
     --scrollbar-track: #f1f1f1;
     --scrollbar-thumb: #c1c1c1;
     --scrollbar-thumb-hover: #a1a1a1;
+
+    /* 安静克制的桌面 UI 视觉规范（亮色 --sx-* tokens） */
+    --sx-bg: #ffffff;
+    --sx-fg: #0a0a0a;
+    --sx-card: #ffffff;
+    --sx-subtle: #fafafa;
+    --sx-muted: #f5f5f5;
+    --sx-muted-fg: #737373;
+    --sx-border: #e5e5e5;
+    --sx-input: #e5e5e5;
+    --sx-ring: #737373;
+    --sx-accent: #f5f5f5;
+    --sx-brand: #07c160;
+    --sx-brand-hover: #06ad56;
+    --sx-brand-fg: #ffffff;
+    --sx-brand-text: #047a3c;
+    --sx-brand-soft: #ecfdf3;
+    --sx-brand-border: #b7ebcf;
+    --sx-destructive: #dc2626;
+    --sx-destructive-soft: #fef2f2;
+    --sx-destructive-border: #fecaca;
+    --sx-warn-text: #a16207;
+    --sx-warn-soft: #fefce8;
+    --sx-warn-border: #fde68a;
   }
 
   html[data-theme='dark'] {
+    /* 安静克制的桌面 UI 视觉规范（暗色 --sx-* tokens） */
+    --sx-bg: #0a0a0a;
+    --sx-fg: #fafafa;
+    --sx-card: #171717;
+    --sx-subtle: #141414;
+    --sx-muted: #262626;
+    --sx-muted-fg: #a3a3a3;
+    --sx-border: hsla(0, 0%, 100%, 0.1);
+    --sx-input: hsla(0, 0%, 100%, 0.15);
+    --sx-ring: #a3a3a3;
+    --sx-accent: #262626;
+    --sx-brand: #3eb575;
+    --sx-brand-hover: #35a86b;
+    --sx-brand-fg: #06130c;
+    --sx-brand-text: #4fc487;
+    --sx-brand-soft: rgba(62, 181, 117, 0.12);
+    --sx-brand-border: rgba(62, 181, 117, 0.32);
+    --sx-destructive: #f87171;
+    --sx-destructive-soft: rgba(220, 38, 38, 0.14);
+    --sx-destructive-border: rgba(248, 113, 113, 0.35);
+    --sx-warn-text: #fbbf24;
+    --sx-warn-soft: rgba(245, 158, 11, 0.12);
+    --sx-warn-border: rgba(251, 191, 36, 0.32);
+
     --bg-primary: #191919;
     --bg-secondary: #242424;
     --bg-gray: #242424;
@@ -2859,4 +2907,36 @@
 
 .wrapped-animate-in {
   animation: wrapped-fade-in 0.6s ease-out forwards;
+}
+
+/* 安静克制的桌面设置流组件样式（依赖 --sx-* 亮/暗色设计 token） */
+.sx-safety-banner {
+  background: var(--sx-card);
+  border-color: var(--sx-border);
+  color: var(--sx-fg);
+}
+
+.sx-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--sx-brand-border);
+  background: var(--sx-brand-soft);
+  color: var(--sx-brand-text);
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.sx-btn-ghost {
+  border: 1px solid var(--sx-border);
+  background: var(--sx-subtle);
+  color: var(--sx-muted-fg);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sx-btn-ghost:hover {
+  background: var(--sx-accent);
+  color: var(--sx-fg);
 }

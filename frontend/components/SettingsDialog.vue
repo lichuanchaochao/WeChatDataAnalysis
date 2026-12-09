@@ -262,6 +262,44 @@
               <div class="px-3.5 py-3">
                 <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                   <div class="min-w-0 flex-1">
+                    <div class="text-[13px] font-medium text-[var(--app-text-primary)]">识别引擎</div>
+                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">默认使用 Faster-Whisper；纯 CPU 或低配设备可选轻量级 Sherpa-ONNX 本地引擎。</div>
+                  </div>
+                  <div class="flex w-full shrink-0 overflow-hidden rounded-[6px] border border-[var(--app-border)] bg-[var(--app-surface-bg)] sm:w-auto" role="radiogroup" aria-label="语音识别引擎">
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="voiceEngine === 'faster_whisper'"
+                      class="voice-setting-focus flex-1 px-2.5 py-1.5 text-[12px] transition disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                      :class="voiceEngine === 'faster_whisper' ? 'bg-[var(--app-surface-muted)] text-[var(--app-accent)]' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-neutral-btn-hover)]'"
+                      :disabled="voiceEngineBusy"
+                      @click="setVoiceEngine('faster_whisper')"
+                    >
+                      Faster-Whisper
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="voiceEngine === 'sherpa_onnx'"
+                      class="voice-setting-focus flex-1 border-l border-[var(--app-border)] px-2.5 py-1.5 text-[12px] transition disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
+                      :class="voiceEngine === 'sherpa_onnx' ? 'bg-[var(--app-surface-muted)] text-[var(--app-accent)]' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-neutral-btn-hover)]'"
+                      :disabled="voiceEngineBusy || !voiceSherpaAvailable"
+                      :title="voiceSherpaAvailable ? '使用轻量级 Sherpa-ONNX 纯 CPU 本地引擎' : (voiceSherpaReason || 'Sherpa-ONNX 尚未就绪')"
+                      @click="setVoiceEngine('sherpa_onnx')"
+                    >
+                      Sherpa-ONNX (轻量 CPU)
+                    </button>
+                  </div>
+                </div>
+                <div v-if="!voiceSherpaAvailable && voiceSherpaReason" class="mt-1.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">
+                  {{ voiceSherpaReason }}
+                </div>
+                <ErrorNotice v-if="voiceEngineError" :message="voiceEngineError" compact manual class="mt-1.5 text-[11px] text-[var(--danger-color)]" />
+              </div>
+
+              <div class="px-3.5 py-3">
+                <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[var(--app-text-primary)]">推理设备</div>
                     <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">CPU 兼容所有设备；NVIDIA GPU 使用 CUDA 加速，初始化失败会自动回退 CPU。</div>
                   </div>
@@ -1294,8 +1332,17 @@ const canDeleteVoiceModel = (model) => !!model?.id && (
   || isVoiceModelDeletePending(model.id)
 )
 
+const voiceEngine = ref('faster_whisper')
+const voiceEngineBusy = ref(false)
+const voiceEngineError = ref('')
+const voiceSherpaAvailable = ref(false)
+const voiceSherpaReason = ref('')
+
 const applyVoiceTranscriptionStatus = (status) => {
   if (!status || typeof status !== 'object') return
+  voiceEngine.value = String(status.engine || 'faster_whisper').trim().toLowerCase() || 'faster_whisper'
+  voiceSherpaAvailable.value = status.sherpaOnnx?.available === true
+  voiceSherpaReason.value = String(status.sherpaOnnx?.reason || '').trim()
   const requestedDevice = String(status.requestedDevice || status.device || 'cpu').trim().toLowerCase()
   voiceDevicePreference.value = requestedDevice === 'cuda' ? 'cuda' : 'cpu'
   voiceDeviceSource.value = String(status.deviceSource || 'default').trim() || 'default'
@@ -1785,6 +1832,23 @@ const setVoiceDownloadSource = async (event) => {
   } finally {
     select.value = voiceDownloadSource.value
     voiceDownloadSourceBusy.value = false
+  }
+}
+
+const setVoiceEngine = async (engine) => {
+  const next = String(engine || '').trim().toLowerCase()
+  if (!['faster_whisper', 'sherpa_onnx'].includes(next) || voiceEngineBusy.value || next === voiceEngine.value) return
+  if (next === 'sherpa_onnx' && !voiceSherpaAvailable.value) return
+  voiceEngineBusy.value = true
+  voiceEngineError.value = ''
+  try {
+    const resp = await api.setVoiceTranscriptionSettings({ engine: next })
+    applyVoiceTranscriptionStatus(resp?.configuration || resp)
+  } catch (e) {
+    voiceEngineError.value = e?.message || '切换语音识别引擎失败'
+    await refreshVoiceTranscriptionStatus()
+  } finally {
+    voiceEngineBusy.value = false
   }
 }
 

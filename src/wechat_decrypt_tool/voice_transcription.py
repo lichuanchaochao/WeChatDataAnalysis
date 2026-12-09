@@ -39,10 +39,15 @@ from .runtime_settings import (
     VOICE_MODEL_DOWNLOAD_ENDPOINTS,
     VOICE_TRANSCRIPTION_DEVICE_CPU,
     VOICE_TRANSCRIPTION_DEVICE_CUDA,
+    VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER,
+    VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX,
+    VOICE_TRANSCRIPTION_ENGINES,
     read_effective_voice_transcription_device,
     read_effective_voice_transcription_model,
     read_voice_model_download_source,
+    read_voice_transcription_engine_setting,
     write_voice_transcription_device_setting,
+    write_voice_transcription_engine_setting,
     write_voice_transcription_model_setting,
     write_voice_model_download_source,
 )
@@ -136,6 +141,82 @@ def _configure_voice_model_cancellable_hf_http_download() -> None:
 
     hf_constants.HF_HUB_DISABLE_XET = True
     hf_constants.DOWNLOAD_CHUNK_SIZE = _VOICE_MODEL_HTTP_CHUNK_SIZE
+
+
+def _resolve_sherpa_onnx_model_dir() -> Path:
+    env_dir = str(os.environ.get("WECHAT_TOOL_SHERPA_MODEL_DIR", "")).strip()
+    if env_dir:
+        return Path(env_dir)
+    return get_voice_model_storage_root() / "sherpa-onnx"
+
+
+def probe_sherpa_onnx() -> dict[str, Any]:
+    """Check whether optional lightweight CPU ASR engine `sherpa-onnx` is ready locally."""
+    try:
+        pkg_available = importlib.util.find_spec("sherpa_onnx") is not None
+    except Exception:
+        pkg_available = False
+    model_dir = _resolve_sherpa_onnx_model_dir()
+    model_file = None
+    tokens_file = model_dir / "tokens.txt"
+    for candidate in ("model.int8.onnx", "model.onnx"):
+        p = model_dir / candidate
+        if p.is_file():
+            model_file = p
+            break
+    model_ready = bool(model_file is not None and tokens_file.is_file())
+    reason = ""
+    if not pkg_available:
+        reason = "未安装 sherpa-onnx（可选轻量 CPU 引擎，需要时可在本地环境执行 pip install sherpa-onnx）。"
+    elif not model_ready:
+        reason = f"未检测到本地 Sherpa-ONNX 模型文件（请将 SenseVoice/Paraformer ONNX 模型及 tokens.txt 放入 {model_dir}）。"
+    return {
+        "available": bool(pkg_available and model_ready),
+        "packageAvailable": pkg_available,
+        "modelReady": model_ready,
+        "modelDir": str(model_dir),
+        "modelFile": str(model_file) if model_file else "",
+        "reason": reason,
+    }
+
+
+def _transcribe_wav_with_sherpa_onnx(wav_path: Path, model_dir: Path) -> str:
+    import wave
+    import numpy as np
+    import sherpa_onnx  # type: ignore[import-not-found]
+
+    tokens_path = model_dir / "tokens.txt"
+    model_path = model_dir / "model.int8.onnx"
+    if not model_path.is_file():
+        model_path = model_dir / "model.onnx"
+    if not model_path.is_file() or not tokens_path.is_file():
+        raise VoiceTranscriptionError("sherpa_model_missing", f"未找到 Sherpa-ONNX 模型文件：{model_dir}")
+
+    if hasattr(sherpa_onnx.OfflineRecognizer, "from_sense_voice") and "sense" in model_dir.name.lower():
+        recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=str(model_path),
+            tokens=str(tokens_path),
+            num_threads=max(1, min(4, os.cpu_count() or 2)),
+            use_itn=True,
+            provider="cpu",
+        )
+    else:
+        recognizer = sherpa_onnx.OfflineRecognizer.from_paraformer(
+            paraformer=str(model_path),
+            tokens=str(tokens_path),
+            num_threads=max(1, min(4, os.cpu_count() or 2)),
+            provider="cpu",
+        )
+
+    with wave.open(str(wav_path), "rb") as wf:
+        sample_rate = wf.getframerate()
+        n_frames = wf.getnframes()
+        raw_bytes = wf.readframes(n_frames)
+    samples = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    stream = recognizer.create_stream()
+    stream.accept_waveform(sample_rate, samples)
+    recognizer.decode_stream(stream)
+    return normalize_transcript_text(str(getattr(stream.result, "text", "") or "").strip())
 
 
 def get_voice_model_storage_root() -> Path:
@@ -1510,6 +1591,26 @@ class VoiceTranscriptionService:
         model_downloadable = bool(model_readiness.get("downloadable"))
         can_prepare_model = bool(self.config.allow_download and model_downloadable)
         cuda = probe_cuda()
+        sherpa_info = probe_sherpa_onnx()
+        active_engine = read_voice_transcription_engine_setting()
+        if active_engine == VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX and not sherpa_info["available"]:
+            active_engine = VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER
+        engines_list = [
+            {
+                "id": VOICE_TRANSCRIPTION_ENGINE_FASTER_WHISPER,
+                "name": "Faster-Whisper",
+                "description": "默认引擎，支持 NVIDIA GPU 与 CPU，中文准确率高。",
+                "available": bool(dependency_available),
+                "reason": "" if dependency_available else "未安装 faster-whisper",
+            },
+            {
+                "id": VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX,
+                "name": "Sherpa-ONNX (轻量 CPU)",
+                "description": "可选轻量级纯 CPU 本地引擎，低内存占用、无显卡也能高速转写中文。",
+                "available": bool(sherpa_info["available"]),
+                "reason": str(sherpa_info.get("reason") or ""),
+            },
+        ]
         fallback_reason = self._fallback_reason
         if not fallback_reason and self.config.device == VOICE_TRANSCRIPTION_DEVICE_CUDA and not cuda["available"]:
             fallback_reason = f"{cuda['reason']} 首次识别会自动回退到 CPU。"
@@ -1545,6 +1646,9 @@ class VoiceTranscriptionService:
             "modelDownloadRequired": bool(not model_ready and can_prepare_model),
             "model": _public_model_name(self.config.model),
             "modelSettingSource": self.config.model_source,
+            "engine": active_engine,
+            "engines": engines_list,
+            "sherpaOnnx": sherpa_info,
             "models": get_voice_model_catalog(selected_model=self.config.model),
             "modelDownloadSource": read_voice_model_download_source(),
             "language": self.config.language,
@@ -1926,6 +2030,13 @@ class VoiceTranscriptionService:
         cancel_event: Optional[threading.Event] = None,
     ) -> tuple[str, Any]:
         self._raise_if_cancelled(cancel_event)
+        if read_voice_transcription_engine_setting() == VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX:
+            sherpa_info = probe_sherpa_onnx()
+            if sherpa_info.get("available"):
+                from types import SimpleNamespace
+
+                text = _transcribe_wav_with_sherpa_onnx(path, Path(str(sherpa_info["modelDir"])))
+                return text, SimpleNamespace(language=self.config.language, duration=0.0)
         segments, info = model.transcribe(
             str(path),
             language=self.config.language,
@@ -2819,6 +2930,34 @@ def resolve_voice_transcription_batch_concurrency(
     return requested_value, effective
 
 
+VOICE_FAILURE_CATEGORY_LABELS: dict[str, str] = {
+    "voice_missing": "音频缺失",
+    "voice_corrupt": "文件损坏",
+    "read_failed": "读取失败",
+    "recognition_failed": "识别失败",
+}
+
+
+def _classify_voice_failure(code: str, message: str) -> tuple[str, str]:
+    c = str(code or "").strip().lower()
+    m = str(message or "").strip().lower()
+    if c in {"voice_not_found", "media_not_found", "audio_missing", "voice_missing"} or any(
+        kw in m for kw in ("未找到语音", "找不到语音", "音频缺失", "不存在", "not found", "missing")
+    ):
+        cat = "voice_missing"
+    elif c in {"audio_decode_failed", "invalid_audio", "voice_corrupt", "silk_decode_failed", "empty_audio"} or any(
+        kw in m for kw in ("损坏", "解码", "格式无效", "空音频", "silk", "corrupt", "decode")
+    ):
+        cat = "voice_corrupt"
+    elif c in {"database_error", "read_failed", "io_error", "permission_denied"} or any(
+        kw in m for kw in ("读取失败", "数据库", "sqlite", "权限", "permission", "i/o")
+    ):
+        cat = "read_failed"
+    else:
+        cat = "recognition_failed"
+    return cat, VOICE_FAILURE_CATEGORY_LABELS[cat]
+
+
 class VoiceTranscriptionBatchManager:
     def __init__(
         self,
@@ -2829,12 +2968,79 @@ class VoiceTranscriptionBatchManager:
         self._uses_global_service = service_getter is None
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._failures: dict[str, list[dict[str, Any]]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._latest_by_account: dict[str, str] = {}
 
     @staticmethod
     def _public(job: dict[str, Any]) -> dict[str, Any]:
-        return dict(job)
+        payload = dict(job)
+        if isinstance(payload.get("failureCounts"), dict):
+            payload["failureCounts"] = dict(payload["failureCounts"])
+        return payload
+
+    def get_failures(
+        self,
+        job_id: str,
+        *,
+        category: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 200,
+    ) -> dict[str, Any]:
+        with self._lock:
+            job = self._jobs.get(str(job_id or ""))
+            if job is None:
+                raise VoiceTranscriptionError("batch_job_not_found", "批量语音转写任务不存在。")
+            all_items = list(self._failures.get(str(job_id), []))
+            counts = dict(job.get("failureCounts") or {})
+        cat_filter = str(category or "").strip().lower()
+        if cat_filter and cat_filter != "all":
+            filtered = [item for item in all_items if str(item.get("category") or "") == cat_filter]
+        else:
+            filtered = all_items
+        safe_page = max(1, int(page or 1))
+        safe_size = max(1, min(500, int(page_size or 200)))
+        start_idx = (safe_page - 1) * safe_size
+        page_items = filtered[start_idx : start_idx + safe_size]
+        return {
+            "jobId": str(job_id),
+            "total": len(filtered),
+            "allTotal": len(all_items),
+            "page": safe_page,
+            "pageSize": safe_size,
+            "category": cat_filter or "all",
+            "counts": counts,
+            "items": page_items,
+            "serverIds": [str(item.get("serverId") or "") for item in filtered if item.get("serverId")],
+        }
+
+    def export_failures_csv(self, job_id: str, *, category: Optional[str] = None) -> str:
+        import csv
+        import io
+
+        data = self.get_failures(job_id, category=category, page=1, page_size=50000)
+        # Re-read full filtered list without 500 cap
+        with self._lock:
+            all_items = list(self._failures.get(str(job_id), []))
+        cat_filter = str(category or "").strip().lower()
+        items = (
+            [it for it in all_items if str(it.get("category") or "") == cat_filter]
+            if cat_filter and cat_filter != "all"
+            else all_items
+        )
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["serverId", "category", "categoryLabel", "code", "error", "failedAt"])
+        for it in items:
+            writer.writerow([
+                str(it.get("serverId") or ""),
+                str(it.get("category") or ""),
+                str(it.get("categoryLabel") or ""),
+                str(it.get("code") or ""),
+                str(it.get("error") or ""),
+                str(it.get("failedAt") or ""),
+            ])
+        return "\ufeff" + buf.getvalue()
 
     def get(self, job_id: str) -> dict[str, Any]:
         with self._lock:
@@ -2903,7 +3109,21 @@ class VoiceTranscriptionBatchManager:
         force: bool = False,
         concurrency: Optional[int] = None,
         engine: str = "local",
+        server_ids: Optional[list[int]] = None,
     ) -> dict[str, Any]:
+        target_server_ids: Optional[list[int]] = None
+        if server_ids is not None:
+            parsed_targets: list[int] = []
+            seen_targets: set[int] = set()
+            for raw_sid in server_ids:
+                try:
+                    sid_int = int(raw_sid)
+                except (TypeError, ValueError):
+                    continue
+                if sid_int > 0 and sid_int not in seen_targets:
+                    seen_targets.add(sid_int)
+                    parsed_targets.append(sid_int)
+            target_server_ids = parsed_targets
         account_name = str(account or Path(account_dir).name or "").strip()
         engine_name = str(engine or "local").strip().lower()
         if engine_name not in {"local", "wechat-native"}:
@@ -2969,6 +3189,13 @@ class VoiceTranscriptionBatchManager:
                 "native": 0,
                 "cached": 0,
                 "failed": 0,
+                "failureCounts": {
+                    "voice_missing": 0,
+                    "voice_corrupt": 0,
+                    "read_failed": 0,
+                    "recognition_failed": 0,
+                },
+                "isRetry": bool(target_server_ids is not None),
                 "percent": 0,
                 "currentServerId": "",
                 "error": "",
@@ -2979,6 +3206,7 @@ class VoiceTranscriptionBatchManager:
                 "finishedAt": None,
             }
             self._jobs[job_id] = job
+            self._failures[job_id] = []
             self._latest_by_account[account_name] = job_id
             self._cancel_events[job_id] = threading.Event()
         thread = threading.Thread(
@@ -2992,6 +3220,7 @@ class VoiceTranscriptionBatchManager:
                 activity_key,
                 effective_concurrency,
                 cache_generation,
+                target_server_ids,
             ),
             name=f"voice-batch-{account_name}",
             daemon=True,
@@ -3072,12 +3301,15 @@ class VoiceTranscriptionBatchManager:
         except _VoiceTranscriptionCancelled:
             raise
         except Exception as exc:
+            err_code = exc.code if isinstance(exc, VoiceTranscriptionError) else type(exc).__name__
+            err_msg = exc.user_message if isinstance(exc, VoiceTranscriptionError) else str(exc)
             return {
                 "success": 0,
                 "native": 0,
                 "cached": 0,
                 "failed": 1,
-                "error": exc.user_message if isinstance(exc, VoiceTranscriptionError) else str(exc),
+                "error": err_msg,
+                "errorCode": err_code,
             }
 
     def _record_batch_result(
@@ -3093,11 +3325,39 @@ class VoiceTranscriptionBatchManager:
             job["success"] = int(job["success"]) + int(outcome.get("success") or 0)
             job["native"] = int(job["native"]) + int(outcome.get("native") or 0)
             job["cached"] = int(job["cached"]) + int(outcome.get("cached") or 0)
-            job["failed"] = int(job["failed"]) + int(outcome.get("failed") or 0)
+            failed_inc = int(outcome.get("failed") or 0)
+            job["failed"] = int(job["failed"]) + failed_inc
             job["percent"] = min(99, int(job["completed"]) * 100 // total) if total else 100
             job["currentServerId"] = str(server_id)
             if outcome.get("error"):
                 job["error"] = str(outcome["error"])
+            if failed_inc > 0:
+                cat, cat_label = _classify_voice_failure(
+                    str(outcome.get("errorCode") or ""),
+                    str(outcome.get("error") or ""),
+                )
+                counts = job.setdefault(
+                    "failureCounts",
+                    {
+                        "voice_missing": 0,
+                        "voice_corrupt": 0,
+                        "read_failed": 0,
+                        "recognition_failed": 0,
+                    },
+                )
+                counts[cat] = int(counts.get(cat) or 0) + 1
+                failures = self._failures.setdefault(job_id, [])
+                if len(failures) < 20000:
+                    failures.append(
+                        {
+                            "serverId": str(server_id),
+                            "code": str(outcome.get("errorCode") or ""),
+                            "category": cat,
+                            "categoryLabel": cat_label,
+                            "error": str(outcome.get("error") or "语音识别失败"),
+                            "failedAt": round(time.time(), 3),
+                        }
+                    )
 
     @staticmethod
     def _transcribe_native_batch_item(
@@ -3247,37 +3507,42 @@ class VoiceTranscriptionBatchManager:
         activity_key: str,
         concurrency: int,
         cache_generation: int,
+        target_server_ids: Optional[list[int]] = None,
     ) -> None:
         self._update(job_id, status="running", startedAt=time.time())
         try:
             cancel_event = self._cancel_events[job_id]
             scan_errors: list[str] = []
-            server_ids = list_voice_server_ids(
-                account_dir,
-                cancel_event=cancel_event,
-                errors=scan_errors,
-            )
-            if cancel_event.is_set():
-                self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-                return
-            message_voice_ids: set[int] = set()
-            native = list_native_voice_transcripts(
-                account_dir,
-                cancel_event=cancel_event,
-                errors=scan_errors,
-                voice_server_ids=message_voice_ids,
-            )
-            if cancel_event.is_set():
-                self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
-                return
-            scan_errors = list(dict.fromkeys(scan_errors))
-            if scan_errors:
-                self._update(
-                    job_id,
-                    warning=f"有 {len(scan_errors)} 个数据库范围未能完整扫描，结果可能不完整。",
-                    scanWarningCount=len(scan_errors),
+            native: set[int] = set()
+            if target_server_ids is not None:
+                server_ids = sorted(set(target_server_ids))
+            else:
+                server_ids = list_voice_server_ids(
+                    account_dir,
+                    cancel_event=cancel_event,
+                    errors=scan_errors,
                 )
-            server_ids = sorted(set(server_ids).union(message_voice_ids).union(native))
+                if cancel_event.is_set():
+                    self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
+                    return
+                message_voice_ids: set[int] = set()
+                native = list_native_voice_transcripts(
+                    account_dir,
+                    cancel_event=cancel_event,
+                    errors=scan_errors,
+                    voice_server_ids=message_voice_ids,
+                )
+                if cancel_event.is_set():
+                    self._update(job_id, status="cancelled", currentServerId="", finishedAt=time.time())
+                    return
+                scan_errors = list(dict.fromkeys(scan_errors))
+                if scan_errors:
+                    self._update(
+                        job_id,
+                        warning=f"有 {len(scan_errors)} 个数据库范围未能完整扫描，结果可能不完整。",
+                        scanWarningCount=len(scan_errors),
+                    )
+                server_ids = sorted(set(server_ids).union(message_voice_ids).union(native))
             total = len(server_ids)
             native_hits = 0
             cached_hits = 0
@@ -3481,6 +3746,25 @@ def _reset_voice_transcription_service() -> VoiceTranscriptionService:
             _VOICE_TRANSCRIPTION_SERVICE = replacement
             _VOICE_TRANSCRIPTION_SERVICE_RESETTING = False
             _VOICE_TRANSCRIPTION_SERVICE_CONDITION.notify_all()
+
+
+def set_voice_transcription_engine(engine: str) -> dict[str, Any]:
+    """切换本地语音识别引擎（faster_whisper 或可选轻量 CPU 引擎 sherpa_onnx）。"""
+    normalized = str(engine or "").strip().lower()
+    if normalized not in VOICE_TRANSCRIPTION_ENGINES:
+        raise VoiceTranscriptionError("invalid_engine", "不支持的语音识别引擎。")
+    if normalized == VOICE_TRANSCRIPTION_ENGINE_SHERPA_ONNX:
+        info = probe_sherpa_onnx()
+        if not info.get("available"):
+            raise VoiceTranscriptionError(
+                "sherpa_not_ready",
+                str(info.get("reason") or "Sherpa-ONNX 轻量 CPU 引擎尚未就绪。"),
+            )
+    try:
+        write_voice_transcription_engine_setting(normalized)
+    except (OSError, ValueError) as exc:
+        raise VoiceTranscriptionError("engine_save_failed", "语音识别引擎设置保存失败，请重试。") from exc
+    return get_voice_transcription_service().status()
 
 
 def set_voice_model_download_source(source: str) -> dict[str, Any]:

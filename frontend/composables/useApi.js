@@ -741,6 +741,9 @@ export const useApi = () => {
       concurrency
     }
     if (engine !== 'local') body.engine = engine
+    if (Array.isArray(data.serverIds) && data.serverIds.length > 0) {
+      body.server_ids = data.serverIds.map((id) => String(id).trim()).filter(Boolean)
+    }
     return await request('/chat/media/voice/transcription/batch', {
       method: 'POST',
       body
@@ -755,6 +758,23 @@ export const useApi = () => {
 
   const getVoiceTranscriptionBatch = async (jobId) => {
     return await request(`/chat/media/voice/transcription/batch/${encodeURIComponent(String(jobId || '').trim())}`)
+  }
+
+  const getVoiceTranscriptionBatchFailures = async (jobId, params = {}) => {
+    const query = new URLSearchParams()
+    if (params.category && params.category !== 'all') query.set('category', String(params.category))
+    if (params.page) query.set('page', String(params.page))
+    if (params.pageSize) query.set('page_size', String(params.pageSize))
+    const qs = query.toString()
+    return await request(
+      `/chat/media/voice/transcription/batch/${encodeURIComponent(String(jobId || '').trim())}/failures${qs ? `?${qs}` : ''}`
+    )
+  }
+
+  const getVoiceTranscriptionBatchFailuresCsvUrl = (jobId, category = 'all') => {
+    const query = new URLSearchParams({ format: 'csv' })
+    if (category && category !== 'all') query.set('category', String(category))
+    return `${apiBase}/chat/media/voice/transcription/batch/${encodeURIComponent(String(jobId || '').trim())}/failures?${query.toString()}`
   }
 
   const cancelVoiceTranscriptionBatch = async (jobId) => {
@@ -1325,6 +1345,8 @@ export const useApi = () => {
     startVoiceTranscriptionBatch,
     getLatestVoiceTranscriptionBatch,
     getVoiceTranscriptionBatch,
+    getVoiceTranscriptionBatchFailures,
+    getVoiceTranscriptionBatchFailuresCsvUrl,
     cancelVoiceTranscriptionBatch,
     createChatExport,
     getChatExport,

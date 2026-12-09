@@ -721,16 +721,20 @@ const setVoicePanelModel = async (model) => {
   }
 }
 
-const startVoiceBatch = async (engine = 'local') => {
+const startVoiceBatch = async (engine = 'local', options = {}) => {
   if (voicePanelBusy.value || isVoiceBatchActive() || !selectedAccount.value) return
   const context = beginVoicePanelRequest()
   try {
-    const job = await api.startVoiceTranscriptionBatch({
+    const payload = {
       account: context.account,
-      force: false,
+      force: !!options?.force,
       concurrency: normalizeVoiceBatchConcurrency(voiceBatchConcurrency.value),
       engine
-    })
+    }
+    if (Array.isArray(options?.serverIds) && options.serverIds.length > 0) {
+      payload.serverIds = options.serverIds
+    }
+    const job = await api.startVoiceTranscriptionBatch(payload)
     if (!voicePanelContextStillCurrent(context)) return
     applyVoiceBatchJob(job)
   } catch (error) {
@@ -742,6 +746,18 @@ const startVoiceBatch = async (engine = 'local') => {
       scheduleVoiceBatchPoll()
     }
   }
+}
+
+const fetchVoiceBatchFailures = async (params = {}) => {
+  const jobId = String(voiceBatchJob.value?.jobId || '').trim()
+  if (!jobId) return { items: [], total: 0, allTotal: 0, serverIds: [], counts: {} }
+  return await api.getVoiceTranscriptionBatchFailures(jobId, params)
+}
+
+const getVoiceBatchFailuresCsvUrl = (category = 'all') => {
+  const jobId = String(voiceBatchJob.value?.jobId || '').trim()
+  if (!jobId) return ''
+  return api.getVoiceTranscriptionBatchFailuresCsvUrl(jobId, category)
 }
 
 const cancelVoiceBatch = async () => {
@@ -1350,6 +1366,8 @@ const chatState = {
   setVoicePanelModel,
   setVoiceBatchConcurrency,
   startVoiceBatch,
+  fetchVoiceBatchFailures,
+  getVoiceBatchFailuresCsvUrl,
   cancelVoiceBatch,
   openVoiceModelSettings,
   toggleResourceSidebar: toggleChatResourceSidebar,

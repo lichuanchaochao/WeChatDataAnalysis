@@ -92,6 +92,7 @@ from ..voice_transcription import (
     load_voice_data,
     set_voice_model_download_source,
     set_voice_transcription_device,
+    set_voice_transcription_engine,
     set_voice_transcription_model,
 )
 from ..native_voice_transcription import (
@@ -130,6 +131,7 @@ class VoiceTranscriptionCacheLookupRequest(BaseModel):
 class VoiceTranscriptionSettingsRequest(BaseModel):
     device: Optional[str] = Field(None, description="推理设备：cpu 或 cuda")
     model: Optional[str] = Field(None, description="Whisper 模型")
+    engine: Optional[Literal["faster_whisper", "sherpa_onnx"]] = Field(None, description="本地语音识别引擎")
     download_source: Optional[Literal["huggingface", "hf-mirror"]] = Field(None, description="语音模型下载源")
 
 
@@ -144,6 +146,10 @@ class VoiceTranscriptionBatchRequest(BaseModel):
     concurrency: Optional[conint(strict=True, ge=0)] = Field(  # type: ignore[valid-type]
         None,
         description="并发语音数；0 或省略表示自动，正整数不设固定上限",
+    )
+    server_ids: Optional[list[str]] = Field(
+        None,
+        description="可选：仅转写或重试指定的语音服务端 ID 列表（精确十进制字符串）",
     )
 
 
@@ -3878,15 +3884,18 @@ async def set_chat_voice_transcription_settings(req: VoiceTranscriptionSettingsR
     _require_local_voice_mutation(request)
     device = str(req.device or "").strip()
     model = str(req.model or "").strip()
+    engine = str(req.engine or "").strip()
     download_source = req.download_source
-    if sum(bool(value) for value in (device, model, download_source)) != 1:
-        raise HTTPException(status_code=400, detail="每次只能修改 device、model 或 download_source 中的一项。")
+    if sum(bool(value) for value in (device, model, engine, download_source)) != 1:
+        raise HTTPException(status_code=400, detail="每次只能修改 device、model、engine 或 download_source 中的一项。")
     try:
         configuration = None
         if model:
             configuration = await asyncio.to_thread(set_voice_transcription_model, model)
         if device:
             configuration = await asyncio.to_thread(set_voice_transcription_device, device)
+        if engine:
+            configuration = await asyncio.to_thread(set_voice_transcription_engine, engine)
         if download_source:
             configuration = await asyncio.to_thread(set_voice_model_download_source, download_source)
     except VoiceTranscriptionError as exc:
@@ -3954,7 +3963,7 @@ async def start_chat_voice_transcription_batch(req: VoiceTranscriptionBatchReque
     _require_local_voice_mutation(request)
     account_dir = _resolve_account_dir(req.account)
     try:
-        start_args = {
+        start_args: dict[str, Any] = {
             "account": account_dir.name,
             "account_dir": account_dir,
             "force": bool(req.force),
@@ -3962,6 +3971,13 @@ async def start_chat_voice_transcription_batch(req: VoiceTranscriptionBatchReque
         }
         if str(req.engine or "local") != "local":
             start_args["engine"] = str(req.engine)
+        if req.server_ids is not None:
+            parsed_ids: list[int] = []
+            for raw_sid in req.server_ids:
+                text_sid = str(raw_sid or "").strip()
+                if text_sid.isdigit():
+                    parsed_ids.append(int(text_sid))
+            start_args["server_ids"] = parsed_ids
         return await asyncio.to_thread(
             VOICE_TRANSCRIPTION_BATCH_MANAGER.start,
             **start_args,
@@ -3991,6 +4007,36 @@ async def get_latest_chat_voice_transcription_batch(account: Optional[str] = Non
 async def get_chat_voice_transcription_batch(job_id: str):
     try:
         return VOICE_TRANSCRIPTION_BATCH_MANAGER.get(job_id)
+    except VoiceTranscriptionError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": exc.code, "message": exc.user_message},
+        ) from exc
+
+
+@router.get("/api/chat/media/voice/transcription/batch/{job_id}/failures", summary="查询或导出批量语音转写失败详情")
+async def get_chat_voice_transcription_batch_failures(
+    job_id: str,
+    category: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 200,
+    format: str = "json",
+):
+    try:
+        if str(format or "json").strip().lower() == "csv":
+            csv_text = VOICE_TRANSCRIPTION_BATCH_MANAGER.export_failures_csv(job_id, category=category)
+            filename = f"voice-failures-{job_id}.csv"
+            return Response(
+                content=csv_text.encode("utf-8"),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+        return VOICE_TRANSCRIPTION_BATCH_MANAGER.get_failures(
+            job_id,
+            category=category,
+            page=page,
+            page_size=page_size,
+        )
     except VoiceTranscriptionError as exc:
         raise HTTPException(
             status_code=404,

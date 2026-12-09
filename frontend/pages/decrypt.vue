@@ -2,8 +2,45 @@
   <div class="decrypt-page theme-scope theme-page min-h-screen flex items-center justify-center py-8">
     
     <div class="max-w-4xl mx-auto px-6 w-full">
+      <!-- 前置安全与 3 步流程提示（可跳过 / 不再提示） -->
+      <div v-if="showSafetyIntro && !isMacos" class="sx-safety-banner mb-5 rounded-xl border p-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-2">
+              <span class="sx-badge">本地纯离线 · 安全与流程说明</span>
+            </div>
+            <p class="mt-2 text-xs leading-5 text-[var(--sx-fg)]">
+              核心流程仅需 3 步：<strong>① 数据库解密</strong>（优先只读内存扫描）→ <strong>② 图片密钥</strong>（可选，可跳过直接看文字）→ <strong>③ 语音转文字</strong>（可选，随时可跳过进入聊天）。
+            </p>
+            <p class="mt-1 text-xs leading-5 text-[var(--sx-muted-fg)]">
+              <strong class="text-[var(--sx-warn-text)]">多开防风控提示：</strong>
+              V4 内存扫描不会关闭微信；若失败改用 Hook，系统会重启本机全部微信进程。电脑多开微信时，请先手动正常退出其他无关微信，仅保留当前要解密的账号，避免短时间反复提取。
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="sx-btn-ghost rounded-md px-2.5 py-1 text-xs"
+              @click="skipSafetyIntro(false)"
+            >跳过本次</button>
+            <button
+              type="button"
+              class="sx-btn-ghost rounded-md px-2.5 py-1 text-xs"
+              @click="skipSafetyIntro(true)"
+            >不再提示</button>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!isMacos" class="mb-4 flex justify-end">
+        <button
+          type="button"
+          class="text-xs text-[var(--sx-muted-fg)] underline decoration-dotted underline-offset-4 hover:text-[var(--sx-brand-text)]"
+          @click="reopenSafetyIntro"
+        >查看多开安全与 3 步流程提示</button>
+      </div>
+
       <!-- 步骤指示器 -->
-      <div class="mb-8">
+      <div class="mb-6">
         <Stepper :steps="steps" :current-step="currentStep" />
       </div>
 
@@ -1191,14 +1228,37 @@ const settleGuideDialog = (confirmed) => {
   resolve?.(!!confirmed)
 }
 
-// 步骤定义
+// 步骤定义（精简清晰阶段，后置步骤均可跳过直接进入聊天）
 const steps = [
-  { title: '数据库解密' },
-  { title: '填写图片密钥' },
-  { title: '图片解密' },
-  { title: '表情下载' },
-  { title: '语音转文字' }
+  { title: '1. 数据库解密' },
+  { title: '2. 图片密钥(可选)' },
+  { title: '图片解密(可选)' },
+  { title: '表情下载(可选)' },
+  { title: '3. 语音转文字(可选)' }
 ]
+
+const SAFETY_INTRO_STORAGE_KEY = 'ui.decrypt.safety_notice_dismissed'
+const showSafetyIntro = ref(true)
+if (process.client && typeof window !== 'undefined') {
+  try {
+    showSafetyIntro.value = window.localStorage.getItem(SAFETY_INTRO_STORAGE_KEY) !== '1'
+  } catch {
+    showSafetyIntro.value = true
+  }
+}
+
+const skipSafetyIntro = (permanent = false) => {
+  showSafetyIntro.value = false
+  if (permanent && process.client && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SAFETY_INTRO_STORAGE_KEY, '1')
+    } catch {}
+  }
+}
+
+const reopenSafetyIntro = () => {
+  showSafetyIntro.value = true
+}
 
 const voiceOnboardingStatus = ref(null)
 const voiceNativeStatus = ref(null)
