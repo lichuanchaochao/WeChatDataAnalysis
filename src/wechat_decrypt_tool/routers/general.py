@@ -1627,6 +1627,42 @@ def list_finder_records(
     }
 
 
+def _resolve_payment_direction(item: dict[str, Any], account_name: str) -> str:
+    acc = str(account_name or "").strip().lower()
+    if item.get("kind") == "transfer":
+        payer = str(item.get("payPayer") or "").strip().lower()
+        receiver = str(item.get("payReceiver") or "").strip().lower()
+        if acc and payer and (payer == acc or acc.startswith(payer) or payer.startswith(acc)):
+            return "out"
+        if acc and receiver and (receiver == acc or acc.startswith(receiver) or receiver.startswith(acc)):
+            return "in"
+        sub = _safe_int(item.get("paySubType"), 0)
+        if sub in {1, 5, 7}:
+            return "out"
+        if sub in {3, 4}:
+            return "in"
+        return "unknown"
+    sender = str(item.get("senderUserName") or "").strip().lower()
+    if acc and sender and (sender == acc or acc.startswith(sender) or sender.startswith(acc)):
+        return "out"
+    if sender:
+        return "in"
+    return "unknown"
+
+
+def _parse_payment_amount_yuan(item: dict[str, Any]) -> float:
+    raw = str(item.get("amount") or item.get("feeDesc") or "").strip()
+    if not raw:
+        return 0.0
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)", raw.replace(",", ""))
+    if not m:
+        return 0.0
+    try:
+        return float(m.group(1))
+    except Exception:
+        return 0.0
+
+
 @router.get("/api/general/payments", summary="转账和红包记录")
 def list_payment_records(
     request: Request,
@@ -1634,12 +1670,19 @@ def list_payment_records(
     q: str = "",
     kind: str = Query("all", pattern="^(all|transfer|redpacket)$"),
     status: str = Query("all", pattern="^(all|pending|received|returned|expired|unknown)$"),
+    direction: str = Query("all", pattern="^(all|out|in)$"),
+    start_time: Optional[int] = Query(None, ge=0),
+    end_time: Optional[int] = Query(None, ge=0),
     source: str = Query("auto", pattern="^(auto|realtime|decrypted)$"),
     limit: int = Query(120, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
 ):
     if not isinstance(status, str) or status not in {"all", "pending", "received", "returned", "expired", "unknown"}:
         status = "all"
+    if not isinstance(direction, str) or direction not in {"all", "out", "in"}:
+        direction = "all"
+    start_ts = None if (start_time is None or hasattr(start_time, "default")) else int(start_time)
+    end_ts = None if (end_time is None or hasattr(end_time, "default")) else int(end_time)
     ctx, db_path = _general_context(account)
     account_name = ctx.name
     limit = _clamp_limit(limit, 120)
@@ -1759,6 +1802,15 @@ def list_payment_records(
         items,
         source=meta.get("dataSource", "decrypted"),
     )
+    for item in items:
+        item["direction"] = _resolve_payment_direction(item, account_name)
+    if direction in {"out", "in"}:
+        items = [item for item in items if item.get("direction") == direction]
+    if start_ts is not None:
+        items = [item for item in items if _safe_int(item.get("sortTime") or item.get("beginTransferTime"), 0) >= start_ts]
+    if end_ts is not None:
+        items = [item for item in items if _safe_int(item.get("sortTime") or item.get("beginTransferTime"), 0) <= end_ts]
+
     sliced, has_more = _page(items, limit=limit, offset=offset)
     visible_transfers = [item for item in sliced if item.get("kind") == "transfer"]
     _attach_payment_message_details(
@@ -1766,7 +1818,80 @@ def list_payment_records(
         visible_transfers,
         source=meta.get("dataSource", "decrypted"),
     )
+
+    out_count = sum(1 for it in items if it.get("direction") == "out")
+    in_count = sum(1 for it in items if it.get("direction") == "in")
+    total_out_amount = round(
+        sum(_parse_payment_amount_yuan(it) for it in sliced if it.get("direction") == "out"),
+        2,
+    )
+    total_in_amount = round(
+        sum(_parse_payment_amount_yuan(it) for it in sliced if it.get("direction") == "in"),
+        2,
+    )
+    stats["outCount"] = out_count
+    stats["inCount"] = in_count
+    stats["loadedOutAmount"] = total_out_amount
+    stats["loadedInAmount"] = total_in_amount
+    stats["loadedNetAmount"] = round(total_in_amount - total_out_amount, 2)
     return {"status": "success", "account": account_name, "total": len(items), "hasMore": has_more, "stats": stats, "items": sliced, **meta}
+
+
+@router.get("/api/general/payments/export.csv", summary="导出转账与红包对账单 CSV")
+def export_payment_records_csv(
+    request: Request,
+    account: Optional[str] = None,
+    q: str = "",
+    kind: str = Query("all", pattern="^(all|transfer|redpacket)$"),
+    status: str = Query("all", pattern="^(all|pending|received|returned|expired|unknown)$"),
+    direction: str = Query("all", pattern="^(all|out|in)$"),
+    start_time: Optional[int] = Query(None, ge=0),
+    end_time: Optional[int] = Query(None, ge=0),
+    source: str = Query("auto", pattern="^(auto|realtime|decrypted)$"),
+):
+    import csv
+    import io
+    from fastapi.responses import Response
+
+    res = list_payment_records(
+        request=request,
+        account=account,
+        q=q,
+        kind=kind,
+        status=status,
+        direction=direction,
+        start_time=start_time,
+        end_time=end_time,
+        source=source,
+        limit=_MAX_LIMIT,
+        offset=0,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["时间", "类型", "收支方向", "会话", "付款/发送方", "收款方", "金额(元)", "状态", "备注/说明"])
+    dir_map = {"out": "支出", "in": "收入", "unknown": "未知"}
+    for it in res.get("items") or []:
+        t_text = str(it.get("beginTransferTimeText") or _time_text(it.get("sortTime")) or "")
+        kind_label = "转账" if it.get("kind") == "transfer" else "红包"
+        dir_label = dir_map.get(str(it.get("direction") or "unknown"), "未知")
+        sess = str((it.get("sessionContact") or {}).get("displayName") or it.get("sessionName") or "")
+        payer = str(
+            (it.get("payerContact") or it.get("senderContact") or {}).get("displayName")
+            or it.get("payPayer")
+            or it.get("senderUserName")
+            or ""
+        )
+        receiver = str((it.get("receiverContact") or {}).get("displayName") or it.get("payReceiver") or "")
+        amt = str(it.get("amount") or it.get("feeDesc") or "")
+        st = str(it.get("transferStateLabel") or it.get("transferState") or "")
+        memo = str(it.get("payMemo") or it.get("title") or "")
+        writer.writerow([t_text, kind_label, dir_label, sess, payer, receiver, amt, st, memo])
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="wechat-payments.csv"'},
+    )
 
 
 @router.get("/api/general/revokes", summary="撤回/可撤回缓存")

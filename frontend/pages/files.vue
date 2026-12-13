@@ -9,6 +9,9 @@
               <h1>文件管理</h1>
               <span class="records-masthead__count">
                 共<strong>{{ summary.total_count || total }}</strong>个文件
+                <span v-if="summary.filtered_size_formatted || summary.total_size_formatted" class="text-xs text-gray-500 font-medium ml-1.5">
+                  · 占用 {{ summary.filtered_size_formatted || summary.total_size_formatted }}
+                </span>
                 <span v-if="summary.local_ready_count" class="text-xs text-emerald-600 font-medium ml-1.5">
                   (本地就绪 {{ summary.local_ready_count }} 个)
                 </span>
@@ -178,6 +181,44 @@
                 <span>{{ cat.label }}</span>
                 <span class="text-[11px] opacity-70">({{ cat.count }})</span>
               </button>
+            </div>
+
+            <!-- Row 3: Size / Time / Sort -->
+            <div class="flex items-center gap-2 flex-wrap text-xs">
+              <span class="text-gray-400 font-medium">体积与排序:</span>
+              <select
+                v-model="sizeFilter"
+                aria-label="按文件大小筛选"
+                class="px-2 py-1 text-xs rounded-md border border-gray-200 bg-white text-gray-700 outline-none focus:border-[#07c160]"
+              >
+                <option value="all">全部大小</option>
+                <option value="gt1m">大于 1 MB</option>
+                <option value="gt10m">大于 10 MB</option>
+                <option value="gt50m">大于 50 MB</option>
+                <option value="lt1m">小于 1 MB</option>
+              </select>
+
+              <select
+                v-model="timeRangeFilter"
+                aria-label="按时间范围筛选"
+                class="px-2 py-1 text-xs rounded-md border border-gray-200 bg-white text-gray-700 outline-none focus:border-[#07c160]"
+              >
+                <option value="">不限时间</option>
+                <option value="7">最近 7 天</option>
+                <option value="30">最近 30 天</option>
+                <option value="180">最近半年</option>
+                <option value="365">最近 1 年</option>
+              </select>
+
+              <select
+                v-model="sortBy"
+                aria-label="排序方式"
+                class="px-2 py-1 text-xs rounded-md border border-gray-200 bg-white text-gray-700 outline-none focus:border-[#07c160]"
+              >
+                <option value="time_desc">按时间最新</option>
+                <option value="size_desc">按体积最大</option>
+                <option value="name_asc">按文件名 A→Z</option>
+              </select>
             </div>
           </div>
 
@@ -550,6 +591,22 @@ const hasMore = ref(false)
 const keyword = ref('')
 const sourceFilter = ref('all')
 const categoryFilter = ref('all')
+const sizeFilter = ref('all')
+const timeRangeFilter = ref('')
+const sortBy = ref('time_desc')
+
+const resolveFileExtraQuery = () => {
+  const extra = { sort_by: sortBy.value || 'time_desc' }
+  if (sizeFilter.value === 'gt1m') extra.min_size = 1024 * 1024
+  else if (sizeFilter.value === 'gt10m') extra.min_size = 10 * 1024 * 1024
+  else if (sizeFilter.value === 'gt50m') extra.min_size = 50 * 1024 * 1024
+  else if (sizeFilter.value === 'lt1m') extra.max_size = 1024 * 1024
+  const days = Number(timeRangeFilter.value || 0)
+  if (days > 0) {
+    extra.start_time = Math.max(0, Math.floor(Date.now() / 1000) - days * 86400)
+  }
+  return extra
+}
 
 // Specific Source Filter
 const specificSourceId = ref('')
@@ -721,6 +778,7 @@ const loadItems = async ({ append = false } = {}) => {
       keyword: keyword.value,
       source_id: specificSourceId.value || undefined,
       exclude_sources: hiddenSourceIds.value.length ? hiddenSourceIds.value.join(',') : undefined,
+      ...resolveFileExtraQuery(),
       offset: append ? items.value.length : 0,
       limit: PAGE_SIZE,
     })
@@ -756,6 +814,7 @@ const loadAllFiles = async () => {
       keyword: keyword.value,
       source_id: specificSourceId.value || undefined,
       exclude_sources: hiddenSourceIds.value.length ? hiddenSourceIds.value.join(',') : undefined,
+      ...resolveFileExtraQuery(),
       offset: 0,
       limit: 100000,
     })
@@ -779,7 +838,7 @@ watch(keyword, () => {
   searchTimer = setTimeout(() => { void loadItems() }, 250)
 })
 
-watch([sourceFilter, categoryFilter], () => {
+watch([sourceFilter, categoryFilter, sizeFilter, timeRangeFilter, sortBy], () => {
   void loadItems()
 })
 

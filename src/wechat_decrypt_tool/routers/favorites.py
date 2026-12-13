@@ -844,10 +844,14 @@ def list_favorites(
     q: str = "",
     kind: str = "all",
     tag_id: int = Query(0, ge=0),
+    start_time: Optional[int] = Query(None, ge=0),
+    end_time: Optional[int] = Query(None, ge=0),
     source: str = Query("realtime", pattern="^(realtime|decrypted)$"),
     limit: int = Query(80, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
 ):
+    start_ts = None if (start_time is None or hasattr(start_time, "default")) else int(start_time)
+    end_ts = None if (end_time is None or hasattr(end_time, "default")) else int(end_time)
     try:
         tag_id = int(tag_id.default if hasattr(tag_id, "default") else tag_id)
     except Exception:
@@ -952,6 +956,10 @@ def list_favorites(
         items = [item for item in items if _safe_int(item.get("type"), 0) == wanted_type]
     if tag_id > 0:
         items = [item for item in items if tag_id in (item.get("tagIds") or [])]
+    if start_ts is not None:
+        items = [item for item in items if _safe_int(item.get("updateTime"), 0) >= start_ts]
+    if end_ts is not None:
+        items = [item for item in items if _safe_int(item.get("updateTime"), 0) <= end_ts]
     items = [item for item in items if _matches_query(item, q)]
 
     total = len(items)

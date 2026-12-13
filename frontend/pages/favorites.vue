@@ -18,6 +18,9 @@
                 <i class="fa-solid fa-xmark" aria-hidden="true"></i>
               </button>
             </label>
+            <button type="button" class="records-icon-button" title="导出当前收藏清单 CSV" aria-label="导出当前收藏清单 CSV" @click="exportFavoritesCsv">
+              <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+            </button>
             <button type="button" class="records-icon-button" title="导出收藏" aria-label="导出收藏" @click="exportDialogOpen = true">
               <i class="fa-solid fa-file-export" aria-hidden="true"></i>
             </button>
@@ -58,6 +61,18 @@
                 <option v-for="tag in tags" :key="tag.localId" :value="String(tag.localId)">
                   {{ tag.name || `标签 ${tag.localId}` }}
                 </option>
+              </select>
+              <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+            </label>
+
+            <label class="favorites-tag-filter">
+              <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+              <select v-model="timeRangeFilter" aria-label="按收藏时间筛选">
+                <option value="">不限时间</option>
+                <option value="30">最近 30 天</option>
+                <option value="90">最近 3 个月</option>
+                <option value="180">最近半年</option>
+                <option value="365">最近 1 年</option>
               </select>
               <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
             </label>
@@ -232,6 +247,37 @@ const favoriteExportTypeOptions = [
 const keyword = ref('')
 const kindFilter = ref('all')
 const tagFilter = ref('0')
+const timeRangeFilter = ref('')
+
+const resolveFavoriteStartTime = () => {
+  const days = Number(timeRangeFilter.value || 0)
+  if (!days || !Number.isFinite(days)) return undefined
+  return Math.max(0, Math.floor(Date.now() / 1000) - days * 86400)
+}
+
+const exportFavoritesCsv = () => {
+  const rows = items.value || []
+  if (!rows.length) return
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const header = ['收藏时间', '类型', '来源', '标签', '标题/摘要'].map(esc).join(',')
+  const body = rows.map((it) => {
+    const timeText = it.updateTimeText || ''
+    const typeLabel = it.typeLabel || String(it.type || '')
+    const sourceName = it.sourceContact?.displayName || it.sourceChatContact?.displayName || it.sourceUsername || ''
+    const tagNames = (it.tags || []).map((t) => t?.name || '').filter(Boolean).join(' / ')
+    const summary = it.title || it.summary || it.text || it.content || ''
+    return [timeText, typeLabel, sourceName, tagNames, summary].map(esc).join(',')
+  })
+  const blob = new Blob(['\ufeff' + [header, ...body].join('\r\n')], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `wechat-favorites-${selectedAccount.value || 'export'}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 const items = ref([])
 const total = ref(0)
 const databaseTotal = ref(0)
@@ -590,6 +636,7 @@ const loadAllFavorites = async () => {
       q: keyword.value || '',
       kind: kindFilter.value,
       tagId: Number(tagFilter.value || 0),
+      start_time: resolveFavoriteStartTime(),
       limit: 50000,
       offset: 0,
     })
@@ -632,6 +679,7 @@ const loadItems = async (options = {}) => {
       q: keyword.value || '',
       kind: kindFilter.value,
       tagId: Number(tagFilter.value || 0),
+      start_time: resolveFavoriteStartTime(),
       limit: PAGE_SIZE,
       offset: append ? items.value.length : 0,
     })
@@ -659,6 +707,7 @@ watch(keyword, () => {
 })
 watch(kindFilter, () => { void loadItems() })
 watch(tagFilter, () => { void loadItems() })
+watch(timeRangeFilter, () => { void loadItems() })
 watch(() => selectedAccount.value, () => { void loadItems() })
 
 onMounted(async () => {

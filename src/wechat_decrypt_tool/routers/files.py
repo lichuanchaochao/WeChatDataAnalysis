@@ -259,6 +259,11 @@ async def list_unified_files(
     keyword: str = Query("", description="搜索关键词（文件名/来源/发送人）"),
     source_id: Optional[str] = Query(None, description="按具体群聊或好友wxid筛选"),
     exclude_sources: Optional[str] = Query(None, description="排除/隐藏的来源wxid列表，英文逗号分隔"),
+    min_size: Optional[int] = Query(None, ge=0, description="最小文件体积（字节）"),
+    max_size: Optional[int] = Query(None, ge=0, description="最大文件体积（字节）"),
+    start_time: Optional[int] = Query(None, ge=0, description="开始时间（Unix 秒）"),
+    end_time: Optional[int] = Query(None, ge=0, description="结束时间（Unix 秒）"),
+    sort_by: str = Query("time_desc", description="排序方式：time_desc / size_desc / name_asc"),
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100000),
 ):
@@ -266,6 +271,11 @@ async def list_unified_files(
     category = str(_unwrap_param(category, "all") or "all").lower()
     keyword = str(_unwrap_param(keyword, "") or "").strip()
     source_id = str(_unwrap_param(source_id, "") or "").strip()
+    min_size_val = _unwrap_param(min_size, None)
+    max_size_val = _unwrap_param(max_size, None)
+    start_time_val = _unwrap_param(start_time, None)
+    end_time_val = _unwrap_param(end_time, None)
+    sort_by_val = str(_unwrap_param(sort_by, "time_desc") or "time_desc").strip().lower()
     exclude_raw = str(_unwrap_param(exclude_sources, "") or "").strip()
     exclude_set = {s.strip() for s in exclude_raw.split(",") if s.strip()}
     try:
@@ -536,8 +546,31 @@ async def list_unified_files(
             except Exception as e:
                 logger.warning(f"Error querying favorite files: {e}")
 
-    # Sort all items by create_time DESC
-    all_items.sort(key=lambda x: x.get("create_time", 0), reverse=True)
+    total_size_bytes = sum(int(it.get("size_bytes") or 0) for it in all_items)
+
+    # Apply optional size & time filters
+    if min_size_val is not None:
+        min_b = int(min_size_val)
+        all_items = [it for it in all_items if int(it.get("size_bytes") or 0) >= min_b]
+    if max_size_val is not None:
+        max_b = int(max_size_val)
+        all_items = [it for it in all_items if int(it.get("size_bytes") or 0) <= max_b]
+    if start_time_val is not None:
+        st = int(start_time_val)
+        all_items = [it for it in all_items if int(it.get("create_time") or 0) >= st]
+    if end_time_val is not None:
+        et = int(end_time_val)
+        all_items = [it for it in all_items if int(it.get("create_time") or 0) <= et]
+
+    # Sort all items
+    if sort_by_val == "size_desc":
+        all_items.sort(key=lambda x: (int(x.get("size_bytes") or 0), int(x.get("create_time") or 0)), reverse=True)
+    elif sort_by_val == "name_asc":
+        all_items.sort(key=lambda x: str(x.get("filename") or "").lower())
+    else:
+        all_items.sort(key=lambda x: int(x.get("create_time") or 0), reverse=True)
+
+    filtered_size_bytes = sum(int(it.get("size_bytes") or 0) for it in all_items)
 
     # Compute category & source statistics
     summary = {
@@ -551,6 +584,10 @@ async def list_unified_files(
         "archive_count": sum(1 for it in all_items if it["category"] == "archive"),
         "other_count": sum(1 for it in all_items if it["category"] == "other"),
         "local_ready_count": sum(1 for it in all_items if it["is_local_exists"]),
+        "total_size_bytes": total_size_bytes,
+        "total_size_formatted": _format_size(total_size_bytes),
+        "filtered_size_bytes": filtered_size_bytes,
+        "filtered_size_formatted": _format_size(filtered_size_bytes),
     }
 
     available_sources = sorted(source_stats.values(), key=lambda x: x["count"], reverse=True)

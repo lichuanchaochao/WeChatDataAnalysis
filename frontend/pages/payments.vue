@@ -31,6 +31,9 @@
                 <i class="fa-solid fa-xmark" aria-hidden="true"></i>
               </button>
             </label>
+            <button type="button" class="records-icon-button" title="一键导出 CSV 对账单" aria-label="一键导出 CSV 对账单" @click="downloadPaymentsCsv">
+              <i class="fa-solid fa-file-csv" aria-hidden="true"></i>
+            </button>
             <button type="button" class="records-icon-button" title="导出转账与红包" aria-label="导出转账与红包" @click="exportDialogOpen = true">
               <i class="fa-solid fa-file-export" aria-hidden="true"></i>
             </button>
@@ -73,6 +76,29 @@
               <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
             </label>
 
+            <label class="payments-status-filter">
+              <i class="fa-solid fa-right-left" aria-hidden="true"></i>
+              <select v-model="directionFilter" aria-label="按收支方向筛选">
+                <option value="all">全部方向</option>
+                <option value="out">仅支出</option>
+                <option value="in">仅收入</option>
+              </select>
+              <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+            </label>
+
+            <label class="payments-status-filter">
+              <i class="fa-regular fa-calendar" aria-hidden="true"></i>
+              <select v-model="timeRangeFilter" aria-label="按时间范围筛选">
+                <option value="">不限时间</option>
+                <option value="this_month">本月</option>
+                <option value="30">最近 30 天</option>
+                <option value="90">最近 3 个月</option>
+                <option value="this_year">今年</option>
+                <option value="last_year">去年</option>
+              </select>
+              <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+            </label>
+
             <dl class="payments-stats">
               <div class="payments-stat">
                 <dt>转账</dt>
@@ -87,6 +113,37 @@
                 <dd>{{ items.length }}</dd>
               </div>
             </dl>
+          </div>
+
+          <!-- 收支金额统计卡片（当前已载入页实时统计） -->
+          <div v-if="items.length" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-3">
+            <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-3 py-2">
+              <div class="text-[11px] text-[var(--app-text-muted,#888)]">已载入支出 ({{ Number(stats.outCount || 0) }} 笔)</div>
+              <div class="text-base font-semibold text-rose-600 mt-0.5" :class="{ 'privacy-blur': privacyMode }">
+                -¥{{ Number(stats.loadedOutAmount || 0).toFixed(2) }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-3 py-2">
+              <div class="text-[11px] text-[var(--app-text-muted,#888)]">已载入收入 ({{ Number(stats.inCount || 0) }} 笔)</div>
+              <div class="text-base font-semibold text-emerald-600 mt-0.5" :class="{ 'privacy-blur': privacyMode }">
+                +¥{{ Number(stats.loadedInAmount || 0).toFixed(2) }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-3 py-2">
+              <div class="text-[11px] text-[var(--app-text-muted,#888)]">已载入净收支</div>
+              <div
+                class="text-base font-semibold mt-0.5"
+                :class="[Number(stats.loadedNetAmount || 0) >= 0 ? 'text-emerald-600' : 'text-rose-600', { 'privacy-blur': privacyMode }]"
+              >
+                {{ Number(stats.loadedNetAmount || 0) >= 0 ? '+' : '-' }}¥{{ Math.abs(Number(stats.loadedNetAmount || 0)).toFixed(2) }}
+              </div>
+            </div>
+            <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-3 py-2">
+              <div class="text-[11px] text-[var(--app-text-muted,#888)]">匹配笔数 / 已载入</div>
+              <div class="text-base font-semibold text-[var(--app-text-primary,#111)] mt-0.5">
+                {{ total }} <span class="text-xs font-normal text-[var(--app-text-muted,#888)]">/ {{ items.length }}</span>
+              </div>
+            </div>
           </div>
 
           <div v-if="loading && !items.length" class="records-state records-state--loading" role="status" aria-live="polite">
@@ -243,6 +300,49 @@ const statusOptions = [
 const keyword = ref('')
 const kindFilter = ref('all')
 const statusFilter = ref('all')
+const directionFilter = ref('all')
+const timeRangeFilter = ref('')
+
+const resolvePaymentTimeRange = () => {
+  const val = String(timeRangeFilter.value || '').trim()
+  if (!val) return {}
+  const now = new Date()
+  const nowSec = Math.floor(now.getTime() / 1000)
+  if (val === 'this_month') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0)
+    return { start_time: Math.floor(start.getTime() / 1000), end_time: nowSec }
+  }
+  if (val === 'this_year') {
+    const start = new Date(now.getFullYear(), 0, 1, 0, 0, 0)
+    return { start_time: Math.floor(start.getTime() / 1000), end_time: nowSec }
+  }
+  if (val === 'last_year') {
+    const start = new Date(now.getFullYear() - 1, 0, 1, 0, 0, 0)
+    const end = new Date(now.getFullYear() - 1, 11, 31, 23, 59, 59)
+    return { start_time: Math.floor(start.getTime() / 1000), end_time: Math.floor(end.getTime() / 1000) }
+  }
+  const days = Number(val)
+  if (days > 0) return { start_time: Math.max(0, nowSec - days * 86400), end_time: nowSec }
+  return {}
+}
+
+const downloadPaymentsCsv = () => {
+  if (!selectedAccount.value) return
+  const url = api.getPaymentRecordsCsvUrl({
+    account: selectedAccount.value,
+    q: keyword.value || '',
+    kind: kindFilter.value,
+    status: statusFilter.value,
+    direction: directionFilter.value,
+    ...resolvePaymentTimeRange(),
+  })
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `wechat-payments-${selectedAccount.value}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
 const items = ref([])
 const total = ref(0)
 const hasMore = ref(false)
@@ -452,6 +552,8 @@ const loadItems = async (options = {}) => {
       q: keyword.value || '',
       kind: kindFilter.value,
       status: statusFilter.value,
+      direction: directionFilter.value,
+      ...resolvePaymentTimeRange(),
       limit: requestedLimit,
       offset: append ? items.value.length : 0,
     })
@@ -490,6 +592,7 @@ watch(keyword, () => {
 })
 
 watch(kindFilter, () => { void loadItems() })
+watch([directionFilter, timeRangeFilter], () => { void loadItems() })
 watch(statusFilter, (value) => {
   if (value !== 'all' && kindFilter.value !== 'transfer') {
     kindFilter.value = 'transfer'

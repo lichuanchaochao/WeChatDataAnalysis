@@ -539,6 +539,11 @@ export const useApi = () => {
     if (params?.keyword) query.set('keyword', params.keyword)
     if (params?.source_id) query.set('source_id', params.source_id)
     if (params?.exclude_sources) query.set('exclude_sources', params.exclude_sources)
+    if (params?.min_size != null) query.set('min_size', String(params.min_size))
+    if (params?.max_size != null) query.set('max_size', String(params.max_size))
+    if (params?.start_time != null) query.set('start_time', String(params.start_time))
+    if (params?.end_time != null) query.set('end_time', String(params.end_time))
+    if (params?.sort_by) query.set('sort_by', params.sort_by)
     if (params?.offset != null) query.set('offset', String(params.offset))
     if (params?.limit != null) query.set('limit', String(params.limit))
     return await request(`/files/list?${query.toString()}`)
@@ -1222,6 +1227,9 @@ export const useApi = () => {
     if (params && params.q) query.set('q', params.q)
     if (params && params.kind) query.set('kind', params.kind)
     if (params && params.status) query.set('status', params.status)
+    if (params && params.direction) query.set('direction', params.direction)
+    if (params && params.start_time != null) query.set('start_time', String(params.start_time))
+    if (params && params.end_time != null) query.set('end_time', String(params.end_time))
     query.set('source', params?.source || 'realtime')
     if (params && params.limit != null) query.set('limit', String(params.limit))
     if (params && params.offset != null) query.set('offset', String(params.offset))
@@ -1251,6 +1259,10 @@ export const useApi = () => {
     return await request(buildGeneralUrl('payments', params))
   }
 
+  const getPaymentRecordsCsvUrl = (params = {}) => {
+    return `${apiBase}${buildGeneralUrl('payments/export.csv', params)}`
+  }
+
   const listRevokeRecords = async (params = {}) => {
     return await request(buildGeneralUrl('revokes', params))
   }
@@ -1265,6 +1277,8 @@ export const useApi = () => {
     if (params && params.q) query.set('q', params.q)
     if (params && params.kind) query.set('kind', params.kind)
     if (params && params.tagId) query.set('tag_id', String(params.tagId))
+    if (params && params.start_time != null) query.set('start_time', String(params.start_time))
+    if (params && params.end_time != null) query.set('end_time', String(params.end_time))
     query.set('source', 'realtime')
     if (params && params.limit != null) query.set('limit', String(params.limit))
     if (params && params.offset != null) query.set('offset', String(params.offset))
@@ -1452,6 +1466,7 @@ export const useApi = () => {
     listMiniPrograms,
     listFinderRecords,
     listPaymentRecords,
+    getPaymentRecordsCsvUrl,
     listRevokeRecords,
     getAntiRevokeSessions,
     installAntiRevokeTriggers,
