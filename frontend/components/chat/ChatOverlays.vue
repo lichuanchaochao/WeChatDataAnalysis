@@ -216,6 +216,20 @@
 
             <!-- 第二行：筛选条件 -->
             <div class="search-filters-row">
+              <!-- 消息类型筛选（支持全部/纯文本/语音转文字/文件/链接/引用） -->
+              <select
+                v-model="messageSearchRenderType"
+                class="search-filter-select"
+                title="按消息类型筛选"
+              >
+                <option value="">全部类型</option>
+                <option value="text">纯文本</option>
+                <option value="voice">语音转文字</option>
+                <option value="file">文件</option>
+                <option value="link">链接</option>
+                <option value="quote">引用消息</option>
+              </select>
+
               <!-- 时间范围 -->
               <select
                 v-model="messageSearchRangeDays"
@@ -409,14 +423,34 @@
                     {{ messageSearchMode === 'hybrid' ? '召回' : '找到' }} <strong>{{ messageSearchTotal }}</strong> {{ messageSearchMode === 'hybrid' ? '条相关候选' : '条结果' }}
                   </template>
                 </div>
-                <button
-                  type="button"
-                  class="sidebar-index-btn"
-                  :disabled="messageSearchIndexActionDisabled"
-                  @click="onMessageSearchIndexAction"
-                >
-                  {{ messageSearchIndexActionText }}
-                </button>
+                <div class="flex items-center gap-1">
+                  <button
+                    v-if="messageSearchResults.length > 1"
+                    type="button"
+                    class="sidebar-index-btn"
+                    title="上一条 (Shift+Enter)"
+                    @click="onSearchPrev"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    v-if="messageSearchResults.length > 1"
+                    type="button"
+                    class="sidebar-index-btn"
+                    title="下一条"
+                    @click="onSearchNext"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    type="button"
+                    class="sidebar-index-btn"
+                    :disabled="messageSearchIndexActionDisabled"
+                    @click="onMessageSearchIndexAction"
+                  >
+                    {{ messageSearchIndexActionText }}
+                  </button>
+                </div>
               </div>
               <div v-if="messageSearchBackendStatus !== 'index_building' && messageSearchIndexText" class="sidebar-status-detail mt-0.5">
                 {{ messageSearchIndexText }}

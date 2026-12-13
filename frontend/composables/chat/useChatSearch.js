@@ -141,6 +141,7 @@ const changeSearchMode = async mode => {
 }
 const messageSearchScope = ref('global') // conversation | global
 const messageSearchRangeDays = ref('') // empty means no time filter
+const messageSearchRenderType = ref('') // empty means all types (incl. voice transcripts)
 const messageSearchSessionType = ref('') // empty means all (global only): group | single
 const messageSearchSender = ref('') // 发送者筛选
 const messageSearchSenderOptions = ref([])
@@ -423,7 +424,10 @@ if (msgQ) {
   params.message_q = msgQ
 }
 
-params.render_types = 'text'
+const senderRt = String(messageSearchRenderType.value || '').trim()
+if (senderRt) {
+  params.render_types = senderRt
+}
 
 const range = String(messageSearchRangeDays.value || '')
 if (range === 'custom') {
@@ -1060,7 +1064,10 @@ const params = {
   offset: messageSearchOffset.value
 }
 
-params.render_types = 'text'
+const queryRt = String(messageSearchRenderType.value || '').trim()
+if (queryRt) {
+  params.render_types = queryRt
+}
 
 const range = String(messageSearchRangeDays.value || '')
 if (range === 'custom') {
@@ -1914,6 +1921,17 @@ if (String(messageSearchQuery.value || '').trim()) {
 }
 })
 
+watch(messageSearchRenderType, async () => {
+if (!messageSearchOpen.value) return
+closeMessageSearchSenderDropdown()
+messageSearchOffset.value = 0
+messageSearchResults.value = []
+messageSearchSelectedIndex.value = -1
+if (String(messageSearchQuery.value || '').trim()) {
+  await runMessageSearch({ reset: true, source: 'render-type-change' })
+}
+})
+
 watch(messageSearchRangeDays, async (next, prev) => {
 logSearchPhase('message-search-range:change', {
   previous: String(prev || '').trim(),
@@ -2191,6 +2209,7 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     messageSearchQuery,
     messageSearchScope,
     messageSearchRangeDays,
+    messageSearchRenderType,
     messageSearchSessionType,
     messageSearchSender,
     messageSearchSenderOptions,

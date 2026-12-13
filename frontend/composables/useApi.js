@@ -287,6 +287,23 @@ export const useApi = () => {
     return await request(url, { method: 'POST' })
   }
 
+  const searchChatConversations = async (params = {}) => {
+    const query = new URLSearchParams()
+    if (params && params.account) query.set('account', params.account)
+    if (params && params.q) query.set('q', params.q)
+    if (params && params.sender) query.set('sender', params.sender)
+    if (params && params.session_type) query.set('session_type', params.session_type)
+    if (params && params.limit != null) query.set('limit', String(params.limit))
+    if (params && params.offset != null) query.set('offset', String(params.offset))
+    if (params && params.start_time != null) query.set('start_time', String(params.start_time))
+    if (params && params.end_time != null) query.set('end_time', String(params.end_time))
+    if (params && params.render_types) query.set('render_types', params.render_types)
+    if (params && params.include_hidden != null) query.set('include_hidden', String(!!params.include_hidden))
+    if (params && params.include_official != null) query.set('include_official', String(!!params.include_official))
+    if (params && params.source) query.set('source', params.source)
+    return await request(`/chat/search/conversations?${query.toString()}`)
+  }
+
   const searchChatMessages = async (params = {}) => {
     const query = new URLSearchParams()
     if (params.retrieval_mode) query.set('retrieval_mode', params.retrieval_mode)
@@ -1352,6 +1369,7 @@ export const useApi = () => {
     getChatRealtimeStatus,
     syncChatRealtimeMessages,
     syncChatRealtimeAll,
+    searchChatConversations,
     searchChatMessages,
     getChatSearchIndexStatus,
     buildChatSearchIndex,

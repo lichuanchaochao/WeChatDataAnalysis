@@ -42,6 +42,17 @@
                 </svg>
               </button>
             </div>
+            <button
+              type="button"
+              class="shrink-0 h-7 px-2 rounded-md border border-[var(--app-border,#e5e7eb)] text-[11px] text-[var(--app-text-secondary,#666)] hover:text-[var(--app-accent,#07c160)] hover:border-[var(--app-accent,#07c160)] transition-colors flex items-center gap-1"
+              title="全局跨会话搜索 (Ctrl+K)"
+              @click="state?.openUnifiedSearch?.(searchQuery)"
+            >
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
+              </svg>
+              <span>全局</span>
+            </button>
 
             <select
               v-if="showSearchAccountSwitcher"

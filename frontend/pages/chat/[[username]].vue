@@ -20,6 +20,12 @@
     />
     <ChatAgentPanel v-if="aiSidebarOpen" :account="selectedAccount" :contact="selectedContact" :contacts="contacts" :focus-task-id="aiFocusTaskId" :locate-source="locateAiSource" :prepare-source="prepareAiSource" :profile-state="chatState" @close="aiSidebarOpen = false" />
     <ChatOverlays :state="chatState" />
+    <UnifiedSearchDialog
+      :open="unifiedSearchOpen"
+      :state="chatState"
+      :initial-keyword="unifiedSearchInitialKeyword"
+      @close="unifiedSearchOpen = false"
+    />
   </div>
 </template>
 
@@ -31,6 +37,7 @@ import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
 import ChatAgentPanel from '~/components/chat/ChatAgentPanel.vue'
+import UnifiedSearchDialog from '~/components/chat/UnifiedSearchDialog.vue'
 import { useApi } from '~/composables/useApi'
 import { createEmptySearchContext, useChatSearch } from '~/composables/chat/useChatSearch'
 import { useChatSessions } from '~/composables/chat/useChatSessions'
@@ -822,6 +829,13 @@ const openChatMessageSearch = async () => {
   await searchState.openMessageSearch()
 }
 
+const unifiedSearchOpen = ref(false)
+const unifiedSearchInitialKeyword = ref('')
+const openUnifiedSearch = (keyword = '') => {
+  unifiedSearchInitialKeyword.value = String(keyword || '').trim()
+  unifiedSearchOpen.value = true
+}
+
 const toggleChatTimeSidebar = async () => {
   aiSidebarOpen.value = false
   closeVoiceSidebar()
@@ -973,6 +987,12 @@ const onGlobalKeyDown = (event) => {
 
   const key = String(event?.key || '')
   const lower = key.toLowerCase()
+
+  if ((event.ctrlKey || event.metaKey) && lower === 'k') {
+    event.preventDefault()
+    openUnifiedSearch()
+    return
+  }
 
   if ((event.ctrlKey || event.metaKey) && lower === 'f') {
     event.preventDefault()
@@ -1373,6 +1393,7 @@ const chatState = {
   toggleResourceSidebar: toggleChatResourceSidebar,
   toggleMessageSearch: toggleChatMessageSearch,
   openMessageSearch: openChatMessageSearch,
+  openUnifiedSearch,
   toggleTimeSidebar: toggleChatTimeSidebar
 }
 </script>

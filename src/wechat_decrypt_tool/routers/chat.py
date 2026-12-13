@@ -8113,6 +8113,54 @@ async def _search_chat_messages_via_fts(
         if h is not None:
             hits.append(h)
 
+    # 联合检索本地已转写的语音文本（当未限定类型或包含 voice 时）
+    if (want_types is None or "voice" in want_types) and (int(offset) == 0 or want_types == {"voice"}):
+        try:
+            from ..chat_search_extensions import search_voice_transcript_hits
+
+            voice_hits = search_voice_transcript_hits(
+                account_dir,
+                tokens,
+                username=username,
+                sender=sender,
+                session_type=session_type_norm,
+                start_time=start_ts,
+                end_time=end_ts,
+                include_hidden=include_hidden,
+                include_official=include_official,
+                limit=int(limit) + int(offset) + 20,
+            )
+            if voice_hits:
+                if want_types == {"voice"}:
+                    total = len(voice_hits)
+                    has_more_index = (int(offset) + int(limit)) < total
+                    hits = voice_hits[int(offset) : int(offset) + int(limit)]
+                else:
+                    existing_ids = {str(x.get("id") or "") for x in hits}
+                    merged = list(hits)
+                    added_voice = 0
+                    for vh in voice_hits:
+                        vid = str(vh.get("id") or "")
+                        if vid and vid not in existing_ids:
+                            existing_ids.add(vid)
+                            merged.append(vh)
+                            added_voice += 1
+                    if added_voice > 0:
+                        merged.sort(
+                            key=lambda x: (
+                                int(x.get("createTime") or 0),
+                                int(x.get("sortSeq") or 0),
+                                int(x.get("localId") or 0),
+                            ),
+                            reverse=True,
+                        )
+                        if len(merged) > int(limit):
+                            has_more_index = True
+                        hits = merged[: int(limit)]
+                        total = max(int(total), len(hits) + (1 if has_more_index else 0))
+        except Exception:
+            logger.debug("[%s] voice transcript search merge skipped", trace_id, exc_info=True)
+
     scope = "conversation" if username else "global"
 
     if username:
@@ -8419,6 +8467,147 @@ async def search_chat_messages(
     if requested_hybrid and isinstance(response,dict):
         response = {**response, 'retrievalMode':'keyword','coverage':{'message':'本地语义检索尚未就绪，当前展示关键词结果'}}
     return response
+
+
+@router.get("/api/chat/search/conversations", summary="跨会话聚合搜索聊天记录")
+async def search_chat_conversations(
+    request: Request,
+    q: str,
+    account: Optional[str] = None,
+    sender: Optional[str] = None,
+    session_type: Optional[str] = None,
+    limit: int = 30,
+    offset: int = 0,
+    start_time: Optional[int] = None,
+    end_time: Optional[int] = None,
+    render_types: Optional[str] = None,
+    include_hidden: bool = False,
+    include_official: bool = False,
+    source: Optional[str] = None,
+):
+    from ..chat_search_extensions import query_chat_search_conversations
+
+    tokens = _make_search_tokens(q)
+    if not tokens:
+        raise HTTPException(status_code=400, detail="Missing q.")
+    limit = max(1, min(100, int(limit or 30)))
+    offset = max(0, int(offset or 0))
+    start_ts = int(start_time) if start_time is not None else None
+    end_ts = int(end_time) if end_time is not None else None
+    want_types: Optional[set[str]] = None
+    if render_types is not None:
+        parts = [p.strip() for p in str(render_types or "").split(",") if p.strip()]
+        want_types = {p for p in parts if p} or None
+    sender_clean = str(sender).strip() if sender else None
+    session_type_norm = _normalize_session_type(session_type)
+
+    account_dir = _resolve_account_dir(account)
+    contact_db_path = account_dir / "contact.db"
+    head_image_db_path = account_dir / "head_image.db"
+    base_url = str(request.base_url).rstrip("/")
+
+    index_status = get_chat_search_index_status(account_dir, source="decrypted")
+    index = dict(index_status.get("index") or {})
+    build = dict(index.get("build") or {})
+    index_exists = bool(index.get("exists"))
+    index_ready = bool(index.get("ready"))
+    build_status = str(build.get("status") or "").strip()
+
+    if (not index_ready) and build_status not in {"building", "error"}:
+        start_chat_search_index_build(account_dir, rebuild=bool(index_exists), source="decrypted")
+        index_status = get_chat_search_index_status(account_dir, source="decrypted")
+        index = dict(index_status.get("index") or {})
+        build = dict(index.get("build") or {})
+        build_status = str(build.get("status") or "").strip()
+        index_ready = bool(index.get("ready"))
+
+    if build_status == "error":
+        return {
+            "status": "index_error",
+            "account": account_dir.name,
+            "q": q,
+            "tokens": tokens,
+            "matchTotal": 0,
+            "totalConversations": 0,
+            "offset": offset,
+            "limit": limit,
+            "hasMore": False,
+            "conversations": [],
+            "index": index,
+            "message": str(build.get("error") or "Search index build failed."),
+        }
+
+    if not index_ready:
+        return {
+            "status": "index_building",
+            "account": account_dir.name,
+            "q": q,
+            "tokens": tokens,
+            "matchTotal": 0,
+            "totalConversations": 0,
+            "offset": offset,
+            "limit": limit,
+            "hasMore": False,
+            "conversations": [],
+            "index": index,
+            "message": "Search index is building. Please retry in a moment.",
+        }
+
+    fts_query = _build_fts_query(q)
+    if not fts_query:
+        raise HTTPException(status_code=400, detail="Missing q.")
+
+    result = await asyncio.to_thread(
+        query_chat_search_conversations,
+        account_dir,
+        q=q,
+        tokens=tokens,
+        fts_query=fts_query,
+        sender=sender_clean,
+        session_type=session_type_norm,
+        start_time=start_ts,
+        end_time=end_ts,
+        want_types=want_types,
+        include_hidden=include_hidden,
+        include_official=include_official,
+        limit=limit,
+        offset=offset,
+    )
+    conversations = list(result.get("conversations") or [])
+    if conversations:
+        usernames = [str(c.get("username") or "").strip() for c in conversations if c.get("username")]
+        contact_rows = _load_contact_rows(contact_db_path, usernames)
+        local_avatar_usernames = _query_head_image_usernames(head_image_db_path, usernames)
+        for c in conversations:
+            cu = str(c.get("username") or "").strip()
+            crow = contact_rows.get(cu)
+            conv_name = _pick_display_name(crow, cu) if cu else ""
+            conv_avatar = base_url + _avatar_url_unified(
+                account_dir=account_dir,
+                username=cu,
+                local_avatar_usernames=local_avatar_usernames,
+            )
+            c["displayName"] = conv_name or cu
+            c["avatar"] = conv_avatar
+            c["isGroup"] = cu.endswith("@chatroom")
+            if isinstance(c.get("hit"), dict):
+                c["hit"]["conversationName"] = conv_name or cu
+                c["hit"]["conversationAvatar"] = conv_avatar
+
+    return {
+        "status": "success",
+        "account": account_dir.name,
+        "q": q,
+        "tokens": tokens,
+        "matchTotal": int(result.get("matchTotal") or 0),
+        "totalConversations": int(result.get("totalConversations") or len(conversations)),
+        "offset": offset,
+        "limit": limit,
+        "hasMore": bool(result.get("hasMore")),
+        "conversations": conversations,
+        "index": index,
+        "source": "decrypted_index",
+    }
 
 
 
