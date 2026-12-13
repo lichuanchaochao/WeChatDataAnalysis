@@ -8,8 +8,24 @@
               v-model="searchQuery"
               type="text"
               class="contact-search-input"
-              placeholder="搜索服务号"
+              placeholder="搜索服务号 / 公众号"
           />
+        </div>
+        <div class="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="按类型筛选服务号">
+          <button
+            v-for="tab in bizTypeTabs"
+            :key="tab.key"
+            type="button"
+            role="tab"
+            :aria-selected="activeBizType === tab.key"
+            class="rounded-full px-2 py-0.5 text-[11px] transition"
+            :class="activeBizType === tab.key
+              ? 'bg-[#ecfdf3] text-[#047a3c] font-medium border border-[#b7ebcf]'
+              : 'bg-white/80 text-gray-500 border border-gray-200 hover:text-gray-800'"
+            @click="selectBizType(tab.key)"
+          >
+            {{ tab.label }} <span class="tabular-nums opacity-75">{{ tab.count }}</span>
+          </button>
         </div>
       </div>
 
@@ -33,8 +49,8 @@
                     : 'hover:bg-gray-50' // 普通悬浮色
               ]"
           >
-            <img v-if="item.avatar" :src="api.getBizProxyImageUrl(item.avatar)" class="w-10 h-10 rounded-md object-cover flex-shrink-0 bg-gray-200" alt=""/>
-            <div v-else class="w-10 h-10 rounded-md bg-[#03C160] text-white flex items-center justify-center text-lg font-medium flex-shrink-0 shadow-sm">
+            <img v-if="item.avatar" :src="api.getBizProxyImageUrl(item.avatar)" class="biz-avatar w-10 h-10 rounded-md object-cover flex-shrink-0 bg-gray-200" alt=""/>
+            <div v-else class="biz-avatar w-10 h-10 rounded-md bg-[#03C160] text-white flex items-center justify-center text-lg font-medium flex-shrink-0 shadow-sm">
               {{ (item.name || item.username).charAt(0).toUpperCase() }}
             </div>
 
@@ -67,24 +83,49 @@
       <div v-if="selectedBizAccount" class="flex-1 flex flex-col min-h-0 relative">
         <div class="h-14 border-b flex items-center justify-between gap-3 px-5 shrink-0 z-10 bg-[#F5F5F5] border-gray-200">
           <h2 class="min-w-0 truncate text-base text-gray-900">{{ selectedBizAccount.name }}</h2>
-          <button
-            type="button"
-            class="biz-export-button text-gray-500 hover:bg-[#e9f8ef] hover:text-[#058f48]"
-            :title="`导出${selectedBizAccount.name || selectedBizAccount.username}的全部记录`"
-            :aria-label="`导出${selectedBizAccount.name || selectedBizAccount.username}的全部记录`"
-            @click="exportDialogOpen = true"
-          >
-            <i class="fa-solid fa-file-export" aria-hidden="true"></i>
-          </button>
+          <div class="flex shrink-0 items-center gap-2">
+            <div class="flex overflow-hidden rounded-md border border-gray-200 bg-white text-[11px]" role="group" aria-label="切换消息视图">
+              <button
+                type="button"
+                class="px-2 py-1 transition"
+                :class="bizViewMode === 'feed' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-gray-500 hover:bg-gray-50'"
+                @click="setBizViewMode('feed')"
+              >消息流</button>
+              <button
+                type="button"
+                class="border-l border-gray-200 px-2 py-1 transition"
+                :class="bizViewMode === 'grid' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-gray-500 hover:bg-gray-50'"
+                @click="setBizViewMode('grid')"
+              >网格</button>
+            </div>
+            <button
+              type="button"
+              class="biz-export-button text-gray-500 hover:bg-[#e9f8ef] hover:text-[#058f48]"
+              :title="`导出${selectedBizAccount.name || selectedBizAccount.username}的全部记录`"
+              :aria-label="`导出${selectedBizAccount.name || selectedBizAccount.username}的全部记录`"
+              @click="exportDialogOpen = true"
+            >
+              <i class="fa-solid fa-file-export" aria-hidden="true"></i>
+            </button>
+          </div>
         </div>
 
-        <div class="flex-1 overflow-y-auto px-4 py-6 flex flex-col-reverse" @scroll="handleScroll" ref="messageListRef">
+        <div
+          class="flex-1 overflow-y-auto px-4 py-6"
+          :class="bizViewMode === 'grid' ? 'flex flex-col' : 'flex flex-col-reverse'"
+          @scroll="handleScroll"
+          ref="messageListRef"
+        >
           <div class="h-4 shrink-0" aria-hidden="true"></div>
           <div v-if="!hasMore" class="text-center text-xs py-4 w-full text-gray-400">没有更多消息了</div>
           <div v-if="loadingMessages" class="text-center text-xs py-4 w-full text-gray-400">正在加载...</div>
           <ErrorNotice v-if="messagesError" :message="messagesError" class="mx-auto mb-4 w-full max-w-[400px]" />
 
-          <div class="w-full max-w-[400px] mx-auto flex flex-col-reverse gap-6">
+          <div
+            :class="bizViewMode === 'grid'
+              ? 'mx-auto grid w-full max-w-5xl grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'
+              : 'w-full max-w-[460px] mx-auto flex flex-col-reverse gap-6'"
+          >
             <div v-for="msg in messages" :key="msg.local_id" class="w-full">
 
               <div v-if="selectedBizAccount.username === 'gh_3dfda90e39d6'" class="rounded-xl shadow-sm p-5 border bg-white border-gray-100">
@@ -177,8 +218,42 @@ const accounts = ref([])
 const loadingAccounts = ref(false)
 const accountsError = ref('')
 const searchQuery = ref('')
+const activeBizType = ref('all')
+const bizTypeCounts = ref({ all: 0, '1': 0, '0': 0, '2': 0, other: 0 })
+const bizViewMode = ref('feed')
+if (process.client && typeof window !== 'undefined') {
+  try {
+    const savedView = window.localStorage.getItem('ui.bizView')
+    if (savedView === 'grid' || savedView === 'feed') bizViewMode.value = savedView
+  } catch {}
+}
+const setBizViewMode = (mode) => {
+  bizViewMode.value = mode === 'grid' ? 'grid' : 'feed'
+  if (process.client && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem('ui.bizView', bizViewMode.value)
+    } catch {}
+  }
+}
 const selectedBizAccount = ref(null)
 const exportDialogOpen = ref(false)
+let accountsReqGen = 0
+let messagesReqGen = 0
+
+const bizTypeTabs = computed(() => {
+  const c = bizTypeCounts.value || {}
+  return [
+    { key: 'all', label: '全部', count: Number(c.all || accounts.value.length || 0) },
+    { key: '1', label: '服务号', count: Number(c['1'] || 0) },
+    { key: '0', label: '公众号', count: Number(c['0'] || 0) },
+    { key: '2', label: '企业号', count: Number(c['2'] || 0) },
+    { key: 'other', label: '其他', count: Number(c.other || 0) },
+  ].filter((t) => t.key === 'all' || t.count > 0)
+})
+
+const selectBizType = (key) => {
+  activeBizType.value = key
+}
 
 const chatAccountsStore = useChatAccountsStore()
 const realtimeStore = useChatRealtimeStore()
@@ -214,6 +289,7 @@ const resetMessagesState = () => {
 }
 
 const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) => {
+  const reqGen = ++accountsReqGen
   if (!silent) {
     loadingAccounts.value = true
     accountsError.value = ''
@@ -221,8 +297,12 @@ const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) 
   const previousUsername = preserveSelection ? String(selectedBizAccount.value?.username || '').trim() : ''
   try {
     const res = await api.listBizAccounts({ account: getCurrentAccountParam(), source: DEFAULT_BIZ_SOURCE })
+    if (reqGen !== accountsReqGen) return
     const nextAccounts = Array.isArray(res?.data) ? res.data : []
     accounts.value = nextAccounts
+    if (res?.typeCounts && typeof res.typeCounts === 'object') {
+      bizTypeCounts.value = res.typeCounts
+    }
 
     if (previousUsername) {
       selectedBizAccount.value = nextAccounts.find(item => item.username === previousUsername) || null
@@ -230,6 +310,7 @@ const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) 
       selectedBizAccount.value = null
     }
   } catch (err) {
+    if (reqGen !== accountsReqGen) return
     if (!silent) {
       accounts.value = []
       selectedBizAccount.value = null
@@ -237,23 +318,28 @@ const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) 
     }
     console.error('获取服务号失败:', err)
   } finally {
-    if (!silent) loadingAccounts.value = false
+    if (!silent && reqGen === accountsReqGen) loadingAccounts.value = false
   }
 }
 
-// 搜索过滤
+// 搜索 + 类型过滤
 const filteredAccounts = computed(() => {
-  if (!searchQuery.value) return accounts.value
-  const q = searchQuery.value.toLowerCase()
-  return accounts.value.filter(a =>
-      (a.name && a.name.toLowerCase().includes(q)) ||
-      (a.username && a.username.toLowerCase().includes(q))
-  )
+  const q = String(searchQuery.value || '').trim().toLowerCase()
+  const bt = activeBizType.value
+  return accounts.value.filter((a) => {
+    if (bt && bt !== 'all') {
+      const bucket = a.type === 0 ? '0' : a.type === 1 ? '1' : a.type === 2 ? '2' : 'other'
+      if (bucket !== bt) return false
+    }
+    if (!q) return true
+    return (a.name && a.name.toLowerCase().includes(q)) || (a.username && a.username.toLowerCase().includes(q))
+  })
 })
 
 // 点击选择服务号
 const selectAccount = async (account) => {
   if (selectedBizAccount.value?.username === account.username) return
+  messagesReqGen += 1
   exportDialogOpen.value = false
   selectedBizAccount.value = account
 
@@ -266,7 +352,7 @@ const selectAccount = async (account) => {
 // 加载消息
 const loadMessages = async () => {
   if (loadingMessages.value || !hasMore.value || !selectedBizAccount.value) return
-
+  const reqGen = ++messagesReqGen
   loadingMessages.value = true
   messagesError.value = ''
   try {
@@ -285,6 +371,7 @@ const loadMessages = async () => {
     } else {
       res = await api.listBizMessages(params)
     }
+    if (reqGen !== messagesReqGen) return
 
     if (res && res.data) {
       if (res.data.length < limit) {
@@ -297,10 +384,11 @@ const loadMessages = async () => {
       if (typeof res.hasMore === 'boolean') hasMore.value = res.hasMore
     }
   } catch (err) {
+    if (reqGen !== messagesReqGen) return
     messagesError.value = err?.message || '加载消息失败'
     console.error('加载消息失败:', err)
   } finally {
-    loadingMessages.value = false
+    if (reqGen === messagesReqGen) loadingMessages.value = false
   }
 }
 

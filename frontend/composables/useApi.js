@@ -1126,6 +1126,10 @@ export const useApi = () => {
     const query = new URLSearchParams()
     if (params && params.account) query.set('account', params.account)
     if (params && params.source) query.set('source', params.source)
+    if (params && params.q) query.set('q', String(params.q))
+    if (params && params.biz_type && params.biz_type !== 'all') query.set('biz_type', String(params.biz_type))
+    if (params && params.offset != null) query.set('offset', String(params.offset))
+    if (params && params.limit != null) query.set('limit', String(params.limit))
     const url = '/biz/list' + (query.toString() ? `?${query.toString()}` : '')
     return await request(url)
   }

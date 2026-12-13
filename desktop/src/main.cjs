@@ -19,6 +19,7 @@ try {
   autoUpdaterLoadError = err;
 }
 const { spawn, spawnSync } = require("child_process");
+const { createDesktopMessageNotifier } = require("./message-notifications.cjs");
 const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
@@ -1132,6 +1133,46 @@ function setCloseBehavior(next) {
   desktopSettings.closeBehavior = v === "exit" ? "exit" : "tray";
   persistDesktopSettings();
   return desktopSettings.closeBehavior;
+}
+
+let desktopMessageNotifier = null;
+
+function getDesktopNotificationsEnabled() {
+  return loadDesktopSettings()?.desktopNotificationsEnabled === true;
+}
+
+function ensureDesktopMessageNotifier() {
+  if (!desktopMessageNotifier) {
+    desktopMessageNotifier = createDesktopMessageNotifier({
+      getPort: () => getBackendPort(),
+      NotificationClass: Notification,
+      log: (msg) => logMain(msg),
+      onClickConversation: (username) => {
+        try {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+            if (username) {
+              const targetPath = `/chat/${encodeURIComponent(String(username))}`;
+              mainWindow.webContents.executeJavaScript(
+                `window.location.assign(${JSON.stringify(targetPath)})`
+              ).catch(() => {});
+            }
+          }
+        } catch {}
+      },
+    });
+  }
+  return desktopMessageNotifier;
+}
+
+function setDesktopNotificationsEnabled(next) {
+  loadDesktopSettings();
+  desktopSettings.desktopNotificationsEnabled = Boolean(next);
+  persistDesktopSettings();
+  ensureDesktopMessageNotifier().setEnabled(desktopSettings.desktopNotificationsEnabled);
+  return desktopSettings.desktopNotificationsEnabled;
 }
 
 function getIgnoredUpdateVersion() {
@@ -2991,6 +3032,34 @@ function registerWindowIpc() {
       return getCloseBehavior();
     }
   });
+
+  ipcMain.handle("app:getDesktopNotifications", () => {
+    try {
+      const enabled = getDesktopNotificationsEnabled();
+      ensureDesktopMessageNotifier().setEnabled(enabled);
+      return { enabled, supported: Boolean(Notification && Notification.isSupported && Notification.isSupported()) };
+    } catch (err) {
+      logMain(`[main] getDesktopNotifications failed: ${err?.message || err}`);
+      return { enabled: false, supported: false };
+    }
+  });
+
+  ipcMain.handle("app:setDesktopNotifications", (_event, enabled) => {
+    try {
+      const next = setDesktopNotificationsEnabled(Boolean(enabled));
+      return { enabled: next, supported: Boolean(Notification && Notification.isSupported && Notification.isSupported()) };
+    } catch (err) {
+      logMain(`[main] setDesktopNotifications failed: ${err?.message || err}`);
+      return { enabled: getDesktopNotificationsEnabled(), supported: false };
+    }
+  });
+
+  // 启动时如果用户曾开启过桌面新消息通知，则自动恢复监听
+  try {
+    if (getDesktopNotificationsEnabled()) {
+      ensureDesktopMessageNotifier().setEnabled(true);
+    }
+  } catch {}
 
   ipcMain.handle("backend:getPort", () => {
     try {

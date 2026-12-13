@@ -59,9 +59,12 @@
                   <div
                     v-for="contact in group.items"
                     :key="contact.username"
-                    class="px-3 py-2 border-b border-gray-100 flex items-center gap-3"
+                    class="px-3 py-2 border-b border-gray-100 flex items-center gap-3 cursor-pointer transition-colors"
+                    :class="selectedContact?.username === contact.username ? 'bg-[#ecfdf3]' : 'hover:bg-gray-50'"
+                    @click="selectContactDetail(contact)"
+                    @contextmenu.prevent="openContactContextMenu($event, contact)"
                   >
-                    <div class="w-10 h-10 rounded-md overflow-hidden bg-gray-300 shrink-0" :class="{ 'privacy-blur': privacyMode }">
+                    <div class="contact-avatar w-10 h-10 rounded-md overflow-hidden bg-gray-300 shrink-0" :class="{ 'privacy-blur': privacyMode }">
                       <img
                         v-if="contact.avatar && !avatarBroken[avatarBrokenKey(contact)]"
                         :src="contact.avatar"
@@ -104,6 +107,93 @@
           </div>
 
           <div class="contacts-export-panel h-full min-h-0 w-full space-y-3 overflow-y-auto pr-1">
+            <!-- 选中联系人/群聊资料详情卡 -->
+            <section v-if="selectedContact" class="rounded-lg border border-[#e5e7eb] bg-white">
+              <div class="flex items-center justify-between gap-3 border-b border-[#e5e7eb] px-4 py-2.5">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="contact-avatar h-10 w-10 shrink-0 overflow-hidden rounded-md bg-gray-300" :class="{ 'privacy-blur': privacyMode }">
+                    <img
+                      v-if="(contactProfile?.avatar || selectedContact.avatar) && !avatarBroken[avatarBrokenKey(selectedContact)]"
+                      :src="contactProfile?.avatar || selectedContact.avatar"
+                      :alt="selectedContact.displayName"
+                      class="h-full w-full object-cover"
+                      referrerpolicy="no-referrer"
+                    />
+                    <div v-else class="flex h-full w-full items-center justify-center text-xs font-bold text-white" style="background-color:#4B5563">
+                      {{ (selectedContact.displayName || selectedContact.username || '?').charAt(0) }}
+                    </div>
+                  </div>
+                  <div class="min-w-0" :class="{ 'privacy-blur': privacyMode }">
+                    <div class="truncate text-[14px] font-semibold text-[#111827]">
+                      {{ contactProfile?.displayName || selectedContact.displayName || selectedContact.username }}
+                    </div>
+                    <div class="truncate font-mono text-[11px] text-[#6b7280]">{{ selectedContact.username }}</div>
+                  </div>
+                </div>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="rounded-md bg-[#07c160] px-2.5 py-1 text-xs font-medium text-white transition hover:bg-[#06ad56]"
+                    @click="openContactInChat(selectedContact.username)"
+                  >进入聊天</button>
+                  <button
+                    type="button"
+                    class="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
+                    @click="copyContactUsername(selectedContact.username)"
+                  >{{ copiedUsername === selectedContact.username ? '已复制' : '复制账号' }}</button>
+                  <button
+                    type="button"
+                    class="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-500 hover:bg-gray-50"
+                    aria-label="关闭资料卡"
+                    @click="selectedContact = null"
+                  >✕</button>
+                </div>
+              </div>
+
+              <div class="px-4 py-3 text-xs space-y-2" :class="{ 'privacy-blur': privacyMode }">
+                <div v-if="contactProfileLoading" class="text-gray-400">正在加载详细资料...</div>
+                <div v-else class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <div v-if="contactProfile?.remark || selectedContact.remark"><span class="text-gray-400">备注：</span>{{ contactProfile?.remark || selectedContact.remark }}</div>
+                  <div v-if="contactProfile?.nickname || selectedContact.nickname"><span class="text-gray-400">昵称：</span>{{ contactProfile?.nickname || selectedContact.nickname }}</div>
+                  <div v-if="contactProfile?.alias"><span class="text-gray-400">微信号：</span>{{ contactProfile.alias }}</div>
+                  <div v-if="contactProfile?.region || selectedContact.region"><span class="text-gray-400">地区：</span>{{ contactProfile?.region || selectedContact.region }}</div>
+                  <div v-if="contactProfile?.source || selectedContact.source"><span class="text-gray-400">来源：</span>{{ contactProfile?.source || selectedContact.source }}</div>
+                  <div v-if="contactProfile?.signature" class="sm:col-span-2"><span class="text-gray-400">个性签名：</span>{{ contactProfile.signature }}</div>
+                </div>
+
+                <!-- 群成员查看与 CSV 导出 -->
+                <div v-if="isSelectedContactGroup" class="mt-3 border-t border-gray-100 pt-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-medium text-gray-700">群成员（已加载 {{ groupMembers.length }}{{ groupMembersTotal ? ' / ' + groupMembersTotal : '' }}）</span>
+                    <button
+                      type="button"
+                      class="rounded border border-gray-200 px-2 py-0.5 text-[11px] text-gray-600 hover:bg-gray-50 disabled:opacity-40"
+                      :disabled="groupMembers.length === 0"
+                      @click="exportGroupMembersCsv"
+                    >导出群成员 CSV</button>
+                  </div>
+                  <div v-if="groupMembersLoading && groupMembers.length === 0" class="py-2 text-gray-400">正在加载群成员...</div>
+                  <div v-else-if="groupMembers.length > 0" class="mt-2 max-h-44 overflow-y-auto grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                    <div
+                      v-for="m in groupMembers"
+                      :key="m.username"
+                      class="flex items-center gap-1.5 rounded border border-gray-100 bg-gray-50/70 px-2 py-1 min-w-0"
+                    >
+                      <span class="truncate text-[11px] text-gray-800" :title="m.displayName || m.nickname || m.username">
+                        {{ m.displayName || m.nickname || m.username }}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    v-if="groupMembersHasMore && !groupMembersLoading"
+                    type="button"
+                    class="mt-2 w-full rounded border border-gray-200 py-1 text-[11px] text-gray-500 hover:bg-gray-50"
+                    @click="loadMoreGroupMembers(false)"
+                  >加载更多群成员</button>
+                </div>
+              </div>
+            </section>
+
             <section class="rounded-lg border border-[#e5e7eb] bg-white">
               <div class="flex items-center justify-between gap-3 border-b border-[#e5e7eb] px-4 py-2.5">
                 <div>
@@ -311,6 +401,18 @@
       :type-options="friendVerificationExportTypes"
       @close="friendVerificationExportOpen = false"
     />
+
+    <!-- 右键快捷菜单 -->
+    <div
+      v-if="contextMenu.open && contextMenu.contact"
+      class="fixed z-50 min-w-[140px] rounded-lg border border-gray-200 bg-white py-1 shadow-lg text-xs text-gray-700"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+      @click.stop
+    >
+      <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="selectContactDetail(contextMenu.contact); closeContactContextMenu()">查看详细资料</button>
+      <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="openContactInChat(contextMenu.contact.username); closeContactContextMenu()">进入聊天</button>
+      <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="copyContactUsername(contextMenu.contact.username); closeContactContextMenu()">复制微信号</button>
+    </div>
   </div>
 </template>
 
@@ -332,6 +434,143 @@ const privacyStore = usePrivacyStore()
 const { privacyMode } = storeToRefs(privacyStore)
 
 const searchKeyword = ref('')
+
+// 联系人详情、群成员分页查看与右键菜单
+const selectedContact = ref(null)
+const contactProfile = ref(null)
+const contactProfileLoading = ref(false)
+const copiedUsername = ref('')
+const groupMembers = ref([])
+const groupMembersTotal = ref(0)
+const groupMembersOffset = ref(0)
+const groupMembersHasMore = ref(false)
+const groupMembersLoading = ref(false)
+const contextMenu = reactive({ open: false, x: 0, y: 0, contact: null })
+let profileReqGen = 0
+let groupMembersReqGen = 0
+
+const isSelectedContactGroup = computed(() => {
+  const c = selectedContact.value
+  if (!c) return false
+  return ['group', 'enterprise_group'].includes(c.type) || String(c.username || '').endsWith('@chatroom')
+})
+
+const selectContactDetail = async (contact) => {
+  if (!contact?.username) return
+  selectedContact.value = contact
+  contactProfile.value = null
+  groupMembers.value = []
+  groupMembersTotal.value = 0
+  groupMembersOffset.value = 0
+  groupMembersHasMore.value = false
+
+  const reqGen = ++profileReqGen
+  contactProfileLoading.value = true
+  try {
+    const res = await api.getChatContactProfile({
+      account: selectedAccount.value || '',
+      username: contact.username,
+      source: 'auto',
+    })
+    if (reqGen !== profileReqGen) return
+    contactProfile.value = res?.contact || res || null
+  } catch {
+    if (reqGen === profileReqGen) contactProfile.value = null
+  } finally {
+    if (reqGen === profileReqGen) contactProfileLoading.value = false
+  }
+
+  if (isSelectedContactGroup.value) {
+    await loadMoreGroupMembers(true)
+  }
+}
+
+const loadMoreGroupMembers = async (reset = false) => {
+  const c = selectedContact.value
+  if (!c?.username || !selectedAccount.value) return
+  if (reset) {
+    groupMembers.value = []
+    groupMembersOffset.value = 0
+  }
+  const reqGen = ++groupMembersReqGen
+  groupMembersLoading.value = true
+  try {
+    const res = await api.getChatGroupMembers({
+      account: selectedAccount.value,
+      username: c.username,
+      limit: 60,
+      offset: groupMembersOffset.value,
+    })
+    if (reqGen !== groupMembersReqGen) return
+    const items = Array.isArray(res?.members) ? res.members : (Array.isArray(res?.items) ? res.items : [])
+    const known = new Set(groupMembers.value.map((m) => m.username))
+    groupMembers.value.push(...items.filter((m) => m?.username && !known.has(m.username)))
+    groupMembersOffset.value += items.length
+    groupMembersTotal.value = Number(res?.total || groupMembers.value.length)
+    groupMembersHasMore.value = res?.hasMore === true && items.length > 0
+  } catch {
+    if (reqGen === groupMembersReqGen) groupMembersHasMore.value = false
+  } finally {
+    if (reqGen === groupMembersReqGen) groupMembersLoading.value = false
+  }
+}
+
+const exportGroupMembersCsv = () => {
+  if (!groupMembers.value.length || !selectedContact.value) return
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
+  const lines = [
+    ['username', 'displayName', 'nickname', 'remark'].map(esc).join(','),
+    ...groupMembers.value.map((m) => [m.username, m.displayName || '', m.nickname || '', m.remark || ''].map(esc).join(',')),
+  ]
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `group-members-${selectedContact.value.displayName || selectedContact.value.username}.csv`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
+const openContactInChat = (username) => {
+  if (!username) return
+  navigateTo(`/chat/${encodeURIComponent(String(username))}`)
+}
+
+const copyContactUsername = async (username) => {
+  if (!username || !process.client) return
+  try {
+    await navigator.clipboard.writeText(String(username))
+    copiedUsername.value = String(username)
+    setTimeout(() => {
+      if (copiedUsername.value === String(username)) copiedUsername.value = ''
+    }, 1500)
+  } catch {}
+}
+
+const openContactContextMenu = (event, contact) => {
+  contextMenu.open = true
+  contextMenu.x = Math.min(event.clientX, (window?.innerWidth || 1000) - 160)
+  contextMenu.y = Math.min(event.clientY, (window?.innerHeight || 700) - 120)
+  contextMenu.contact = contact
+}
+
+const closeContactContextMenu = () => {
+  contextMenu.open = false
+  contextMenu.contact = null
+}
+
+onMounted(() => {
+  if (process.client && typeof window !== 'undefined') {
+    window.addEventListener('click', closeContactContextMenu)
+  }
+})
+onUnmounted(() => {
+  if (process.client && typeof window !== 'undefined') {
+    window.removeEventListener('click', closeContactContextMenu)
+  }
+})
 
 const contactTypes = reactive({
   friends: true,

@@ -67,6 +67,60 @@
             <div class="mb-2.5 text-[12px] font-bold text-[#999] tracking-widest">桌面行为</div>
             <div class="overflow-hidden rounded-[10px] border border-[#e7e7e7] bg-white divide-y divide-[#ececec]">
               <div class="px-3.5 py-3">
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[13px] font-medium text-[#222]">界面风格</div>
+                    <div class="mt-0.5 text-[11px] text-[#909090]">经典微信风格，或安静克制的现代办公（Office）风格（支持亮/暗色）</div>
+                  </div>
+                  <div class="flex shrink-0 overflow-hidden rounded-[6px] border border-[#e2e2e2] bg-white" role="radiogroup" aria-label="界面风格">
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="themeStore.chatStyle === 'classic'"
+                      class="px-2.5 py-1 text-[12px] transition"
+                      :class="themeStore.chatStyle === 'classic' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-[#5f5f5f] hover:bg-[#f7f7f7]'"
+                      @click="themeStore.setChatStyle('classic')"
+                    >经典微信</button>
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="themeStore.chatStyle === 'office'"
+                      class="border-l border-[#e2e2e2] px-2.5 py-1 text-[12px] transition"
+                      :class="themeStore.chatStyle === 'office' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-[#5f5f5f] hover:bg-[#f7f7f7]'"
+                      @click="themeStore.setChatStyle('office')"
+                    >现代办公</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="px-3.5 py-3">
+                <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[13px] font-medium text-[#222]">头像形状</div>
+                    <div class="mt-0.5 text-[11px] text-[#909090]">切换联系人、会话与服务号头像为圆角方形或圆形</div>
+                  </div>
+                  <div class="flex shrink-0 overflow-hidden rounded-[6px] border border-[#e2e2e2] bg-white" role="radiogroup" aria-label="头像形状">
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="themeStore.avatarShape === 'square'"
+                      class="px-2.5 py-1 text-[12px] transition"
+                      :class="themeStore.avatarShape === 'square' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-[#5f5f5f] hover:bg-[#f7f7f7]'"
+                      @click="themeStore.setAvatarShape('square')"
+                    >圆角方形</button>
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="themeStore.avatarShape === 'round'"
+                      class="border-l border-[#e2e2e2] px-2.5 py-1 text-[12px] transition"
+                      :class="themeStore.avatarShape === 'round' ? 'bg-[#ecfdf3] text-[#047a3c] font-medium' : 'text-[#5f5f5f] hover:bg-[#f7f7f7]'"
+                      @click="themeStore.setAvatarShape('round')"
+                    >圆形</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="px-3.5 py-3">
                 <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[#222]">开机自启动</div>
@@ -85,6 +139,27 @@
                   </button>
                 </div>
                 <ErrorNotice v-if="desktopAutoLaunchError" :message="desktopAutoLaunchError" compact manual class="mt-1.5 text-[11px] text-red-600" />
+              </div>
+
+              <div class="px-3.5 py-3">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[13px] font-medium text-[#222]">新消息系统通知</div>
+                    <div class="mt-0.5 text-[11px] text-[#909090]">纯本地 SSE 只读监听（零 Hook、零风控），收到新消息时弹出系统提醒，点击直达会话</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    :aria-checked="desktopNotificationsEnabled"
+                    class="settings-switch shrink-0"
+                    :class="switchTrackClass(desktopNotificationsEnabled, !isDesktopEnv || desktopNotificationsLoading)"
+                    :disabled="!isDesktopEnv || desktopNotificationsLoading"
+                    @click="toggleDesktopNotifications"
+                  >
+                    <span class="settings-switch-thumb" :class="desktopNotificationsEnabled ? 'translate-x-[20px]' : 'translate-x-0'" />
+                  </button>
+                </div>
+                <ErrorNotice v-if="desktopNotificationsError" :message="desktopNotificationsError" compact manual class="mt-1.5 text-[11px] text-red-600" />
               </div>
 
               <div class="px-3.5 py-3">
@@ -826,6 +901,7 @@ import { readApiBaseOverride, writeApiBaseOverride } from '~/lib/api-settings'
 import { invalidateApiBaseCache } from '~/composables/useApiBase'
 import { reportServerErrorFromError } from '~/lib/server-error-logging'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
+import { useThemeStore } from '~/stores/theme'
 import { notifyProjectVoiceTranscriptsInvalidated } from '~/lib/voice-transcript-invalidation'
 
 const props = defineProps({
@@ -841,6 +917,7 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 const api = useApi()
+const themeStore = useThemeStore()
 
 const settingNavItems = [
   { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
@@ -883,6 +960,37 @@ const snsUseCache = ref(true)
 const desktopAutoLaunch = ref(false)
 const desktopAutoLaunchLoading = ref(false)
 const desktopAutoLaunchError = ref('')
+const desktopNotificationsEnabled = ref(false)
+const desktopNotificationsLoading = ref(false)
+const desktopNotificationsError = ref('')
+
+const refreshDesktopNotifications = async () => {
+  if (!isDesktopEnv.value || !window?.wechatDesktop?.getDesktopNotifications) return
+  desktopNotificationsLoading.value = true
+  desktopNotificationsError.value = ''
+  try {
+    const res = await window.wechatDesktop.getDesktopNotifications()
+    desktopNotificationsEnabled.value = res?.enabled === true
+  } catch (e) {
+    desktopNotificationsError.value = e?.message || '读取新消息通知设置失败'
+  } finally {
+    desktopNotificationsLoading.value = false
+  }
+}
+
+const toggleDesktopNotifications = async () => {
+  if (!isDesktopEnv.value || desktopNotificationsLoading.value || !window?.wechatDesktop?.setDesktopNotifications) return
+  desktopNotificationsLoading.value = true
+  desktopNotificationsError.value = ''
+  try {
+    const res = await window.wechatDesktop.setDesktopNotifications(!desktopNotificationsEnabled.value)
+    desktopNotificationsEnabled.value = res?.enabled === true
+  } catch (e) {
+    desktopNotificationsError.value = e?.message || '保存新消息通知设置失败'
+  } finally {
+    desktopNotificationsLoading.value = false
+  }
+}
 
 const desktopCloseBehavior = ref('tray')
 const desktopCloseBehaviorLoading = ref(false)
@@ -2411,6 +2519,7 @@ const refreshSettingsDialogData = async () => {
   if (isDesktopEnv.value) {
     void desktopUpdate.initListeners()
     tasks.push(refreshDesktopAutoLaunch())
+    tasks.push(refreshDesktopNotifications())
     tasks.push(refreshDesktopCloseBehavior())
     tasks.push(refreshDesktopOutputDir())
     tasks.push(refreshDesktopOutputDirProgress())

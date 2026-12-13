@@ -92,6 +92,9 @@ contextBridge.exposeInMainWorld("wechatDesktop", {
   getCloseBehavior: () => ipcRenderer.invoke("app:getCloseBehavior"),
   setCloseBehavior: (behavior) => ipcRenderer.invoke("app:setCloseBehavior", String(behavior || "")),
 
+  getDesktopNotifications: () => ipcRenderer.invoke("app:getDesktopNotifications"),
+  setDesktopNotifications: (enabled) => ipcRenderer.invoke("app:setDesktopNotifications", !!enabled),
+
   getBackendPort: () => ipcRenderer.invoke("backend:getPort"),
   setBackendPort: (port) => ipcRenderer.invoke("backend:setPort", Number(port)),
   getMcpLanAccess: () => ipcRenderer.invoke("backend:getMcpLanAccess"),

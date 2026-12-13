@@ -2940,3 +2940,105 @@
   background: var(--sx-accent);
   color: var(--sx-fg);
 }
+
+/* ============================================================================
+ * 现代办公皮肤（Office 主题 --oi-* 令牌，浅色 + 暗色 + 头像形状）
+ * 不修改经典皮肤本体，仅在 data-chat-style="office" 下将 --app-* 重定向到 --oi-*
+ * ============================================================================ */
+html[data-chat-style='office'] {
+  --oi-sidebar: #f2f3f5;
+  --oi-pane: #ffffff;
+  --oi-raised: #ffffff;
+  --oi-soft: #f7f8fa;
+  --oi-sunken: #f2f3f5;
+  --oi-line: rgba(28, 31, 35, 0.08);
+  --oi-text-1: #1c1f23;
+  --oi-text-2: rgba(28, 31, 35, 0.8);
+  --oi-text-3: rgba(28, 31, 35, 0.62);
+  --oi-text-4: rgba(28, 31, 35, 0.54);
+  --oi-fill-0: rgba(46, 50, 56, 0.05);
+  --oi-fill-1: rgba(46, 50, 56, 0.09);
+  --oi-selected: rgba(7, 193, 96, 0.12);
+  --oi-accent: #07c160;
+  --oi-link: #1a6fd6;
+  --oi-r-s: 6px;
+  --oi-r-m: 8px;
+  --oi-r-l: 12px;
+  --oi-avatar-radius: 6px;
+
+  --sidebar-rail-bg: var(--oi-sidebar);
+  --sidebar-rail-border: var(--oi-line);
+  --sidebar-rail-hover: var(--oi-fill-0);
+  --desktop-titlebar-bg: var(--oi-sidebar);
+
+  --app-shell-bg: var(--oi-sidebar);
+  --app-surface-bg: var(--oi-raised);
+  --app-surface-soft: var(--oi-soft);
+  --app-surface-muted: var(--oi-sunken);
+  --app-border: var(--oi-line);
+  --app-border-soft: var(--oi-line);
+  --app-border-subtle: var(--oi-line);
+  --app-text-primary: var(--oi-text-1);
+  --app-text-secondary: var(--oi-text-2);
+  --app-text-muted: var(--oi-text-3);
+  --app-text-faint: var(--oi-text-4);
+  --app-list-hover: var(--oi-fill-0);
+  --app-list-active: var(--oi-selected);
+  --app-list-active-hover: var(--oi-selected);
+  --app-accent: var(--oi-accent);
+
+  --session-list-bg: var(--oi-soft);
+  --session-list-search-bg: var(--oi-sunken);
+  --session-list-border: var(--oi-line);
+  --session-list-item-hover: var(--oi-fill-0);
+  --session-list-item-selected: var(--oi-selected);
+  --session-list-item-selected-hover: var(--oi-selected);
+  --session-list-name: var(--oi-text-1);
+  --session-list-meta: var(--oi-text-3);
+  --session-list-preview: var(--oi-text-3);
+}
+
+html[data-theme='dark'][data-chat-style='office'] {
+  --oi-sidebar: #16161a;
+  --oi-pane: #232429;
+  --oi-raised: #232429;
+  --oi-soft: #2a2b30;
+  --oi-sunken: #35363c;
+  --oi-line: hsla(0, 0%, 100%, 0.08);
+  --oi-text-1: #f9f9f9;
+  --oi-text-2: hsla(0, 0%, 98%, 0.8);
+  --oi-text-3: hsla(0, 0%, 98%, 0.6);
+  --oi-text-4: hsla(0, 0%, 98%, 0.46);
+  --oi-fill-0: hsla(0, 0%, 100%, 0.08);
+  --oi-fill-1: hsla(0, 0%, 100%, 0.14);
+  --oi-selected: rgba(62, 181, 117, 0.16);
+  --oi-accent: #3eb575;
+  --oi-link: #6aa9f5;
+
+  --sidebar-rail-bg: var(--oi-sidebar);
+  --desktop-titlebar-bg: var(--oi-sidebar);
+  --app-shell-bg: var(--oi-sidebar);
+  --app-surface-bg: var(--oi-pane);
+  --app-surface-soft: var(--oi-soft);
+  --app-surface-muted: var(--oi-sunken);
+  --app-border: var(--oi-line);
+  --app-border-soft: var(--oi-line);
+  --app-text-primary: var(--oi-text-1);
+  --app-text-secondary: var(--oi-text-2);
+  --app-text-muted: var(--oi-text-3);
+  --app-list-hover: var(--oi-fill-0);
+  --app-list-active: var(--oi-selected);
+  --session-list-bg: var(--oi-soft);
+  --session-list-search-bg: var(--oi-sunken);
+}
+
+/* 圆形头像偏好 */
+html[data-avatar-shape='round'] {
+  --oi-avatar-radius: 50%;
+}
+html[data-avatar-shape='round'] .contact-avatar,
+html[data-avatar-shape='round'] .session-avatar,
+html[data-avatar-shape='round'] .chat-avatar,
+html[data-avatar-shape='round'] .biz-avatar {
+  border-radius: 9999px !important;
+}

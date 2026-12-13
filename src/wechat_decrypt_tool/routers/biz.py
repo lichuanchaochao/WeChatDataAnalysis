@@ -351,9 +351,83 @@ def proxy_biz_image(url: str):
         logger.error(f"[biz] 代理图片失败: {url} -> {e}")
         return Response(status_code=500)
 
+def _filter_and_paginate_biz_list(
+    items: list[dict[str, Any]],
+    *,
+    q: Optional[str] = None,
+    biz_type: str = "all",
+    offset: int = 0,
+    limit: Optional[int] = None,
+) -> dict[str, Any]:
+    """Pure-local search, type bucketing, and pagination for /api/biz/list."""
+    query = str(q or "").strip().lower()
+    if query:
+        matched = [
+            it for it in items
+            if query in str(it.get("name") or "").lower()
+            or query in str(it.get("username") or "").lower()
+        ]
+    else:
+        matched = list(items)
+
+    def _bucket(it: dict[str, Any]) -> str:
+        t = it.get("type")
+        if t == 0:
+            return "0"
+        if t == 1:
+            return "1"
+        if t == 2:
+            return "2"
+        return "other"
+
+    type_counts: dict[str, int] = {"all": len(matched), "0": 0, "1": 0, "2": 0, "other": 0}
+    for it in matched:
+        b = _bucket(it)
+        type_counts[b] = type_counts.get(b, 0) + 1
+
+    bt = str(biz_type or "all").strip().lower()
+    alias_map = {
+        "subscription": "0",
+        "service": "1",
+        "enterprise": "2",
+    }
+    bt = alias_map.get(bt, bt)
+    if bt and bt != "all":
+        filtered = [it for it in matched if _bucket(it) == bt]
+    else:
+        filtered = matched
+
+    total = len(filtered)
+    safe_offset = max(0, int(offset or 0))
+    if limit is not None and int(limit) > 0:
+        safe_limit = min(500, int(limit))
+        page_items = filtered[safe_offset : safe_offset + safe_limit]
+        next_offset = safe_offset + len(page_items)
+        has_more = next_offset < total
+    else:
+        page_items = filtered[safe_offset:] if safe_offset else filtered
+        next_offset = safe_offset + len(page_items)
+        has_more = False
+
+    return {
+        "total": total,
+        "typeCounts": type_counts,
+        "hasMore": has_more,
+        "nextOffset": next_offset,
+        "data": page_items,
+    }
+
+
 # 接口 1：获取全部的服务号/公众号的信息
 @router.get("/api/biz/list", summary="获取全部服务号/公众号列表")
-def get_biz_account_list(account: Optional[str] = None, source: Optional[str] = None):
+def get_biz_account_list(
+    account: Optional[str] = None,
+    source: Optional[str] = None,
+    q: Optional[str] = None,
+    biz_type: str = "all",
+    offset: int = 0,
+    limit: Optional[int] = None,
+):
     account_dir = _resolve_account_dir(account)
     source_requested = _normalize_biz_source(source)
     source_norm, rt_conn, fallback_reason = _connect_biz_source(account_dir, source_requested)
@@ -523,6 +597,13 @@ def get_biz_account_list(account: Optional[str] = None, source: Optional[str] = 
 
     # 4. 按最后一条消息的时间降序排列
     result.sort(key=lambda x: x.get("last_time", 0), reverse=True)
+    paged = _filter_and_paginate_biz_list(
+        result,
+        q=q,
+        biz_type=biz_type,
+        offset=offset,
+        limit=limit,
+    )
 
     return {
         "status": "success",
@@ -533,8 +614,7 @@ def get_biz_account_list(account: Optional[str] = None, source: Optional[str] = 
             active_source=source_norm,
             reason=fallback_reason,
         ),
-        "total": len(result),
-        "data": result,
+        **paged,
     }
 
 
