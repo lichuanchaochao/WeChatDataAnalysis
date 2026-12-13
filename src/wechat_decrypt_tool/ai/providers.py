@@ -209,6 +209,15 @@ class ModelService:
         if not result:
             raise ProviderFailure("所选 AI 服务不可用，请重新选择模型或在设置 → AI 服务中添加配置")
         result = self.metadata.enrich(result)
+        if not result.get("context_window"):
+            from .local_context_probe import probe_local_context_window
+            probed = probe_local_context_window(
+                str(result.get("provider") or ""),
+                str(result.get("base_url") or ""),
+                str(result.get("model") or ""),
+            )
+            if probed:
+                result["context_window"] = probed
         if vision and not result.get("vision"):
             raise ProviderFailure("当前配置不支持图片，请选择视觉模型")
         return result

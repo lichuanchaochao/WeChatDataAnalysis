@@ -49,6 +49,12 @@
         <div class="agent-input-box">
           <textarea ref="draftInput" v-model="draft" aria-label="给 AI 助手的消息" :placeholder="running ? '可以补充要求，例如：只看上周的…' : (contact?.username || legacyView ? '向当前聊天提问…' : '请先选择一个聊天')" rows="1" @input="resizeDraft" @keydown.enter.exact="sendOnEnter" @compositionstart="composing = true" @compositionend="composing = false" />
           <div class="agent-input-actions">
+            <AiSummaryMenu
+              :disabled="running || threadLoading || sending || !account || (!contact?.username && !legacyView)"
+              :all-chats="!contact?.username"
+              :unread-count="Number(contact?.unreadCount || 0)"
+              @submit="sendSummaryPrompt"
+            />
             <AgentContextRing :budget="run?.context_budget" />
             <AgentModelPicker v-model="modelChoice" :profiles="profiles" :profiles-loading="profilesLoading" :profiles-error="profilesError" @refresh="loadProfiles" />
             <button type="button" class="agent-send" :disabled="running ? stopping : (threadLoading || sending || !draft.trim() || !account || (!contact?.username && !legacyView))" :aria-label="running ? '停止处理' : '发送问题'" @click="primaryAction"><span v-if="running" class="agent-stop-icon" aria-hidden="true" /><ArrowUp v-else :size="16" :stroke-width="1.8" aria-hidden="true" /></button>
@@ -69,6 +75,7 @@
 <script setup>
 import { computed, ref, watch, onMounted, onUnmounted, nextTick, provide } from 'vue'
 import AiSidebar from './AiSidebar.vue'
+import AiSummaryMenu from './AiSummaryMenu.vue'
 import AgentAnswer from './AgentAnswer.vue'
 import AgentCopyAction from './AgentCopyAction.vue'
 import AgentRun from './AgentRun.vue'
@@ -326,6 +333,13 @@ const primaryAction = async () => {
   try { await runAction('stop') } finally { stopping.value = false }
 }
 const sendOnEnter = event => { if (event.isComposing || composing.value) return; event.preventDefault(); void send() }
+const sendSummaryPrompt = async (promptText) => {
+  const clean = String(promptText || '').trim()
+  if (!clean || running.value || sending.value) return
+  draft.value = clean
+  await nextTick()
+  await send()
+}
 const newThread = () => guardAction(async () => { mode.value = 'agent'; legacyView.value = false; legacyHistory.value = false; closeInspector(); delete saved.value.pinned[props.account]; delete saved.value.selected[selectionKey.value]; ++version; threadLoading.value = false; thread.value = null; run.value = null; if (!expanded.value) navigationOpen.value = false; await toBottom(); draftInput.value?.focus() })
 const togglePin = () => guardAction(async () => { if (pinned.value) { delete saved.value.pinned[props.account]; await loadSelection() } else { const t = await ensureThread(); saved.value.pinned[props.account] = t.id } })
 const locateSource = async source => {
