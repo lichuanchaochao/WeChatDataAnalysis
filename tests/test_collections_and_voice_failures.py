@@ -129,3 +129,11 @@ def test_app_effects_route_classifier() -> None:
     ):
         assert classify_route_effect(method, path) == "DENIED"
         assert is_route_exposed(method, path) is False
+
+
+def test_api_app_imports_and_registers_new_routes() -> None:
+    from wechat_decrypt_tool.api import app
+
+    paths = {getattr(route, "path", "") for route in app.routes}
+    assert "/api/chat/collections" in paths
+    assert "/api/chat/media/voice/transcription/failures" in paths

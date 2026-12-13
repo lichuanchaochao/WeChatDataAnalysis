@@ -9415,12 +9415,15 @@ def get_chat_message_raw(
 
 
 # ── 本地自定义会话分组（纯本地 SQLite，不触碰微信） ─────────────────────────
-class _CreateCollectionRequest(BaseModel):
+from pydantic import BaseModel as _CollectionBaseModel
+
+
+class _CreateCollectionRequest(_CollectionBaseModel):
     account: Optional[str] = None
     name: str
 
 
-class _AddCollectionMemberRequest(BaseModel):
+class _AddCollectionMemberRequest(_CollectionBaseModel):
     account: Optional[str] = None
     username: str
     display_name: str = ""
