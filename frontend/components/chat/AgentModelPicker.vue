@@ -5,6 +5,7 @@ import { Check, ChevronDown, ChevronLeft, ChevronRight, RotateCcw } from '@lucid
 const props = defineProps({ modelValue: { type: Object, default: () => ({}) }, profiles: { type: Array, default: () => [] }, profilesLoading: Boolean, profilesError: String })
 const emit = defineEmits(['update:modelValue', 'refresh'])
 const api = useAiApi()
+const { openDialog: openSettingsDialog } = useSettingsDialog()
 const menu = ref(null), center = ref(null), back = ref(null), view = ref('strength')
 const catalogs = ref({}), errors = ref({}), loading = ref({}), manual = ref(''), manualProfile = ref(''), manualOpen = ref(false)
 const capabilityCache = ref({}), capabilityLoading = ref(false), capabilityError = ref(''), draft = ref(null)
@@ -77,6 +78,15 @@ const commitStrength = event => {
 }
 const showModels = async () => { view.value = 'models'; await nextTick(); back.value?.focus() }
 const showStrength = async () => { view.value = 'strength'; await nextTick(); center.value?.focus() }
+const closeMenu = () => { if (menu.value) menu.value.open = false }
+const onBackClick = () => {
+  if (profile.value) return showStrength()
+  closeMenu()
+}
+const goAiSettings = () => {
+  closeMenu()
+  openSettingsDialog('ai')
+}
 const select = async (p, id) => {
   if (p.id !== profile.value?.id || id !== modelId.value) emit('update:modelValue', { profile_id: p.id, model_id: id, reasoning_effort: null })
   draft.value = null; await showStrength()
@@ -132,10 +142,19 @@ onBeforeUnmount(() => {
           <p v-if="capabilityError" class="strength-note" role="status">{{ capabilityError }}<button type="button" class="text-action" @click="fetchCapability">重试</button></p>
         </template>
         <div v-else class="model-list">
-          <header class="model-list-heading"><button ref="back" type="button" aria-label="返回思考强度" :disabled="!profile" @click="showStrength"><ChevronLeft :size="14" :stroke-width="1.8" aria-hidden="true" /> 返回</button><strong>选择模型</strong></header>
+          <header class="model-list-heading">
+            <button ref="back" type="button" class="model-back-btn" :aria-label="profile ? '返回思考强度' : '关闭选择模型'" @click="onBackClick">
+              <ChevronLeft :size="14" :stroke-width="1.8" aria-hidden="true" />
+              <span>{{ profile ? '返回' : '关闭' }}</span>
+            </button>
+            <strong>选择模型</strong>
+          </header>
           <p v-if="profilesLoading" role="status">正在加载模型配置…</p>
           <p v-if="profilesError" role="alert">{{ profilesError }}<button type="button" class="text-action" @click="emit('refresh')">重试</button></p>
-          <p v-if="!profilesLoading && !profilesError && !profiles.length">请先在 AI 设置中添加服务配置。</p>
+          <div v-if="!profilesLoading && !profilesError && !profiles.length" class="model-empty-box">
+            <p>请先在 AI 设置中添加服务配置。</p>
+            <button type="button" class="model-empty-action" @click="goAiSettings">前往 AI 设置</button>
+          </div>
           <section v-for="p in profiles" :key="p.id">
             <header><span>{{ p.name }}</span><button type="button" class="text-action" :disabled="loading[p.id]" @click="fetchModels(p)">{{ loading[p.id] ? '加载中…' : '获取模型' }}</button></header>
             <p v-if="errors[p.id]" role="status">{{ errors[p.id] }}</p>
@@ -154,7 +173,7 @@ onBeforeUnmount(() => {
 .agent-model-controls { position: relative; }
 .agent-model-menu>summary { padding: 0 9px; border-radius: 18px; background: var(--app-surface-soft, #f5f5f5); }
 html[data-theme="dark"] .agent-selection-popover { --strength-green: #3eb575; }
-.agent-selection-popover { --strength-green: #079b57; position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 25; width: min(240px, calc(100vw - 64px)); padding: 8px 10px; box-sizing: border-box; border: 1px solid var(--app-border, #e5e5e5); border-radius: 14px; background: var(--app-surface-bg, #fff); color: var(--app-text-primary, #222); box-shadow: 0 5px 18px #00000012; font-size: 13px; line-height: 1.5; }
+.agent-selection-popover { --strength-green: #079b57; position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 25; width: min(296px, calc(100vw - 48px)); padding: 10px 12px; box-sizing: border-box; border: 1px solid var(--app-border, #e5e5e5); border-radius: 14px; background: var(--app-surface-bg, #fff); color: var(--app-text-primary, #222); box-shadow: 0 8px 24px #00000018; font-size: 13px; line-height: 1.5; }
 .agent-selection-popover button { font: inherit; cursor: pointer; }
 .agent-selection-popover button:disabled { cursor: default; opacity: .45; }
 .agent-selection-popover button:focus-visible, .agent-selection-popover input:focus-visible, .agent-selection-popover select:focus-visible { outline: 2px solid var(--strength-green); outline-offset: 3px; }
@@ -179,9 +198,14 @@ html[data-theme="dark"] .agent-selection-popover { --strength-green: #3eb575; }
 .strength-note { margin: 9px 0 2px; color: var(--app-text-secondary, #777); font-size: 12px; text-align: center; }
 .single-strength { display: block; margin: 4px auto 0; border: 0; background: transparent; color: var(--strength-green); }
 .model-list { max-height: min(380px, 55vh); overflow-y: auto; margin: -4px -6px; scrollbar-width: thin; }
-.model-list-heading { display: grid; grid-template-columns: 54px 1fr 54px; align-items: center; gap: 4px; padding: 2px 2px 8px; border-bottom: 1px solid var(--app-border, #eee); }
-.model-list-heading>button { border: 0; height: 28px; border-radius: 6px; color: var(--app-text-secondary, #777); background: transparent; }
-.model-list-heading>strong { font-weight: 500; text-align: center; }
+.model-list-heading { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; gap: 4px; padding: 2px 2px 8px; border-bottom: 1px solid var(--app-border, #eee); }
+.model-list-heading>button.model-back-btn { display: inline-flex; align-items: center; justify-content: flex-start; gap: 2px; white-space: nowrap; border: 0; height: 28px; padding: 0 6px; border-radius: 6px; color: var(--app-text-secondary, #666); background: transparent; font-size: 12.5px; }
+.model-list-heading>button.model-back-btn:hover { background: var(--app-surface-soft, #f3f4f6); color: var(--app-text-primary, #111); }
+.model-list-heading>strong { font-weight: 600; font-size: 13.5px; text-align: center; white-space: nowrap; }
+.model-empty-box { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 8px 6px; }
+.model-empty-box p { margin: 0; text-align: center; }
+.model-empty-action { padding: 5px 14px; border-radius: 7px; border: 0; background: var(--strength-green); color: #fff; font-size: 12.5px; font-weight: 500; }
+.model-empty-action:hover { filter: brightness(0.95); }
 .model-list section { padding-top: 6px; }
 .model-list section>header { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--app-text-secondary, #888); padding: 3px 8px; font-size: 11px; }
 .model-list section>header>span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
