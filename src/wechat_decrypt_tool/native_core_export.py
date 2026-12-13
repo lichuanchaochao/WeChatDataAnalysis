@@ -451,14 +451,21 @@ def encrypt_export_file_and_remove_source(
 
     source = Path(source_path).expanduser().resolve(strict=True)
     try:
-        return encrypt_export_file(
-            source,
-            output_path,
-            export_id=export_id,
-            content_key=content_key,
-            chunk_size=chunk_size,
-            overwrite=overwrite,
-        )
+        try:
+            return encrypt_export_file(
+                source,
+                output_path,
+                export_id=export_id,
+                content_key=content_key,
+                chunk_size=chunk_size,
+                overwrite=overwrite,
+            )
+        except NativeCorePolicyError as exc:
+            if exc.status in _REFRESHABLE_POLICY_STATUSES:
+                raise RuntimeError(
+                    "当前为纯本地独立版，不支持原作者闭源 WEC1 加密导出；请取消勾选“加密导出”，使用明文 HTML/JSON/TXT/Excel/ZIP 导出。"
+                ) from exc
+            raise
     finally:
         source.unlink(missing_ok=True)
 

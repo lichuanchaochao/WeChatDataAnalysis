@@ -241,14 +241,20 @@ def seal_entries(
     ).strip()
     if not manifest_canonical:
         raise RuntimeError("导出完整性组件返回结果为空。")
-    native_seal = seal_export_manifest(
-        str(export_id or ""),
-        manifest_canonical.encode("utf-8"),
-    )
-    result["authoritativeSealFormat"] = native_seal.seal_format
-    result["nativeManifestCanonical"] = manifest_canonical
-    result["nativeManifestSha256"] = native_seal.manifest_sha256
-    result["nativeEnvelope"] = native_seal.envelope
+    if str(os.environ.get("WCE_ENABLE_NATIVE_EXPORT_SEAL") or "").strip().lower() in {"1", "true", "yes"}:
+        try:
+            native_seal = seal_export_manifest(
+                str(export_id or ""),
+                manifest_canonical.encode("utf-8"),
+            )
+            result["authoritativeSealFormat"] = native_seal.seal_format
+            result["nativeManifestCanonical"] = manifest_canonical
+            result["nativeManifestSha256"] = native_seal.manifest_sha256
+            result["nativeEnvelope"] = native_seal.envelope
+            return result
+        except Exception:
+            pass
+    result["authoritativeSealFormat"] = "legacy"
     return result
 
 
