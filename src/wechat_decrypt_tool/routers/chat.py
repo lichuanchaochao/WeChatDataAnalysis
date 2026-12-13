@@ -9412,3 +9412,71 @@ def get_chat_message_raw(
                 conn.close()
             except Exception:
                 pass
+
+
+# ── 本地自定义会话分组（纯本地 SQLite，不触碰微信） ─────────────────────────
+class _CreateCollectionRequest(BaseModel):
+    account: Optional[str] = None
+    name: str
+
+
+class _AddCollectionMemberRequest(BaseModel):
+    account: Optional[str] = None
+    username: str
+    display_name: str = ""
+
+
+@router.get("/api/chat/collections", summary="获取本地自定义会话分组列表")
+def api_list_chat_collections(account: Optional[str] = None):
+    from ..conversation_collections import list_collections
+
+    account_dir = _resolve_account_dir(account)
+    return {
+        "status": "success",
+        "account": account_dir.name,
+        "collections": list_collections(account_dir),
+    }
+
+
+@router.post("/api/chat/collections", summary="新建本地自定义会话分组")
+def api_create_chat_collection(req: _CreateCollectionRequest):
+    from ..conversation_collections import create_collection
+
+    account_dir = _resolve_account_dir(req.account)
+    try:
+        col = create_collection(account_dir, req.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", "account": account_dir.name, "collection": col}
+
+
+@router.delete("/api/chat/collections/{collection_id}", summary="删除本地自定义会话分组")
+def api_delete_chat_collection(collection_id: str, account: Optional[str] = None):
+    from ..conversation_collections import delete_collection
+
+    account_dir = _resolve_account_dir(account)
+    deleted = delete_collection(account_dir, collection_id)
+    return {"status": "success", "account": account_dir.name, "deleted": deleted}
+
+
+@router.post("/api/chat/collections/{collection_id}/members", summary="将会话加入本地分组")
+def api_add_chat_collection_member(collection_id: str, req: _AddCollectionMemberRequest):
+    from ..conversation_collections import add_collection_member
+
+    account_dir = _resolve_account_dir(req.account)
+    try:
+        member = add_collection_member(account_dir, collection_id, req.username, req.display_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "success", "account": account_dir.name, "member": member}
+
+
+@router.delete("/api/chat/collections/{collection_id}/members/{username}", summary="将会话移出本地分组")
+def api_remove_chat_collection_member(collection_id: str, username: str, account: Optional[str] = None):
+    from ..conversation_collections import remove_collection_member
+
+    account_dir = _resolve_account_dir(account)
+    removed = remove_collection_member(account_dir, collection_id, username)
+    return {"status": "success", "account": account_dir.name, "removed": removed}

@@ -88,7 +88,9 @@ from ..voice_transcription import (
     acquire_voice_transcription_service_lease,
     capture_voice_transcript_cache_generation,
     delete_voice_model,
+    export_persisted_voice_failures_csv,
     get_voice_transcription_service,
+    list_persisted_voice_failures,
     load_voice_data,
     set_voice_model_download_source,
     set_voice_transcription_device,
@@ -4012,6 +4014,35 @@ async def get_chat_voice_transcription_batch(job_id: str):
             status_code=404,
             detail={"code": exc.code, "message": exc.user_message},
         ) from exc
+
+
+@router.get("/api/chat/media/voice/transcription/failures", summary="查询或导出账号持久化的语音转写失败记录")
+async def get_account_persisted_voice_failures(
+    account: Optional[str] = None,
+    category: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 200,
+    format: str = "json",
+):
+    account_dir = _resolve_account_dir(account)
+    if str(format or "json").strip().lower() == "csv":
+        csv_text = await asyncio.to_thread(
+            export_persisted_voice_failures_csv,
+            account_dir,
+            category=category,
+        )
+        return Response(
+            content=csv_text.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="voice-failures-{account_dir.name}.csv"'},
+        )
+    return await asyncio.to_thread(
+        list_persisted_voice_failures,
+        account_dir,
+        category=category,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/api/chat/media/voice/transcription/batch/{job_id}/failures", summary="查询或导出批量语音转写失败详情")

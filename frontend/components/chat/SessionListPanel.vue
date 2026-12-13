@@ -54,21 +54,41 @@
             </select>
           </div>
           <!-- 会话快捷筛选（纯前端，零额外请求） -->
-          <div class="mt-2 flex items-center gap-1" role="tablist" aria-label="快捷筛选会话">
+          <div class="mt-2 flex flex-wrap items-center gap-1" role="tablist" aria-label="快捷筛选会话">
             <button
               v-for="tab in sessionFilterTabs"
               :key="tab.key"
               type="button"
               role="tab"
-              :aria-selected="sessionFilter === tab.key"
+              :aria-selected="sessionFilter === tab.key && !activeCollectionId"
               class="rounded-full px-2 py-0.5 text-[11px] transition"
-              :class="sessionFilter === tab.key
+              :class="sessionFilter === tab.key && !activeCollectionId
                 ? 'bg-[var(--sx-brand-soft,#ecfdf3)] text-[var(--sx-brand-text,#047a3c)] font-medium border border-[var(--sx-brand-border,#b7ebcf)]'
                 : 'text-[var(--session-list-meta,#6b7280)] border border-transparent hover:bg-[var(--session-list-item-hover,#eaeaea)]'"
-              @click="sessionFilter = tab.key"
+              @click="activeCollectionId = ''; sessionFilter = tab.key"
             >
               {{ tab.label }}<span v-if="tab.count > 0" class="ml-0.5 tabular-nums opacity-75">{{ tab.count }}</span>
             </button>
+            <button
+              v-for="col in collections"
+              :key="col.id"
+              type="button"
+              class="rounded-full px-2 py-0.5 text-[11px] transition"
+              :class="activeCollectionId === col.id
+                ? 'bg-[var(--sx-brand-soft,#ecfdf3)] text-[var(--sx-brand-text,#047a3c)] font-medium border border-[var(--sx-brand-border,#b7ebcf)]'
+                : 'text-[var(--session-list-meta,#6b7280)] border border-transparent hover:bg-[var(--session-list-item-hover,#eaeaea)]'"
+              :title="`分组：${col.name}（双击删除分组）`"
+              @click="activeCollectionId = activeCollectionId === col.id ? '' : col.id; inFoldedFolder = false"
+              @dblclick.stop="onDeleteCollection(col)"
+            >
+              #{{ col.name }}<span v-if="col.memberCount > 0" class="ml-0.5 tabular-nums opacity-75">{{ col.memberCount }}</span>
+            </button>
+            <button
+              type="button"
+              class="rounded-full border border-dashed border-[var(--app-border,#d1d5db)] px-2 py-0.5 text-[10px] text-[var(--session-list-meta,#6b7280)] hover:border-[var(--app-accent,#07c160)] hover:text-[var(--app-accent,#07c160)]"
+              title="新建本地自定义分组"
+              @click="onCreateCollection"
+            >+ 分组</button>
           </div>
         </div>
 
@@ -304,11 +324,11 @@
       </div>
     </Teleport>
 
-    <!-- 会话右键折叠菜单 -->
+    <!-- 会话右键折叠 & 分组菜单 -->
     <Teleport to="body">
       <div
         v-if="sessionMenu.open && sessionMenu.contact"
-        class="fixed z-50 min-w-[132px] rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-bg,#fff)] py-1 shadow-lg text-xs text-[var(--app-text-primary,#1f2937)]"
+        class="fixed z-50 min-w-[152px] rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-bg,#fff)] py-1 shadow-lg text-xs text-[var(--app-text-primary,#1f2937)]"
         :style="{ left: `${sessionMenu.x}px`, top: `${sessionMenu.y}px` }"
         @click.stop
       >
@@ -318,6 +338,16 @@
           @click="toggleFoldSession(sessionMenu.contact); closeSessionContextMenu()"
         >
           {{ isSessionFolded(sessionMenu.contact) ? '取消折叠该聊天' : '折叠该聊天' }}
+        </button>
+        <div v-if="collections.length > 0" class="my-1 border-t border-[var(--app-border,#e5e7eb)]"></div>
+        <button
+          v-for="col in collections"
+          :key="col.id"
+          type="button"
+          class="block w-full px-3 py-1.5 text-left hover:bg-[var(--app-list-hover,#f3f4f6)]"
+          @click="toggleSessionInCollection(col, sessionMenu.contact); closeSessionContextMenu()"
+        >
+          {{ isContactInCollection(col, sessionMenu.contact) ? `✓ 移出「${col.name}」` : `+ 加入「${col.name}」` }}
         </button>
       </div>
     </Teleport>
@@ -655,8 +685,79 @@ export default defineComponent({
     })
 
     const sessionFilter = ref('all')
+    const collections = ref([])
+    const activeCollectionId = ref('')
     const inFoldedFolder = ref(false)
     const pinnedCollapsed = ref(false)
+
+    const currentAccountValue = computed(() => String(props.state?.selectedAccount?.value ?? props.state?.selectedAccount ?? '').trim())
+
+    const loadCollections = async () => {
+      const acc = currentAccountValue.value
+      if (!acc) {
+        collections.value = []
+        return
+      }
+      try {
+        const res = await api.listChatCollections(acc)
+        collections.value = Array.isArray(res?.collections) ? res.collections : []
+        if (activeCollectionId.value && !collections.value.some((c) => c.id === activeCollectionId.value)) {
+          activeCollectionId.value = ''
+        }
+      } catch {
+        collections.value = []
+      }
+    }
+
+    const onCreateCollection = async () => {
+      const acc = currentAccountValue.value
+      if (!acc || typeof window === 'undefined') return
+      const name = String(window.prompt('请输入自定义分组名称（例如：重点客户、股票群）：', '') || '').trim()
+      if (!name) return
+      try {
+        await api.createChatCollection({ account: acc, name })
+        await loadCollections()
+      } catch {}
+    }
+
+    const onDeleteCollection = async (col) => {
+      const acc = currentAccountValue.value
+      if (!acc || !col?.id || typeof window === 'undefined') return
+      if (!window.confirm(`确定删除本地分组「${col.name}」？（不会影响任何聊天记录）`)) return
+      try {
+        await api.deleteChatCollection(col.id, acc)
+        if (activeCollectionId.value === col.id) activeCollectionId.value = ''
+        await loadCollections()
+      } catch {}
+    }
+
+    const isContactInCollection = (col, contact) => {
+      const u = String(contact?.username || contact?.id || '').trim()
+      return Boolean(u && Array.isArray(col?.usernames) && col.usernames.includes(u))
+    }
+
+    const toggleSessionInCollection = async (col, contact) => {
+      const acc = currentAccountValue.value
+      const u = String(contact?.username || contact?.id || '').trim()
+      if (!acc || !col?.id || !u) return
+      try {
+        if (isContactInCollection(col, contact)) {
+          await api.removeChatCollectionMember(col.id, u, acc)
+        } else {
+          await api.addChatCollectionMember(col.id, {
+            account: acc,
+            username: u,
+            displayName: contact?.name || u,
+          })
+        }
+        await loadCollections()
+      } catch {}
+    }
+
+    watch(currentAccountValue, () => {
+      activeCollectionId.value = ''
+      loadCollections()
+    }, { immediate: true })
     const localFoldedUsernames = ref(new Set())
     const localUnfoldedUsernames = ref(new Set())
     const sessionMenu = ref({ open: false, x: 0, y: 0, contact: null })
@@ -762,6 +863,11 @@ export default defineComponent({
     })
     const displayedSessionContacts = computed(() => {
       if (inFoldedFolder.value) return foldedSessions.value
+      if (activeCollectionId.value) {
+        const col = collections.value.find((c) => c.id === activeCollectionId.value)
+        const set = new Set(Array.isArray(col?.usernames) ? col.usernames : [])
+        return baseFilteredContacts.value.filter((c) => set.has(String(c?.username || c?.id || '').trim()))
+      }
       let list = mainNonFoldedContacts.value
       if (pinnedCollapsed.value && pinnedSessionCount.value >= 2) {
         list = list.filter((c) => c?.isTop !== true)
@@ -782,6 +888,12 @@ export default defineComponent({
     return {
       ...props.state,
       sessionFilter,
+      collections,
+      activeCollectionId,
+      onCreateCollection,
+      onDeleteCollection,
+      isContactInCollection,
+      toggleSessionInCollection,
       sessionFilterTabs,
       displayedSessionContacts,
       inFoldedFolder,

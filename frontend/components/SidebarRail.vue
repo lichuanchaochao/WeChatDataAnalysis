@@ -34,6 +34,9 @@
         </button>
       </div>
 
+      <!-- 浏览分组标题（仅展开态显示） -->
+      <div v-if="sidebarExpanded" class="sidebar-rail-group-label">浏览</div>
+
       <!-- Chat -->
       <div
         class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
@@ -936,6 +939,15 @@ const toggleSidebarExpanded = () => {
 
 .sidebar-rail--expanded .sidebar-rail-action:hover {
   background-color: var(--sidebar-rail-hover);
+}
+
+.sidebar-rail-group-label {
+  padding: 6px 12px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--app-text-muted, #909090);
+  user-select: none;
 }
 
 .macos-sidebar-titlebar-spacer {

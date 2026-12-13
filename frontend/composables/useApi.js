@@ -783,6 +783,48 @@ export const useApi = () => {
     })
   }
 
+  const listChatCollections = async (account = '') => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', String(account))
+    return await request(`/chat/collections${query.toString() ? `?${query.toString()}` : ''}`)
+  }
+
+  const createChatCollection = async (data = {}) => {
+    return await request('/chat/collections', {
+      method: 'POST',
+      body: { account: data.account || null, name: String(data.name || '').trim() }
+    })
+  }
+
+  const deleteChatCollection = async (collectionId, account = '') => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', String(account))
+    return await request(
+      `/chat/collections/${encodeURIComponent(String(collectionId || ''))}${query.toString() ? `?${query.toString()}` : ''}`,
+      { method: 'DELETE' }
+    )
+  }
+
+  const addChatCollectionMember = async (collectionId, data = {}) => {
+    return await request(`/chat/collections/${encodeURIComponent(String(collectionId || ''))}/members`, {
+      method: 'POST',
+      body: {
+        account: data.account || null,
+        username: String(data.username || '').trim(),
+        display_name: String(data.displayName || '').trim()
+      }
+    })
+  }
+
+  const removeChatCollectionMember = async (collectionId, username, account = '') => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', String(account))
+    return await request(
+      `/chat/collections/${encodeURIComponent(String(collectionId || ''))}/members/${encodeURIComponent(String(username || ''))}${query.toString() ? `?${query.toString()}` : ''}`,
+      { method: 'DELETE' }
+    )
+  }
+
   // 聊天记录导出（ZIP 全量或增量目录）
   const createChatExport = async (data = {}) => {
     return await request('/chat/exports', {
@@ -1352,6 +1394,11 @@ export const useApi = () => {
     getVoiceTranscriptionBatchFailures,
     getVoiceTranscriptionBatchFailuresCsvUrl,
     cancelVoiceTranscriptionBatch,
+    listChatCollections,
+    createChatCollection,
+    deleteChatCollection,
+    addChatCollectionMember,
+    removeChatCollectionMember,
     createChatExport,
     getChatExport,
     listChatExports,

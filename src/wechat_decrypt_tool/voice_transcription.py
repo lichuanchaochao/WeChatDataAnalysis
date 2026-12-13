@@ -2176,6 +2176,16 @@ class VoiceTranscriptionService:
         columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(transcript)")}
         if "text_version" not in columns:
             conn.execute("ALTER TABLE transcript ADD COLUMN text_version INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS voice_failure ("
+            "server_id INTEGER PRIMARY KEY, "
+            "category TEXT NOT NULL, "
+            "category_label TEXT NOT NULL, "
+            "code TEXT NOT NULL DEFAULT '', "
+            "error TEXT NOT NULL DEFAULT '', "
+            "engine TEXT NOT NULL DEFAULT 'local', "
+            "updated_at REAL NOT NULL)"
+        )
 
     @staticmethod
     def _normalize_cached_text(raw_text: Any, raw_version: Any) -> tuple[str, bool]:
@@ -2379,6 +2389,7 @@ class VoiceTranscriptionService:
                         TRANSCRIPT_TEXT_VERSION,
                     ),
                 )
+                conn.execute("DELETE FROM voice_failure WHERE server_id = ?", (int(server_id),))
                 conn.commit()
             finally:
                 conn.close()
@@ -2958,6 +2969,128 @@ def _classify_voice_failure(code: str, message: str) -> tuple[str, str]:
     return cat, VOICE_FAILURE_CATEGORY_LABELS[cat]
 
 
+def record_voice_failure(
+    account_dir: Path,
+    *,
+    server_id: int,
+    code: str,
+    error: str,
+    engine: str = "local",
+) -> None:
+    cat, cat_label = _classify_voice_failure(code, error)
+    path = _voice_transcript_cache_path(account_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=15.0)
+    try:
+        VoiceTranscriptionService._ensure_cache_schema(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO voice_failure "
+            "(server_id, category, category_label, code, error, engine, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(server_id),
+                cat,
+                cat_label,
+                str(code or ""),
+                str(error or "语音识别失败"),
+                str(engine or "local"),
+                time.time(),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def list_persisted_voice_failures(
+    account_dir: Path,
+    *,
+    category: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 200,
+) -> dict[str, Any]:
+    path = _voice_transcript_cache_path(account_dir)
+    counts = {k: 0 for k in VOICE_FAILURE_CATEGORY_LABELS}
+    if not path.exists():
+        return {
+            "total": 0,
+            "allTotal": 0,
+            "page": max(1, int(page or 1)),
+            "pageSize": max(1, min(500, int(page_size or 200))),
+            "category": str(category or "all").strip().lower() or "all",
+            "counts": counts,
+            "items": [],
+            "serverIds": [],
+        }
+    conn = sqlite3.connect(str(path), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        VoiceTranscriptionService._ensure_cache_schema(conn)
+        rows = conn.execute(
+            "SELECT server_id, category, category_label, code, error, engine, updated_at "
+            "FROM voice_failure ORDER BY updated_at DESC, server_id DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    all_items: list[dict[str, Any]] = []
+    for r in rows:
+        cat = str(r["category"] or "recognition_failed")
+        counts[cat] = int(counts.get(cat, 0)) + 1
+        all_items.append(
+            {
+                "serverId": str(r["server_id"]),
+                "category": cat,
+                "categoryLabel": str(r["category_label"] or VOICE_FAILURE_CATEGORY_LABELS.get(cat, cat)),
+                "code": str(r["code"] or ""),
+                "error": str(r["error"] or ""),
+                "engine": str(r["engine"] or "local"),
+                "failedAt": round(float(r["updated_at"] or 0), 3),
+            }
+        )
+    cat_filter = str(category or "").strip().lower()
+    filtered = (
+        [it for it in all_items if it["category"] == cat_filter]
+        if cat_filter and cat_filter != "all"
+        else all_items
+    )
+    safe_page = max(1, int(page or 1))
+    safe_size = max(1, min(500, int(page_size or 200)))
+    start_idx = (safe_page - 1) * safe_size
+    return {
+        "total": len(filtered),
+        "allTotal": len(all_items),
+        "page": safe_page,
+        "pageSize": safe_size,
+        "category": cat_filter or "all",
+        "counts": counts,
+        "items": filtered[start_idx : start_idx + safe_size],
+        "serverIds": [it["serverId"] for it in filtered],
+    }
+
+
+def export_persisted_voice_failures_csv(account_dir: Path, *, category: Optional[str] = None) -> str:
+    import csv
+    import io
+
+    data = list_persisted_voice_failures(account_dir, category=category, page=1, page_size=50000)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["serverId", "category", "categoryLabel", "code", "error", "failedAt"])
+    for it in data["items"]:
+        writer.writerow([
+            it["serverId"],
+            it["category"],
+            it["categoryLabel"],
+            it["code"],
+            it["error"],
+            str(it["failedAt"]),
+        ])
+    return "\ufeff" + buf.getvalue()
+
+
 class VoiceTranscriptionBatchManager:
     def __init__(
         self,
@@ -2968,6 +3101,7 @@ class VoiceTranscriptionBatchManager:
         self._uses_global_service = service_getter is None
         self._lock = threading.RLock()
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._job_account_dirs: dict[str, Path] = {}
         self._failures: dict[str, list[dict[str, Any]]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._latest_by_account: dict[str, str] = {}
@@ -3206,6 +3340,7 @@ class VoiceTranscriptionBatchManager:
                 "finishedAt": None,
             }
             self._jobs[job_id] = job
+            self._job_account_dirs[job_id] = Path(account_dir)
             self._failures[job_id] = []
             self._latest_by_account[account_name] = job_id
             self._cancel_events[job_id] = threading.Event()
@@ -3357,6 +3492,15 @@ class VoiceTranscriptionBatchManager:
                             "error": str(outcome.get("error") or "语音识别失败"),
                             "failedAt": round(time.time(), 3),
                         }
+                    )
+                acct_dir = self._job_account_dirs.get(job_id)
+                if acct_dir is not None:
+                    record_voice_failure(
+                        acct_dir,
+                        server_id=server_id,
+                        code=str(outcome.get("errorCode") or ""),
+                        error=str(outcome.get("error") or "语音识别失败"),
+                        engine=str(job.get("engine") or "local"),
                     )
 
     @staticmethod
