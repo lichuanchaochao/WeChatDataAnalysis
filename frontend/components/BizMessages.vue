@@ -284,11 +284,13 @@ const getCurrentAccountParam = () => {
 const resetMessagesState = () => {
   messages.value = []
   messagesError.value = ''
+  loadingMessages.value = false
   offset.value = 0
   hasMore.value = true
 }
 
 const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) => {
+  if (silent && loadingAccounts.value) return
   const reqGen = ++accountsReqGen
   if (!silent) {
     loadingAccounts.value = true
@@ -318,7 +320,7 @@ const fetchAccounts = async ({ preserveSelection = true, silent = false } = {}) 
     }
     console.error('获取服务号失败:', err)
   } finally {
-    if (!silent && reqGen === accountsReqGen) loadingAccounts.value = false
+    if (reqGen === accountsReqGen) loadingAccounts.value = false
   }
 }
 
