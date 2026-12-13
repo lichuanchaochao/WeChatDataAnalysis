@@ -1,6 +1,7 @@
 <template>
   <div
     class="sidebar-rail theme-scope border-r flex flex-col"
+    :class="{ 'sidebar-rail--expanded': sidebarExpanded }"
   >
     <div
       v-if="isMacosDesktop"
@@ -321,6 +322,22 @@
       </div>
 
       <div class="mt-auto">
+        <!-- 展开 / 收起导航栏 -->
+        <div
+          class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
+          :title="sidebarExpanded ? '收起导航栏' : '展开导航栏'"
+          @click="toggleSidebarExpanded"
+        >
+          <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
+            <svg class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M9 4v16" />
+              <path v-if="sidebarExpanded" d="m15 10-2 2 2 2" />
+              <path v-else d="m13 10 2 2-2 2" />
+            </svg>
+          </div>
+        </div>
+
         <!-- Guide -->
         <div
           class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
@@ -867,6 +884,21 @@ const deleteCurrentAccountData = async () => {
   }
 }
 
+const sidebarExpanded = ref(false)
+if (process.client && typeof window !== 'undefined') {
+  try {
+    sidebarExpanded.value = window.localStorage.getItem('ui.sidebarExpanded') === '1'
+  } catch {}
+}
+const toggleSidebarExpanded = () => {
+  sidebarExpanded.value = !sidebarExpanded.value
+  if (process.client && typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem('ui.sidebarExpanded', sidebarExpanded.value ? '1' : '0')
+    } catch {}
+  }
+}
+
 </script>
 
 <style scoped>
@@ -878,6 +910,32 @@ const deleteCurrentAccountData = async () => {
   border-color: var(--sidebar-rail-border);
   overflow-y: auto;
   scrollbar-width: none;
+  transition: width 160ms ease, min-width 160ms ease, max-width 160ms ease;
+}
+
+.sidebar-rail--expanded {
+  width: 184px;
+  min-width: 184px;
+  max-width: 184px;
+}
+
+.sidebar-rail--expanded .sidebar-rail-action {
+  justify-content: flex-start;
+  padding: 0 10px;
+  gap: 10px;
+}
+
+.sidebar-rail--expanded .sidebar-rail-action::after {
+  content: attr(title);
+  font-size: 13px;
+  color: var(--app-text-primary, #1f2937);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-rail--expanded .sidebar-rail-action:hover {
+  background-color: var(--sidebar-rail-hover);
 }
 
 .macos-sidebar-titlebar-spacer {

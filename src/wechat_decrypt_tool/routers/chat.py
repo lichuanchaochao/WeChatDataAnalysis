@@ -1502,14 +1502,26 @@ def _contact_flag_is_top(flag_value: Any) -> bool:
     return bool((flag_int >> 11) & 1)
 
 
-def _load_contact_top_flags(contact_db_path: Path, usernames: list[str]) -> dict[str, bool]:
-    uniq = list(dict.fromkeys([str(u or "").strip() for u in usernames if str(u or "").strip()]))
-    if not uniq:
-        return {}
-    if not contact_db_path.exists():
-        return {}
+def _contact_flag_is_folded(flag_value: Any) -> bool:
+    try:
+        flag_int = int(flag_value)
+    except Exception:
+        return False
+    if flag_int < 0:
+        flag_int &= (1 << 64) - 1
+    return bool(((flag_int >> 22) & 1) or ((flag_int >> 13) & 1))
 
-    out: dict[str, bool] = {}
+
+def _load_contact_top_and_folded_flags(
+    contact_db_path: Path,
+    usernames: list[str],
+) -> tuple[dict[str, bool], dict[str, bool]]:
+    uniq = list(dict.fromkeys([str(u or "").strip() for u in usernames if str(u or "").strip()]))
+    if not uniq or not contact_db_path.exists():
+        return {}, {}
+
+    top_out: dict[str, bool] = {}
+    folded_out: dict[str, bool] = {}
     conn = sqlite3.connect(str(contact_db_path))
     conn.row_factory = sqlite3.Row
     try:
@@ -1530,7 +1542,6 @@ def _load_contact_top_flags(contact_db_path: Path, usernames: list[str]) -> dict
         for table in ("contact", "stranger"):
             if not has_flag_column(table):
                 continue
-
             for i in range(0, len(uniq), chunk_size):
                 chunk = uniq[i : i + chunk_size]
                 placeholders = ",".join(["?"] * len(chunk))
@@ -1541,19 +1552,27 @@ def _load_contact_top_flags(contact_db_path: Path, usernames: list[str]) -> dict
                     ).fetchall()
                 except Exception:
                     continue
-
                 for r in rows:
                     username = str(_session_row_get(r, "username", "") or "").strip()
                     if not username:
                         continue
-                    is_top = _contact_flag_is_top(_session_row_get(r, "flag", 0))
-                    if is_top:
-                        out[username] = True
+                    raw_flag = _session_row_get(r, "flag", 0)
+                    if _contact_flag_is_top(raw_flag):
+                        top_out[username] = True
                     else:
-                        out.setdefault(username, False)
-        return out
+                        top_out.setdefault(username, False)
+                    if _contact_flag_is_folded(raw_flag):
+                        folded_out[username] = True
+                    else:
+                        folded_out.setdefault(username, False)
+        return top_out, folded_out
     finally:
         conn.close()
+
+
+def _load_contact_top_flags(contact_db_path: Path, usernames: list[str]) -> dict[str, bool]:
+    top_out, _ = _load_contact_top_and_folded_flags(contact_db_path, usernames)
+    return top_out
 
 
 def _coerce_realtime_blobish_value(value: Any, *, allow_bare_hex: bool = True) -> Any:
@@ -4638,6 +4657,8 @@ def list_chat_sessions(
     limit: int = 400,
     include_hidden: bool = False,
     include_official: bool = False,
+    fold_groups: bool = False,
+    folder: str = "",
     preview: str = "latest",
     source: Optional[str] = None,
 ):
@@ -4646,6 +4667,9 @@ def list_chat_sessions(
         raise HTTPException(status_code=400, detail="Invalid limit.")
     if limit > 2000:
         limit = 2000
+    folder_norm = str(folder or "").strip().lower()
+    if folder_norm not in ("", "main", "folded"):
+        raise HTTPException(status_code=400, detail="Invalid folder.")
 
     account_dir = _resolve_account_dir(account)
     source_requested = _normalize_chat_source(source)
@@ -4839,7 +4863,7 @@ def list_chat_sessions(
         metaCount=len(session_last_meta),
     )
 
-    top_flags = _load_contact_top_flags(contact_db_path, raw_usernames)
+    top_flags, folded_flags = _load_contact_top_and_folded_flags(contact_db_path, raw_usernames)
     trace(
         "top-flags:loaded",
         usernameCount=len(raw_usernames),
@@ -5176,8 +5200,36 @@ def list_chat_sessions(
                 "isEnterpriseGroup": username in enterprise_groups,
                 "enterpriseName": enterprise_contacts.get(username, {}).get("enterpriseName", ""),
                 "isTop": bool(top_flags.get(str(username or "").strip(), False)),
+                "isFolded": bool(folded_flags.get(str(username or "").strip(), False)),
             }
         )
+
+    if folder_norm == "folded":
+        sessions = [s for s in sessions if s.get("isFolded")]
+    elif fold_groups:
+        folded_list = [s for s in sessions if s.get("isFolded")]
+        if folded_list:
+            sessions = [s for s in sessions if not s.get("isFolded")]
+            latest_folded = folded_list[0]
+            folder_entry = {
+                "id": "__folded_chats__",
+                "username": "__folded_chats__",
+                "name": "折叠的聊天",
+                "avatar": "",
+                "lastMessage": f"{latest_folded.get('name') or ''}: {latest_folded.get('lastMessage') or ''}".strip(": "),
+                "lastMessageTime": latest_folded.get("lastMessageTime") or "",
+                "unreadCount": sum(int(s.get("unreadCount") or 0) for s in folded_list),
+                "isGroup": False,
+                "isEnterpriseGroup": False,
+                "enterpriseName": "",
+                "isTop": False,
+                "isFolded": False,
+                "isFolder": True,
+                "folder": "folded",
+                "folderCount": len(folded_list),
+            }
+            insert_idx = sum(1 for s in sessions if s.get("isTop"))
+            sessions.insert(insert_idx, folder_entry)
 
     trace(
         "response:ready",

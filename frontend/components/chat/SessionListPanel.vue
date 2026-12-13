@@ -87,17 +87,69 @@
           <div v-else-if="contacts.length === 0" class="session-list-status px-3 py-2 text-sm">
             暂无会话
           </div>
-          <div v-else-if="displayedSessionContacts.length === 0" class="session-list-status px-3 py-4 text-center text-xs">
+          <div v-else-if="displayedSessionContacts.length === 0 && (!inFoldedFolder && foldedSessionCount === 0)" class="session-list-status px-3 py-4 text-center text-xs">
             当前筛选下暂无会话
           </div>
           <div v-else class="pb-4">
+            <!-- 折叠文件夹顶部返回栏 -->
+            <div
+              v-if="inFoldedFolder"
+              class="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs"
+              style="border-color: var(--session-list-item-border); background: var(--session-list-item-top-bg);"
+            >
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 font-medium text-[var(--app-accent,#07c160)] hover:underline"
+                @click="inFoldedFolder = false"
+              >
+                <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                <span>返回全部会话</span>
+              </button>
+              <span class="text-[11px] text-[var(--session-list-meta)]">折叠的聊天 ({{ foldedSessionCount }})</span>
+            </div>
+
+            <!-- 置顶聊天一键折叠开关（置顶数 >= 2 时显示） -->
+            <button
+              v-if="!inFoldedFolder && pinnedSessionCount >= 2"
+              type="button"
+              class="flex w-full items-center justify-between border-b px-3 py-1.5 text-[11px] transition hover:bg-[var(--session-list-item-hover)]"
+              style="border-color: var(--session-list-item-border); background: var(--session-list-item-top-bg); color: var(--session-list-meta);"
+              @click="togglePinnedCollapsed"
+            >
+              <span>置顶聊天 ({{ pinnedSessionCount }})</span>
+              <span>{{ pinnedCollapsed ? '展开 ▼' : '折叠 ▲' }}</span>
+            </button>
+
+            <!-- 折叠的聊天入口行（主列表且存在折叠会话时显示） -->
+            <div
+              v-if="!inFoldedFolder && foldedSessionCount > 0"
+              class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
+              @click="inFoldedFolder = true"
+            >
+              <div class="flex w-full min-w-0 items-center gap-2.5">
+                <div class="session-list-avatar flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-[var(--app-surface-muted,#eaeaea)] text-[var(--session-list-meta,#6b7280)]">
+                  <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2Z" />
+                  </svg>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <h3 class="session-list-item-name truncate text-[14px] leading-5">折叠的聊天</h3>
+                    <span class="rounded bg-[var(--app-surface-muted,#eaeaea)] px-1.5 py-0.5 text-[10px] leading-4 text-[var(--session-list-meta)]">{{ foldedSessionCount }} 个</span>
+                  </div>
+                  <p class="session-list-item-preview mt-0.5 truncate text-[12px] leading-5">{{ foldedPreviewText }}</p>
+                </div>
+              </div>
+            </div>
+
             <div v-for="contact in displayedSessionContacts" :key="contact.id"
               class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
               :class="{
                 'session-list-item--top': contact.isTop,
                 'session-list-item--selected': selectedContact?.id === contact.id
               }"
-              @click="selectContact(contact)">
+              @click="selectContact(contact)"
+              @contextmenu.prevent="openSessionContextMenu($event, contact)">
               <div class="flex w-full min-w-0 items-center gap-2.5">
                 <!-- 联系人头像 -->
                 <div class="relative flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
@@ -249,6 +301,24 @@
             </button>
           </template>
         </div>
+      </div>
+    </Teleport>
+
+    <!-- 会话右键折叠菜单 -->
+    <Teleport to="body">
+      <div
+        v-if="sessionMenu.open && sessionMenu.contact"
+        class="fixed z-50 min-w-[132px] rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-bg,#fff)] py-1 shadow-lg text-xs text-[var(--app-text-primary,#1f2937)]"
+        :style="{ left: `${sessionMenu.x}px`, top: `${sessionMenu.y}px` }"
+        @click.stop
+      >
+        <button
+          type="button"
+          class="block w-full px-3 py-1.5 text-left hover:bg-[var(--app-list-hover,#f3f4f6)]"
+          @click="toggleFoldSession(sessionMenu.contact); closeSessionContextMenu()"
+        >
+          {{ isSessionFolded(sessionMenu.contact) ? '取消折叠该聊天' : '折叠该聊天' }}
+        </button>
       </div>
     </Teleport>
 </template>
@@ -585,12 +655,96 @@ export default defineComponent({
     })
 
     const sessionFilter = ref('all')
+    const inFoldedFolder = ref(false)
+    const pinnedCollapsed = ref(false)
+    const localFoldedUsernames = ref(new Set())
+    const localUnfoldedUsernames = ref(new Set())
+    const sessionMenu = ref({ open: false, x: 0, y: 0, contact: null })
+
+    if (typeof window !== 'undefined') {
+      try {
+        pinnedCollapsed.value = window.localStorage.getItem('ui.pinnedCollapsed') === '1'
+        const savedFolded = JSON.parse(window.localStorage.getItem('ui.foldedSessions') || '[]')
+        if (Array.isArray(savedFolded)) localFoldedUsernames.value = new Set(savedFolded.map(String))
+        const savedUnfolded = JSON.parse(window.localStorage.getItem('ui.unfoldedSessions') || '[]')
+        if (Array.isArray(savedUnfolded)) localUnfoldedUsernames.value = new Set(savedUnfolded.map(String))
+      } catch {}
+    }
+
+    const persistFoldedPrefs = () => {
+      if (typeof window === 'undefined') return
+      try {
+        window.localStorage.setItem('ui.foldedSessions', JSON.stringify([...localFoldedUsernames.value]))
+        window.localStorage.setItem('ui.unfoldedSessions', JSON.stringify([...localUnfoldedUsernames.value]))
+      } catch {}
+    }
+
+    const isSessionFolded = (c) => {
+      const u = String(c?.username || c?.id || '').trim()
+      if (!u) return false
+      if (localUnfoldedUsernames.value.has(u)) return false
+      if (localFoldedUsernames.value.has(u)) return true
+      return c?.isFolded === true
+    }
+
+    const toggleFoldSession = (c) => {
+      const u = String(c?.username || c?.id || '').trim()
+      if (!u) return
+      const nextFolded = new Set(localFoldedUsernames.value)
+      const nextUnfolded = new Set(localUnfoldedUsernames.value)
+      if (isSessionFolded(c)) {
+        nextFolded.delete(u)
+        if (c?.isFolded === true) nextUnfolded.add(u)
+      } else {
+        nextUnfolded.delete(u)
+        nextFolded.add(u)
+      }
+      localFoldedUsernames.value = nextFolded
+      localUnfoldedUsernames.value = nextUnfolded
+      persistFoldedPrefs()
+    }
+
+    const togglePinnedCollapsed = () => {
+      pinnedCollapsed.value = !pinnedCollapsed.value
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('ui.pinnedCollapsed', pinnedCollapsed.value ? '1' : '0')
+        } catch {}
+      }
+    }
+
+    const openSessionContextMenu = (event, contact) => {
+      sessionMenu.value = {
+        open: true,
+        x: Math.min(event.clientX, (window?.innerWidth || 1000) - 150),
+        y: Math.min(event.clientY, (window?.innerHeight || 700) - 60),
+        contact,
+      }
+    }
+
+    const closeSessionContextMenu = () => {
+      if (sessionMenu.value.open) {
+        sessionMenu.value = { open: false, x: 0, y: 0, contact: null }
+      }
+    }
+
     const baseFilteredContacts = computed(() => {
       const list = props.state?.filteredContacts?.value ?? props.state?.filteredContacts
       return Array.isArray(list) ? list : []
     })
+    const foldedSessions = computed(() => baseFilteredContacts.value.filter((c) => isSessionFolded(c)))
+    const foldedSessionCount = computed(() => foldedSessions.value.length)
+    const foldedPreviewText = computed(() => {
+      const first = foldedSessions.value[0]
+      if (!first) return '右键任意会话可将其折叠到这里'
+      const msg = String(first.lastMessage || '').trim()
+      return msg ? `${first.name}: ${msg}` : first.name
+    })
+    const mainNonFoldedContacts = computed(() => baseFilteredContacts.value.filter((c) => !isSessionFolded(c)))
+    const pinnedSessionCount = computed(() => mainNonFoldedContacts.value.filter((c) => c?.isTop === true).length)
+
     const sessionFilterTabs = computed(() => {
-      const all = baseFilteredContacts.value
+      const all = mainNonFoldedContacts.value
       let unread = 0
       let single = 0
       let group = 0
@@ -607,11 +761,22 @@ export default defineComponent({
       ]
     })
     const displayedSessionContacts = computed(() => {
-      const all = baseFilteredContacts.value
-      if (sessionFilter.value === 'unread') return all.filter((c) => Number(c?.unreadCount || 0) > 0)
-      if (sessionFilter.value === 'group') return all.filter((c) => c?.isGroup || String(c?.username || '').endsWith('@chatroom'))
-      if (sessionFilter.value === 'single') return all.filter((c) => !c?.isGroup && !String(c?.username || '').endsWith('@chatroom'))
-      return all
+      if (inFoldedFolder.value) return foldedSessions.value
+      let list = mainNonFoldedContacts.value
+      if (pinnedCollapsed.value && pinnedSessionCount.value >= 2) {
+        list = list.filter((c) => c?.isTop !== true)
+      }
+      if (sessionFilter.value === 'unread') return list.filter((c) => Number(c?.unreadCount || 0) > 0)
+      if (sessionFilter.value === 'group') return list.filter((c) => c?.isGroup || String(c?.username || '').endsWith('@chatroom'))
+      if (sessionFilter.value === 'single') return list.filter((c) => !c?.isGroup && !String(c?.username || '').endsWith('@chatroom'))
+      return list
+    })
+
+    onMounted(() => {
+      if (typeof window !== 'undefined') window.addEventListener('click', closeSessionContextMenu)
+    })
+    onBeforeUnmount(() => {
+      if (typeof window !== 'undefined') window.removeEventListener('click', closeSessionContextMenu)
     })
 
     return {
@@ -619,6 +784,17 @@ export default defineComponent({
       sessionFilter,
       sessionFilterTabs,
       displayedSessionContacts,
+      inFoldedFolder,
+      foldedSessionCount,
+      foldedPreviewText,
+      pinnedCollapsed,
+      pinnedSessionCount,
+      togglePinnedCollapsed,
+      isSessionFolded,
+      toggleFoldSession,
+      sessionMenu,
+      openSessionContextMenu,
+      closeSessionContextMenu,
       generalSearchPanelOpen,
       generalSearchLoading,
       generalSearchError,
