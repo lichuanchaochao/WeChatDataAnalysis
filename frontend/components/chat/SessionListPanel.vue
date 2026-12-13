@@ -53,6 +53,23 @@
               <option v-for="acc in availableAccounts" :key="acc" :value="acc">{{ acc }}</option>
             </select>
           </div>
+          <!-- 会话快捷筛选（纯前端，零额外请求） -->
+          <div class="mt-2 flex items-center gap-1" role="tablist" aria-label="快捷筛选会话">
+            <button
+              v-for="tab in sessionFilterTabs"
+              :key="tab.key"
+              type="button"
+              role="tab"
+              :aria-selected="sessionFilter === tab.key"
+              class="rounded-full px-2 py-0.5 text-[11px] transition"
+              :class="sessionFilter === tab.key
+                ? 'bg-[var(--sx-brand-soft,#ecfdf3)] text-[var(--sx-brand-text,#047a3c)] font-medium border border-[var(--sx-brand-border,#b7ebcf)]'
+                : 'text-[var(--session-list-meta,#6b7280)] border border-transparent hover:bg-[var(--session-list-item-hover,#eaeaea)]'"
+              @click="sessionFilter = tab.key"
+            >
+              {{ tab.label }}<span v-if="tab.count > 0" class="ml-0.5 tabular-nums opacity-75">{{ tab.count }}</span>
+            </button>
+          </div>
         </div>
 
         <!-- 联系人列表 -->
@@ -70,8 +87,11 @@
           <div v-else-if="contacts.length === 0" class="session-list-status px-3 py-2 text-sm">
             暂无会话
           </div>
+          <div v-else-if="displayedSessionContacts.length === 0" class="session-list-status px-3 py-4 text-center text-xs">
+            当前筛选下暂无会话
+          </div>
           <div v-else class="pb-4">
-            <div v-for="contact in filteredContacts" :key="contact.id"
+            <div v-for="contact in displayedSessionContacts" :key="contact.id"
               class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
               :class="{
                 'session-list-item--top': contact.isTop,
@@ -564,8 +584,41 @@ export default defineComponent({
       }
     })
 
+    const sessionFilter = ref('all')
+    const baseFilteredContacts = computed(() => {
+      const list = props.state?.filteredContacts?.value ?? props.state?.filteredContacts
+      return Array.isArray(list) ? list : []
+    })
+    const sessionFilterTabs = computed(() => {
+      const all = baseFilteredContacts.value
+      let unread = 0
+      let single = 0
+      let group = 0
+      for (const c of all) {
+        if (Number(c?.unreadCount || 0) > 0) unread += 1
+        if (c?.isGroup || String(c?.username || '').endsWith('@chatroom')) group += 1
+        else single += 1
+      }
+      return [
+        { key: 'all', label: '全部', count: all.length },
+        { key: 'unread', label: '未读', count: unread },
+        { key: 'single', label: '单聊', count: single },
+        { key: 'group', label: '群聊', count: group },
+      ]
+    })
+    const displayedSessionContacts = computed(() => {
+      const all = baseFilteredContacts.value
+      if (sessionFilter.value === 'unread') return all.filter((c) => Number(c?.unreadCount || 0) > 0)
+      if (sessionFilter.value === 'group') return all.filter((c) => c?.isGroup || String(c?.username || '').endsWith('@chatroom'))
+      if (sessionFilter.value === 'single') return all.filter((c) => !c?.isGroup && !String(c?.username || '').endsWith('@chatroom'))
+      return all
+    })
+
     return {
       ...props.state,
+      sessionFilter,
+      sessionFilterTabs,
+      displayedSessionContacts,
       generalSearchPanelOpen,
       generalSearchLoading,
       generalSearchError,

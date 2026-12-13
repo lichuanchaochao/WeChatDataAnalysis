@@ -2960,6 +2960,9 @@ html[data-chat-style='office'] {
   --oi-fill-1: rgba(46, 50, 56, 0.09);
   --oi-selected: rgba(7, 193, 96, 0.12);
   --oi-accent: #07c160;
+  --oi-sent: #daf6e7;
+  --oi-unread: #fa5151;
+  --oi-popover-shadow: 0 0 1px rgba(28, 31, 35, 0.3), 0 4px 14px rgba(28, 31, 35, 0.1);
   --oi-link: #1a6fd6;
   --oi-r-s: 6px;
   --oi-r-m: 8px;
@@ -2996,6 +2999,16 @@ html[data-chat-style='office'] {
   --session-list-name: var(--oi-text-1);
   --session-list-meta: var(--oi-text-3);
   --session-list-preview: var(--oi-text-3);
+
+  --chat-page-bg: var(--oi-pane);
+  --chat-header-bg: var(--oi-pane);
+  --chat-header-border: var(--oi-line);
+  --chat-header-title: var(--oi-text-1);
+  --chat-bubble-sent: var(--oi-sent);
+  --chat-bubble-sent-text: var(--oi-text-1);
+  --chat-bubble-received: var(--oi-soft);
+  --chat-bubble-received-text: var(--oi-text-1);
+  --message-radius: var(--oi-r-m);
 }
 
 html[data-theme='dark'][data-chat-style='office'] {
@@ -3013,6 +3026,9 @@ html[data-theme='dark'][data-chat-style='office'] {
   --oi-fill-1: hsla(0, 0%, 100%, 0.14);
   --oi-selected: rgba(62, 181, 117, 0.16);
   --oi-accent: #3eb575;
+  --oi-sent: #29443a;
+  --oi-unread: #f76560;
+  --oi-popover-shadow: 0 0 0 1px hsla(0, 0%, 100%, 0.08), 0 8px 24px rgba(0, 0, 0, 0.4);
   --oi-link: #6aa9f5;
 
   --sidebar-rail-bg: var(--oi-sidebar);
@@ -3030,14 +3046,69 @@ html[data-theme='dark'][data-chat-style='office'] {
   --app-list-active: var(--oi-selected);
   --session-list-bg: var(--oi-soft);
   --session-list-search-bg: var(--oi-sunken);
+
+  --chat-page-bg: var(--oi-pane);
+  --chat-header-bg: var(--oi-pane);
+  --chat-header-border: var(--oi-line);
+  --chat-header-title: var(--oi-text-1);
+  --chat-bubble-sent: var(--oi-sent);
+  --chat-bubble-sent-text: var(--oi-text-1);
+  --chat-bubble-received: var(--oi-soft);
+  --chat-bubble-received-text: var(--oi-text-1);
 }
 
-/* 圆形头像偏好 */
+/* Office 皮肤聊天区精细版式：宽气泡(640px)、柔和色、带横线时间分割、60px 会话行 */
+html[data-chat-style='office'] .session-list-item {
+  height: 60px;
+}
+html[data-chat-style='office'] .session-list-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--oi-avatar-radius);
+}
+html[data-chat-style='office'] .message-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--oi-avatar-radius);
+}
+html[data-chat-style='office'] .message-list > [data-msg-id] .max-w-md {
+  max-width: min(712px, max(196px, calc(100% - 100px)));
+}
+html[data-chat-style='office'] .message-list .msg-bubble {
+  max-width: 640px;
+  line-height: 22px;
+  border-radius: var(--oi-r-m);
+  text-wrap: pretty;
+}
+html[data-chat-style='office'] .message-time-divider {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  line-height: 16px;
+}
+html[data-chat-style='office'] .message-time-divider::before,
+html[data-chat-style='office'] .message-time-divider::after {
+  content: '';
+  display: inline-block;
+  width: 36px;
+  height: 1px;
+  background: var(--oi-line);
+}
+html[data-chat-style='office'] .chat-header .header-btn-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--oi-r-s);
+}
+
+/* 圆形头像偏好（全站聊天/会话/联系人/服务号同步生效） */
 html[data-avatar-shape='round'] {
   --oi-avatar-radius: 50%;
 }
 html[data-avatar-shape='round'] .contact-avatar,
 html[data-avatar-shape='round'] .session-avatar,
+html[data-avatar-shape='round'] .session-list-avatar,
+html[data-avatar-shape='round'] .message-avatar,
+html[data-avatar-shape='round'] .sidebar-rail-avatar__image,
 html[data-avatar-shape='round'] .chat-avatar,
 html[data-avatar-shape='round'] .biz-avatar {
   border-radius: 9999px !important;
