@@ -855,6 +855,7 @@ export default defineComponent({
     const mainNonFoldedContacts = computed(() => baseFilteredContacts.value.filter((c) => !isSessionFolded(c)))
     const pinnedSessionCount = computed(() => mainNonFoldedContacts.value.filter((c) => c?.isTop === true).length)
 
+    const needReplySet = ref(new Set())
     const sessionFilterTabs = computed(() => {
       const all = mainNonFoldedContacts.value
       let unread = 0
@@ -867,10 +868,23 @@ export default defineComponent({
       }
       return [
         { key: 'all', label: '全部', count: all.length },
+        { key: 'need_reply', label: '待我回复', count: needReplySet.value.size || unread },
         { key: 'unread', label: '未读', count: unread },
         { key: 'single', label: '单聊', count: single },
         { key: 'group', label: '群聊', count: group },
       ]
+    })
+    const refreshNeedReplySet = async () => {
+      const acc = String(props.state?.selectedAccount?.value || '').trim()
+      if (!acc) return
+      try {
+        const resp = await api.getCopilotQueue(acc, 60)
+        const list = Array.isArray(resp?.needReply) ? resp.needReply : []
+        needReplySet.value = new Set(list.map((x) => String(x?.username || '').trim()).filter(Boolean))
+      } catch {}
+    }
+    watch(sessionFilter, (v) => {
+      if (v === 'need_reply') void refreshNeedReplySet()
     })
     const displayedSessionContacts = computed(() => {
       if (inFoldedFolder.value) return foldedSessions.value
@@ -882,6 +896,12 @@ export default defineComponent({
       let list = mainNonFoldedContacts.value
       if (pinnedCollapsed.value && pinnedSessionCount.value >= 2) {
         list = list.filter((c) => c?.isTop !== true)
+      }
+      if (sessionFilter.value === 'need_reply') {
+        if (needReplySet.value.size > 0) {
+          return list.filter((c) => needReplySet.value.has(String(c?.username || c?.id || '').trim()))
+        }
+        return list.filter((c) => Number(c?.unreadCount || 0) > 0 && !c?.isGroup && !String(c?.username || '').endsWith('@chatroom'))
       }
       if (sessionFilter.value === 'unread') return list.filter((c) => Number(c?.unreadCount || 0) > 0)
       if (sessionFilter.value === 'group') return list.filter((c) => c?.isGroup || String(c?.username || '').endsWith('@chatroom'))

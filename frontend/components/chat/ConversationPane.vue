@@ -34,6 +34,18 @@
           </button>
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            class="header-btn-icon"
+            :class="{ 'header-btn-icon-active': replyDraftOpen }"
+            :disabled="!selectedContact"
+            aria-label="AI 帮我回（半自动草稿）"
+            title="AI 帮我回（生成3种立场草稿，一键复制）"
+            :aria-pressed="replyDraftOpen"
+            @click="toggleReplyDraft"
+          >
+            <span class="text-[11px] font-medium px-0.5">帮我回</span>
+          </button>
           <button type="button" class="header-btn-icon" :class="{ 'header-btn-icon-active': aiSidebarOpen }" aria-label="AI 助手" title="AI 助手" :aria-pressed="aiSidebarOpen" @click="toggleAiSidebar">AI</button>
           <button
             type="button"

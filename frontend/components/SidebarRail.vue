@@ -277,6 +277,22 @@
         </div>
       </div>
 
+      <!-- 防漏跟进与承诺中心 -->
+      <div
+        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
+        title="防漏跟进"
+        @click="goFollowup"
+      >
+        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
+          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isFollowupRoute }">
+            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 11l3 3L22 4" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+          </div>
+        </div>
+      </div>
+
       <!-- Export -->
       <div
         v-if="showGlobalExportEntry"
@@ -791,6 +807,7 @@ const isWrappedRoute = computed(() => route.path?.startsWith('/wrapped'))
 const isAntiRecallRoute = computed(() => route.path?.startsWith('/antirecall'))
 const isPersonaRoute = computed(() => route.path?.startsWith('/persona'))
 const isKnowledgeRoute = computed(() => route.path?.startsWith('/knowledge'))
+const isFollowupRoute = computed(() => route.path?.startsWith('/followup'))
 
 const goChat = async () => { await navigateTo('/chat') }
 const goSns = async () => { await navigateTo('/sns') }
@@ -805,6 +822,7 @@ const goWrapped = async () => { await navigateTo('/wrapped') }
 const goAntiRecall = async () => { await navigateTo('/antirecall') }
 const goPersona = async () => { await navigateTo('/persona') }
 const goKnowledge = async () => { await navigateTo('/knowledge') }
+const goFollowup = async () => { await navigateTo('/followup') }
 const goGuide = async () => { await navigateTo('/') }
 const goSettings = () => { openSettingsDialog() }
 

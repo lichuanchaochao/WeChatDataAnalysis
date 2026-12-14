@@ -19,6 +19,7 @@
       :state="chatState"
     />
     <ChatAgentPanel v-if="aiSidebarOpen" :account="selectedAccount" :contact="selectedContact" :contacts="contacts" :focus-task-id="aiFocusTaskId" :locate-source="locateAiSource" :prepare-source="prepareAiSource" :profile-state="chatState" @close="aiSidebarOpen = false" />
+    <AiReplyDraftDrawer :open="replyDraftOpen" :account="selectedAccount" :contact="selectedContact" @close="replyDraftOpen = false" />
     <ChatOverlays :state="chatState" />
     <UnifiedSearchDialog
       :open="unifiedSearchOpen"
@@ -37,6 +38,7 @@ import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
 import ChatAgentPanel from '~/components/chat/ChatAgentPanel.vue'
+import AiReplyDraftDrawer from '~/components/chat/AiReplyDraftDrawer.vue'
 import UnifiedSearchDialog from '~/components/chat/UnifiedSearchDialog.vue'
 import { useApi } from '~/composables/useApi'
 import { createEmptySearchContext, useChatSearch } from '~/composables/chat/useChatSearch'
@@ -831,6 +833,13 @@ const openChatMessageSearch = async () => {
 
 const unifiedSearchOpen = ref(false)
 const unifiedSearchInitialKeyword = ref('')
+const replyDraftOpen = ref(false)
+const toggleReplyDraft = () => {
+  replyDraftOpen.value = !replyDraftOpen.value
+  if (replyDraftOpen.value) {
+    aiSidebarOpen.value = false
+  }
+}
 const openUnifiedSearch = (keyword = '') => {
   unifiedSearchInitialKeyword.value = String(keyword || '').trim()
   unifiedSearchOpen.value = true
@@ -1336,6 +1345,8 @@ const chatState = {
   toggleGroupMembersSidebar,
   aiSidebarOpen,
   toggleAiSidebar,
+  replyDraftOpen,
+  toggleReplyDraft,
   chatAccounts,
   selectedAccount,
   availableAccounts,

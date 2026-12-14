@@ -116,7 +116,8 @@ const accountDataRoutePrefixes = [
   '/revokes',
   '/wrapped',
   '/persona',
-  '/knowledge'
+  '/knowledge',
+  '/followup'
 ]
 
 const isAccountDataRoute = (path) => accountDataRoutePrefixes.some(

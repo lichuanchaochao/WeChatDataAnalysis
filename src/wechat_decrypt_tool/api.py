@@ -167,6 +167,8 @@ from .routers.ai_persona import router as _ai_persona_router
 app.include_router(_ai_persona_router)
 from .routers.knowledge import router as _knowledge_router
 app.include_router(_knowledge_router)
+from .routers.ai_copilot import router as _ai_copilot_router
+app.include_router(_ai_copilot_router)
 
 
 # Python's MIME database inherits Windows registry overrides.  Keep the

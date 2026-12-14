@@ -602,6 +602,31 @@ export const useApi = () => {
   const askKnowledgeBase = async (id, body) => await request(`/knowledge/bases/${encodeURIComponent(id)}/ask`, { method: 'POST', body })
   const deleteKnowledgeAnswer = async (answerId) => await request(`/knowledge/answers/${encodeURIComponent(answerId)}`, { method: 'DELETE' })
 
+  // ── 会话副驾驶 & 防漏跟进 (/api/copilot/*) ──
+  const getCopilotQueue = async (account, maxSessions = 60) => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', account)
+    query.set('max_sessions', String(maxSessions))
+    return await request(`/copilot/queue?${query.toString()}`)
+  }
+  const updateCopilotSessionState = async (username, body) =>
+    await request(`/copilot/sessions/${encodeURIComponent(username)}/state`, { method: 'PUT', body })
+  const generateCopilotReplyDrafts = async (body) =>
+    await request('/copilot/reply-drafts', { method: 'POST', body })
+  const listCopilotPromises = async (account, status = '') => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', account)
+    if (status) query.set('status', status)
+    return await request(`/copilot/promises?${query.toString()}`)
+  }
+  const createCopilotPromise = async (body) => await request('/copilot/promises', { method: 'POST', body })
+  const updateCopilotPromise = async (id, body) =>
+    await request(`/copilot/promises/${encodeURIComponent(id)}`, { method: 'PATCH', body })
+  const deleteCopilotPromise = async (id) =>
+    await request(`/copilot/promises/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const extractCopilotPromises = async (body) =>
+    await request('/copilot/promises/extract', { method: 'POST', body })
+
   const downloadChatEmoji = async (data = {}) => {
     return await request('/chat/media/emoji/download', {
       method: 'POST',
@@ -1538,5 +1563,13 @@ export const useApi = () => {
     listKnowledgeAnswers,
     askKnowledgeBase,
     deleteKnowledgeAnswer,
+    getCopilotQueue,
+    updateCopilotSessionState,
+    generateCopilotReplyDrafts,
+    listCopilotPromises,
+    createCopilotPromise,
+    updateCopilotPromise,
+    deleteCopilotPromise,
+    extractCopilotPromises,
   }
 }

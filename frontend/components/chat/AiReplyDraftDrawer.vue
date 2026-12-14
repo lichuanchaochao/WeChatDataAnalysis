@@ -1,0 +1,352 @@
+<template>
+  <aside
+    v-if="open"
+    class="w-[380px] shrink-0 border-l border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0 text-[var(--app-text-primary,#111)]"
+    aria-label="AI 帮我回副驾驶"
+  >
+    <!-- 顶栏 -->
+    <header class="px-4 py-3 border-b border-[var(--app-border,#e5e7eb)] flex items-center justify-between gap-2">
+      <div class="min-w-0">
+        <div class="text-sm font-semibold flex items-center gap-1.5">
+          <span>AI 帮我回</span>
+          <span class="px-1.5 py-0.5 rounded text-[10px] bg-[#07c160]/12 text-[#07c160] font-medium">半自动</span>
+        </div>
+        <div class="text-[11px] text-[var(--app-text-muted,#888)] truncate">
+          {{ contact?.name || contact?.username || '请先选择会话' }}
+        </div>
+      </div>
+      <button type="button" class="text-xs px-2 py-1 rounded hover:bg-[var(--app-hover,rgba(128,128,128,0.1))]" @click="emit('close')">
+        关闭
+      </button>
+    </header>
+
+    <div class="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
+      <!-- 5 个高频意图快选 -->
+      <div>
+        <div class="text-[11px] text-[var(--app-text-muted,#888)] mb-1.5">回复意图（点选比调语气更快）</div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="opt in intentOptions"
+            :key="opt.value"
+            type="button"
+            class="px-2.5 py-1 rounded-md text-xs border transition-colors"
+            :class="intent === opt.value ? 'border-[var(--app-accent,#07c160)] bg-[#07c160]/10 text-[var(--app-accent,#07c160)] font-medium' : 'border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#555)] hover:border-gray-300'"
+            @click="intent = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 一句话补充意图 + 知识库 + 脱敏开关 -->
+      <div class="flex flex-col gap-2">
+        <input
+          v-model="customNote"
+          type="text"
+          placeholder="可选：补充一句你想表达的要点（如：明天下午3点发报价）"
+          class="h-8 px-2.5 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[var(--app-accent,#07c160)]"
+        />
+
+        <div class="flex items-center gap-2">
+          <select
+            v-model="knowledgeBaseId"
+            aria-label="关联本地知识库"
+            class="flex-1 h-8 px-2 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] outline-none focus:border-[var(--app-accent,#07c160)]"
+          >
+            <option value="">不引用知识库（仅聊天+画像）</option>
+            <option v-for="kb in knowledgeBases" :key="kb.id" :value="kb.id">知识库：{{ kb.name }}</option>
+          </select>
+
+          <label class="flex items-center gap-1 text-[11px] text-[var(--app-text-secondary,#555)] shrink-0 cursor-pointer" title="发给云端模型前自动隐藏手机号、证件号、银行卡和邮箱">
+            <input v-model="redactSensitive" type="checkbox" />
+            <span>脱敏</span>
+          </label>
+        </div>
+
+        <button
+          type="button"
+          class="h-9 rounded-lg bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95 disabled:opacity-50"
+          :disabled="loading || !contact?.username"
+          @click="generate(true)"
+        >
+          {{ loading ? '正在结合上下文生成 3 种立场草稿…' : '生成 3 条回复草稿' }}
+        </button>
+      </div>
+
+      <div v-if="notice" class="text-xs px-2.5 py-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">{{ notice }}</div>
+      <div v-if="errorMsg" class="text-xs px-2.5 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200">{{ errorMsg }}</div>
+
+      <!-- 过期提示 -->
+      <div v-if="result?.stale" class="text-xs px-2.5 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 flex items-center justify-between gap-2">
+        <span>会话已有新消息，当前草稿可能已过期</span>
+        <button type="button" class="underline font-medium shrink-0" @click="generate(true)">重新生成</button>
+      </div>
+
+      <!-- 对话摘要与依据来源 -->
+      <div v-if="result" class="rounded-lg border border-[var(--app-border,#eee)] bg-[var(--app-surface-subtle,#f8fafc)] p-3 flex flex-col gap-1.5">
+        <div v-if="result.summary" class="text-xs leading-5 text-[var(--app-text-secondary,#333)]">
+          <span class="font-semibold text-[var(--app-text-primary,#111)]">摘要：</span>{{ result.summary }}
+        </div>
+        <div class="flex flex-wrap gap-1 pt-0.5">
+          <span
+            v-for="(src, idx) in (result.sources || [])"
+            :key="idx"
+            class="px-1.5 py-0.5 rounded text-[10px] bg-white border border-[var(--app-border,#e5e7eb)] text-[var(--app-text-muted,#666)]"
+          >
+            {{ src }}
+          </span>
+        </div>
+      </div>
+
+      <!-- 3 种立场草稿卡 -->
+      <div v-if="result?.drafts?.length" class="flex flex-col gap-2.5">
+        <article
+          v-for="(d, idx) in result.drafts"
+          :key="idx"
+          class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-3 flex flex-col gap-2"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-semibold">{{ d.stance }}</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px] bg-[#07c160]/10 text-[#07c160]">{{ d.tag }}</span>
+            </div>
+            <span v-if="d.placeholders?.length" class="text-[10px] text-amber-600 font-medium">
+              含 {{ d.placeholders.length }} 处待填
+            </span>
+          </div>
+
+          <textarea
+            v-model="d.text"
+            rows="3"
+            class="w-full text-xs leading-5 p-2 rounded-md border border-[var(--app-border,#eee)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[var(--app-accent,#07c160)]"
+          />
+
+          <div class="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              class="px-3 py-1 rounded-md bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95"
+              @click="onCopyDraft(d)"
+            >
+              {{ copiedIndex === idx ? '已复制 ✓ 切微信 Ctrl+V' : '采纳并复制' }}
+            </button>
+          </div>
+        </article>
+      </div>
+
+      <!-- 会话闭环操作 -->
+      <div v-if="contact?.username" class="border-t border-[var(--app-border,#e5e7eb)] pt-3 flex flex-wrap gap-1.5">
+        <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs hover:border-[var(--app-accent,#07c160)]" @click="markSession('done')">
+          标为已处理
+        </button>
+        <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs hover:border-amber-400" @click="markSession('snoozed', '用户标记无需回复')">
+          无需回复
+        </button>
+        <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs hover:border-[var(--app-accent,#07c160)]" :disabled="extracting" @click="extractPromisesNow">
+          {{ extracting ? '抽取承诺中…' : '抽取承诺到待办' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- 底部只读信任声明 -->
+    <footer class="px-3.5 py-2 border-t border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] text-[10.5px] text-[var(--app-text-muted,#888)] leading-4">
+      只读本机数据 · 不自动发送、不模拟点击、不注入微信进程 · 发送键永远由你本人按下
+    </footer>
+
+    <!-- Superhuman 占位符复制前拦截弹窗 -->
+    <div v-if="placeholderModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="placeholderModalOpen = false">
+      <form class="w-full max-w-sm rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3" @submit.prevent="confirmPlaceholderCopy">
+        <h3 class="text-sm font-semibold">复制前请补全占位符（防误发）</h3>
+        <div v-for="ph in pendingPlaceholders" :key="ph.token" class="flex flex-col gap-1">
+          <label class="text-xs font-medium">{{ ph.label }} <span class="text-[10px] text-[var(--app-text-muted,#888)]">{{ ph.token }}</span></label>
+          <input
+            v-model="placeholderValues[ph.token]"
+            type="text"
+            :placeholder="`请输入${ph.label}`"
+            class="h-8 px-2.5 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[var(--app-accent,#07c160)]"
+          />
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="px-3 py-1.5 rounded-md text-xs border border-[var(--app-border,#e5e7eb)]" @click="placeholderModalOpen = false">取消</button>
+          <button type="submit" class="px-3.5 py-1.5 rounded-md text-xs bg-[var(--app-accent,#07c160)] text-white font-medium">补全并复制</button>
+        </div>
+      </form>
+    </div>
+  </aside>
+</template>
+
+<script setup>
+import { onMounted, ref, watch } from 'vue'
+import { useApi } from '~/composables/useApi'
+
+const props = defineProps({
+  open: { type: Boolean, default: false },
+  account: { type: String, default: '' },
+  contact: { type: Object, default: null },
+})
+
+const emit = defineEmits(['close'])
+const api = useApi()
+
+const intentOptions = [
+  { value: 'auto', label: '智能判断' },
+  { value: 'confirm', label: '确认收到' },
+  { value: 'quote', label: '给报价' },
+  { value: 'schedule', label: '约时间' },
+  { value: 'decline', label: '委婉拒绝' },
+  { value: 'later', label: '我稍后回' },
+]
+
+const intent = ref('auto')
+const customNote = ref('')
+const knowledgeBaseId = ref('')
+const redactSensitive = ref(true)
+const knowledgeBases = ref([])
+
+const loading = ref(false)
+const extracting = ref(false)
+const result = ref(null)
+const errorMsg = ref('')
+const notice = ref('')
+const copiedIndex = ref(-1)
+
+const placeholderModalOpen = ref(false)
+const pendingDraft = ref(null)
+const pendingDraftIdx = ref(-1)
+const pendingPlaceholders = ref([])
+const placeholderValues = ref({})
+
+const loadKnowledgeBases = async () => {
+  if (!props.account) return
+  try {
+    const resp = await api.listKnowledgeBases(props.account)
+    knowledgeBases.value = Array.isArray(resp?.bases) ? resp.bases : []
+  } catch {}
+}
+
+const generate = async (force = false) => {
+  if (!props.account || !props.contact?.username || loading.value) return
+  loading.value = true
+  errorMsg.value = ''
+  notice.value = ''
+  copiedIndex.value = -1
+  try {
+    const resp = await api.generateCopilotReplyDrafts({
+      account: props.account,
+      username: props.contact.username,
+      intent: intent.value,
+      custom_note: customNote.value,
+      knowledge_base_id: knowledgeBaseId.value,
+      redact_sensitive: redactSensitive.value,
+      force_refresh: force,
+    })
+    result.value = resp
+  } catch (e) {
+    errorMsg.value = e?.data?.detail || e?.message || '生成草稿失败，请先在「设置 → AI 服务」配置可用模型'
+  } finally {
+    loading.value = false
+  }
+}
+
+const findPlaceholders = (text) => {
+  const re = /\[待填(?:[:：]\s*([^\]]+))?\]/g
+  const out = []
+  const seen = new Set()
+  let m
+  while ((m = re.exec(String(text || ''))) !== null) {
+    if (seen.has(m[0])) continue
+    seen.add(m[0])
+    out.push({ token: m[0], label: (m[1] || '待补充信息').trim() })
+  }
+  return out
+}
+
+const doCopyText = async (text, idx) => {
+  try {
+    await navigator.clipboard.writeText(text)
+    copiedIndex.value = idx
+    notice.value = '已复制到剪贴板，切回微信 Ctrl+V 即可人工确认发送'
+  } catch {
+    errorMsg.value = '复制失败，请手动选中复制'
+  }
+}
+
+const onCopyDraft = async (draft) => {
+  const idx = (result.value?.drafts || []).indexOf(draft)
+  const phs = findPlaceholders(draft.text)
+  if (phs.length > 0) {
+    pendingDraft.value = draft
+    pendingDraftIdx.value = idx
+    pendingPlaceholders.value = phs
+    const vals = {}
+    for (const p of phs) vals[p.token] = ''
+    placeholderValues.value = vals
+    placeholderModalOpen.value = true
+    return
+  }
+  await doCopyText(draft.text, idx)
+}
+
+const confirmPlaceholderCopy = async () => {
+  if (!pendingDraft.value) return
+  let filled = String(pendingDraft.value.text || '')
+  for (const p of pendingPlaceholders.value) {
+    const v = String(placeholderValues.value[p.token] || '').trim()
+    if (v) filled = filled.split(p.token).join(v)
+  }
+  pendingDraft.value.text = filled
+  placeholderModalOpen.value = false
+  await doCopyText(filled, pendingDraftIdx.value)
+}
+
+const markSession = async (status, reason = '') => {
+  if (!props.account || !props.contact?.username) return
+  try {
+    await api.updateCopilotSessionState(props.contact.username, {
+      account: props.account,
+      status,
+      snooze_reason: reason,
+      last_handled_msg_time: Math.floor(Date.now() / 1000),
+    })
+    notice.value = status === 'done' ? '已标记为已处理，将从待回复队列移除' : '已标记无需回复'
+  } catch (e) {
+    errorMsg.value = e?.message || '更新状态失败'
+  }
+}
+
+const extractPromisesNow = async () => {
+  if (!props.account || !props.contact?.username || extracting.value) return
+  extracting.value = true
+  errorMsg.value = ''
+  notice.value = ''
+  try {
+    const resp = await api.extractCopilotPromises({
+      account: props.account,
+      username: props.contact.username,
+      display_name: props.contact.name || props.contact.username,
+    })
+    const cnt = (resp?.extracted || []).length
+    notice.value = cnt > 0 ? `已抽取 ${cnt} 条潜在承诺进入「防漏跟进 → 承诺台账（待确认）」` : '最近聊天中未发现明确的待兑现承诺'
+  } catch (e) {
+    errorMsg.value = e?.data?.detail || e?.message || '抽取承诺失败'
+  } finally {
+    extracting.value = false
+  }
+}
+
+watch(() => props.open, (v) => {
+  if (v) {
+    void loadKnowledgeBases()
+  }
+})
+
+watch(() => props.contact?.username, () => {
+  result.value = null
+  notice.value = ''
+  errorMsg.value = ''
+  copiedIndex.value = -1
+})
+
+onMounted(() => {
+  if (props.open) void loadKnowledgeBases()
+})
+</script>
