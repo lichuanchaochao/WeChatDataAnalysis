@@ -163,6 +163,10 @@ app.include_router(_system_router)
 app.include_router(_cdn_router)
 from .routers.anti_revoke import router as _anti_revoke_router
 app.include_router(_anti_revoke_router)
+from .routers.ai_persona import router as _ai_persona_router
+app.include_router(_ai_persona_router)
+from .routers.knowledge import router as _knowledge_router
+app.include_router(_knowledge_router)
 
 
 # Python's MIME database inherits Windows registry overrides.  Keep the

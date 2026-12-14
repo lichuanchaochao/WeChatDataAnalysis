@@ -563,6 +563,45 @@ export const useApi = () => {
     })
   }
 
+  // ── 人物画像 (/api/ai/persona/*) ──
+  const listPersonaSubjects = async (account) => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', account)
+    return await request(`/ai/persona/subjects?${query.toString()}`)
+  }
+  const createPersonaSubject = async (body) => await request('/ai/persona/subjects', { method: 'POST', body })
+  const getPersonaSubject = async (id) => await request(`/ai/persona/subjects/${encodeURIComponent(id)}`)
+  const updatePersonaSubject = async (id, body) => await request(`/ai/persona/subjects/${encodeURIComponent(id)}`, { method: 'PATCH', body })
+  const deletePersonaSubject = async (id) => await request(`/ai/persona/subjects/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const analyzePersonaSubject = async (id, body = {}) => await request(`/ai/persona/subjects/${encodeURIComponent(id)}/analyze`, { method: 'POST', body })
+  const deletePersonaFact = async (factId) => await request(`/ai/persona/facts/${encodeURIComponent(factId)}`, { method: 'DELETE' })
+
+  // ── 本地知识库 (/api/knowledge/*) ──
+  const listKnowledgeBases = async (account) => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', account)
+    return await request(`/knowledge/bases?${query.toString()}`)
+  }
+  const createKnowledgeBase = async (body) => await request('/knowledge/bases', { method: 'POST', body })
+  const updateKnowledgeBase = async (id, body) => await request(`/knowledge/bases/${encodeURIComponent(id)}`, { method: 'PATCH', body })
+  const deleteKnowledgeBase = async (id) => await request(`/knowledge/bases/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const syncKnowledgeBase = async (id, body = {}) => await request(`/knowledge/bases/${encodeURIComponent(id)}/sync`, { method: 'POST', body })
+  const listKnowledgeChunks = async (id, params = {}) => {
+    const query = new URLSearchParams()
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
+    return await request(`/knowledge/bases/${encodeURIComponent(id)}/chunks?${query.toString()}`)
+  }
+  const addKnowledgeNote = async (id, body) => await request(`/knowledge/bases/${encodeURIComponent(id)}/notes`, { method: 'POST', body })
+  const deleteKnowledgeChunk = async (chunkId) => await request(`/knowledge/chunks/${encodeURIComponent(chunkId)}`, { method: 'DELETE' })
+  const searchKnowledgeBase = async (id, q, limit = 12) => {
+    const query = new URLSearchParams({ q: String(q || ''), limit: String(limit) })
+    return await request(`/knowledge/bases/${encodeURIComponent(id)}/search?${query.toString()}`)
+  }
+  const listKnowledgeAnswers = async (id) => await request(`/knowledge/bases/${encodeURIComponent(id)}/answers`)
+  const askKnowledgeBase = async (id, body) => await request(`/knowledge/bases/${encodeURIComponent(id)}/ask`, { method: 'POST', body })
+  const deleteKnowledgeAnswer = async (answerId) => await request(`/knowledge/answers/${encodeURIComponent(answerId)}`, { method: 'DELETE' })
+
   const downloadChatEmoji = async (data = {}) => {
     return await request('/chat/media/emoji/download', {
       method: 'POST',
@@ -1480,5 +1519,24 @@ export const useApi = () => {
     listUnifiedFiles,
     openUnifiedFileFolder,
     exportCategorizedFiles,
+    listPersonaSubjects,
+    createPersonaSubject,
+    getPersonaSubject,
+    updatePersonaSubject,
+    deletePersonaSubject,
+    analyzePersonaSubject,
+    deletePersonaFact,
+    listKnowledgeBases,
+    createKnowledgeBase,
+    updateKnowledgeBase,
+    deleteKnowledgeBase,
+    syncKnowledgeBase,
+    listKnowledgeChunks,
+    addKnowledgeNote,
+    deleteKnowledgeChunk,
+    searchKnowledgeBase,
+    listKnowledgeAnswers,
+    askKnowledgeBase,
+    deleteKnowledgeAnswer,
   }
 }
