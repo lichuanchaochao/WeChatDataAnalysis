@@ -1,5 +1,6 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { showErrorAlert } from '~/composables/useErrorNotice'
+import { useVoiceAutoTranscribe } from '~/composables/useVoiceAutoTranscribe'
 import {
   formatFileSize,
   formatTimeDivider,
@@ -3296,6 +3297,62 @@ export const useChatMessages = ({
     abortActiveContactVerificationRequest()
     clearVoicePlaybackState()
   })
+
+  const { autoTranscribeOnView } = useVoiceAutoTranscribe()
+  const autoVoiceAttemptedKeys = new Set()
+  let autoVoiceLoopToken = 0
+
+  const runAutoVoiceTranscribeForCurrentChat = async () => {
+    if (!autoTranscribeOnView.value) return
+    const acc = String(selectedAccount.value || '').trim()
+    const uname = String(selectedContact.value?.username || '').trim()
+    if (!acc || !uname) return
+    const list = allMessages.value?.[uname]
+    if (!Array.isArray(list) || !list.length) return
+
+    const token = ++autoVoiceLoopToken
+    const candidates = list.filter((m) => {
+      if (!m || m.renderType !== 'voice') return false
+      if (m.voiceTranscript || m.voiceTranscriptStatus === 'loading' || m.voiceTranscriptStatus === 'success' || m.voiceTranscriptStatus === 'error') return false
+      const sid = String(m.serverIdStr ?? m.serverId ?? '').trim()
+      if (!sid || sid === '0') return false
+      const dedupeKey = `${acc}:${uname}:${sid}`
+      return !autoVoiceAttemptedKeys.has(dedupeKey)
+    })
+    if (!candidates.length) return
+
+    const ordered = [...candidates].reverse().slice(0, 30)
+    for (const msg of ordered) {
+      if (token !== autoVoiceLoopToken || !autoTranscribeOnView.value) return
+      if (String(selectedAccount.value || '').trim() !== acc || String(selectedContact.value?.username || '').trim() !== uname) return
+      if (msg.voiceTranscript || msg.voiceTranscriptStatus === 'loading' || msg.voiceTranscriptStatus === 'success') continue
+      const sid = String(msg.serverIdStr ?? msg.serverId ?? '').trim()
+      autoVoiceAttemptedKeys.add(`${acc}:${uname}:${sid}`)
+      try {
+        await transcribeVoiceLocally(msg)
+      } catch {
+        // Error state already recorded on message
+      }
+    }
+  }
+
+  watch(
+    () => [
+      autoTranscribeOnView.value,
+      selectedAccount.value,
+      selectedContact.value?.username,
+      Array.isArray(allMessages.value?.[selectedContact.value?.username]) ? allMessages.value[selectedContact.value.username].length : 0,
+    ],
+    ([enabled]) => {
+      if (!enabled) {
+        autoVoiceLoopToken += 1
+        return
+      }
+      setTimeout(() => {
+        void runAutoVoiceTranscribeForCurrentChat()
+      }, 250)
+    }
+  )
 
   return {
     allMessages,

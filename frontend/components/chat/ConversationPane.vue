@@ -37,6 +37,16 @@
           <button
             type="button"
             class="header-btn-icon"
+            :disabled="!selectedContact"
+            aria-label="人物画像"
+            title="加入或查看该联系人的人物画像"
+            @click="openCurrentPersona"
+          >
+            <span class="text-[11px] font-medium px-0.5">画像</span>
+          </button>
+          <button
+            type="button"
+            class="header-btn-icon"
             :class="{ 'header-btn-icon-active': replyDraftOpen }"
             :disabled="!selectedContact"
             aria-label="AI 帮我回（半自动草稿）"
@@ -222,9 +232,24 @@ export default defineComponent({
       }
     }
 
+    const openCurrentPersona = async () => {
+      const c = props.state?.selectedContact?.value
+      const uname = String(c?.username || c?.id || '').trim()
+      if (!uname) return
+      await navigateTo({
+        path: '/persona',
+        query: {
+          username: uname,
+          name: String(c?.name || c?.displayName || uname),
+          avatar: String(c?.avatar || ''),
+        },
+      })
+    }
+
     return {
       ...props.state,
-      handleReturnToLatest
+      handleReturnToLatest,
+      openCurrentPersona
     }
   }
 })

@@ -599,22 +599,55 @@
                 <ErrorNotice v-if="voiceModelError" :message="voiceModelError" compact manual class="mt-1.5 text-[11px] text-[var(--danger-color)]" />
               </div>
 
-              <div class="px-3.5 py-3" data-testid="voice-transcript-global-delete">
-                <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div class="px-3.5 py-3" data-testid="voice-auto-transcribe-setting">
+                <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0 flex-1">
-                    <div class="text-[13px] font-medium text-[var(--app-text-primary)]">本项目转写数据</div>
+                    <div class="text-[13px] font-medium text-[var(--app-text-primary)]">浏览聊天时自动本地转文字</div>
                     <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">
-                      删除所有账号中由本项目 Whisper 生成的转写文字。微信原生转写、原始语音和模型都会保留。
+                      开启后，打开会话或加载历史消息时，会自动在后台将未转写的语音转为文字（已转写的自动跳过，不重复消耗算力）。
                     </div>
                   </div>
                   <button
                     type="button"
-                    class="voice-setting-focus shrink-0 rounded-[6px] border border-[var(--app-border)] px-3 py-1.5 text-[11px] font-medium text-[var(--danger-color)] transition hover:bg-[var(--app-neutral-btn-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                    :disabled="voiceTranscriptDeleteBusy"
-                    :aria-busy="voiceTranscriptDeleteBusy"
-                    @click="deleteAllProjectVoiceTranscripts"
-                  >{{ voiceTranscriptDeleteBusy ? '正在删除…' : '删除全部本项目转写结果' }}</button>
+                    role="switch"
+                    :aria-checked="autoTranscribeOnView"
+                    class="settings-switch shrink-0"
+                    :class="switchTrackClass(autoTranscribeOnView)"
+                    @click="toggleAutoTranscribeOnView"
+                  >
+                    <span class="settings-switch-thumb" :class="autoTranscribeOnView ? 'translate-x-[20px]' : 'translate-x-0'" />
+                  </button>
                 </div>
+              </div>
+
+              <div class="px-3.5 py-3" data-testid="voice-transcript-global-delete">
+                <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div class="min-w-0 flex-1">
+                    <div class="text-[13px] font-medium text-[var(--app-text-primary)]">本项目转写数据与续转</div>
+                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">
+                      「续转未转写语音」会自动跳过已转写内容，只补齐缺失部分；删除操作仅清理本项目生成的缓存，保留微信原生转写与原始语音。
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      class="voice-setting-focus rounded-[6px] bg-[var(--app-accent)] px-3 py-1.5 text-[11px] font-medium text-white transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-50"
+                      :disabled="voiceResumeBusy || voiceTranscriptDeleteBusy"
+                      @click="resumeCurrentAccountVoiceTranscripts"
+                    >{{ voiceResumeBusy ? '正在启动续转…' : '一键续转未转写语音' }}</button>
+                    <button
+                      type="button"
+                      class="voice-setting-focus rounded-[6px] border border-[var(--app-border)] px-3 py-1.5 text-[11px] font-medium text-[var(--danger-color)] transition hover:bg-[var(--app-neutral-btn-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      :disabled="voiceTranscriptDeleteBusy || voiceResumeBusy"
+                      :aria-busy="voiceTranscriptDeleteBusy"
+                      @click="deleteAllProjectVoiceTranscripts"
+                    >{{ voiceTranscriptDeleteBusy ? '正在删除…' : '删除全部本项目转写结果' }}</button>
+                  </div>
+                </div>
+                <div v-if="voiceResumeMessage" class="mt-2 text-[11px] leading-relaxed text-[var(--app-accent)]" role="status">
+                  {{ voiceResumeMessage }}
+                </div>
+                <ErrorNotice v-if="voiceResumeError" :message="voiceResumeError" compact manual class="mt-1.5 text-[11px] text-[var(--danger-color)]" />
                 <div v-if="voiceTranscriptDeleteMessage" class="mt-2 text-[11px] leading-relaxed text-[var(--app-accent)]" role="status">
                   {{ voiceTranscriptDeleteMessage }}
                 </div>
@@ -1879,6 +1912,35 @@ const voiceTranscriptDeleteErrorMessage = (error) => {
     return String(detail.message || '删除全部本项目转写结果失败')
   }
   return String(detail || error?.message || '删除全部本项目转写结果失败')
+}
+
+const { autoTranscribeOnView, toggleAutoTranscribeOnView } = useVoiceAutoTranscribe()
+const voiceResumeBusy = ref(false)
+const voiceResumeMessage = ref('')
+const voiceResumeError = ref('')
+
+const resumeCurrentAccountVoiceTranscripts = async () => {
+  if (voiceResumeBusy.value) return
+  voiceResumeBusy.value = true
+  voiceResumeMessage.value = ''
+  voiceResumeError.value = ''
+  try {
+    const acc = String(chatAccounts.selectedAccount?.value || chatAccounts.accounts?.value?.[0] || '').trim()
+    if (!acc) {
+      throw new Error('请先选择或解密一个微信账号。')
+    }
+    const res = await api.startVoiceTranscriptionBatch({ account: acc })
+    const job = res?.job || res || {}
+    const total = Number(job.total || 0)
+    const skipped = Number(job.skipped || 0)
+    voiceResumeMessage.value = total > 0
+      ? `已启动续转任务（共 ${total} 条，已跳过 ${skipped} 条已转写语音），可在聊天顶栏「语音转文字」面板查看实时进度。`
+      : '已启动当前账号增量续转任务（自动跳过已转写语音），可在聊天顶栏「语音转文字」面板查看实时进度。'
+  } catch (error) {
+    voiceResumeError.value = String(error?.data?.detail?.message || error?.data?.detail || error?.message || '启动续转失败，请确认已下载本地语音模型。')
+  } finally {
+    voiceResumeBusy.value = false
+  }
 }
 
 const deleteAllProjectVoiceTranscripts = async () => {

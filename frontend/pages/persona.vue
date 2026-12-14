@@ -1,7 +1,10 @@
 <template>
   <div class="h-full flex min-h-0 bg-[var(--app-bg,#f5f5f5)] text-[var(--app-text-primary,#111)]">
-    <!-- 左栏：人物档案列表 -->
-    <aside class="w-64 shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0">
+    <!-- 左栏：人物档案列表（宽度可拖拽） -->
+    <aside
+      class="shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0 relative"
+      :style="{ width: `${listWidth}px` }"
+    >
       <div class="p-3 border-b border-[var(--app-border,#e5e7eb)] flex items-center justify-between gap-2">
         <h1 class="text-sm font-semibold">人物画像</h1>
         <button
@@ -49,8 +52,18 @@
       </div>
     </aside>
 
-    <!-- 右栏：人物画像详情 -->
-    <main class="flex-1 min-w-0 overflow-y-auto p-6">
+    <!-- 分隔条 1：拖拽调整左侧人物列表宽度 -->
+    <div
+      class="w-1.5 shrink-0 cursor-col-resize bg-transparent hover:bg-[#07c160]/35 active:bg-[#07c160]/60 transition-colors select-none"
+      title="左右拖拽调整人物列表宽度（双击恢复默认）"
+      @pointerdown="startResizeList"
+      @dblclick="resetListWidth"
+    />
+
+    <!-- 右侧主工作区：双栏设计（中栏画像 + 右栏同屏聊天，宽度均支持左右拖拽） -->
+    <div ref="rightSplitContainerRef" class="flex-1 min-w-0 flex min-h-0 overflow-hidden">
+      <!-- 中栏：人物画像详情 -->
+      <main class="flex-1 min-w-[280px] overflow-y-auto p-5">
       <div v-if="!activeSubject" class="h-full flex flex-col items-center justify-center text-center text-[var(--app-text-muted,#888)] gap-2">
         <p class="text-sm font-medium text-[var(--app-text-secondary,#555)]">选择或新建一位联系人，生成纯本地人物画像</p>
         <p class="text-xs max-w-md">零 Token 自动统计双方互动规律；点击「AI 生成/刷新画像」将使用您自配的模型提炼沟通风格、偏好雷区、历史约定与原文证据。</p>
@@ -88,6 +101,13 @@
               @click="exportPersonaMarkdown"
             >
               导出 Markdown
+            </button>
+            <button
+              type="button"
+              class="px-3 py-1.5 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] text-xs hover:border-[var(--app-accent,#07c160)]"
+              @click="toggleInlineChatPane"
+            >
+              {{ inlineChatOpen ? '隐藏同屏聊天' : '显示同屏聊天' }}
             </button>
             <button
               type="button"
@@ -224,6 +244,31 @@
       </div>
     </main>
 
+      <!-- 分隔条 2：拖拽调整画像栏与聊天栏宽度 -->
+      <div
+        v-if="activeSubject && inlineChatOpen"
+        class="w-1.5 shrink-0 cursor-col-resize bg-[var(--app-border,#e5e7eb)]/60 hover:bg-[#07c160]/50 active:bg-[#07c160]/70 transition-colors select-none"
+        title="左右拖拽调整画像与聊天栏宽度（双击恢复默认）"
+        @pointerdown="startResizeChatPane"
+        @dblclick="resetChatPaneWidth"
+      />
+
+      <!-- 右栏：同屏内嵌聊天记录 -->
+      <div
+        v-if="activeSubject && inlineChatOpen"
+        class="shrink-0 min-h-0 flex flex-col border-l border-[var(--app-border,#e5e7eb)]"
+        :style="{ width: `${chatPaneWidth}px` }"
+      >
+        <PersonaInlineChatPane
+          :account="selectedAccount"
+          :username="activeSubject.username"
+          :display-name="activeSubject.displayName"
+          :privacy-mode="privacyMode"
+          @open-full-chat="jumpToChat"
+        />
+      </div>
+    </div>
+
     <!-- 新建人物弹窗 -->
     <div v-if="createModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="createModalOpen = false">
       <div class="w-full max-w-md rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3">
@@ -262,19 +307,120 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import PersonaInlineChatPane from '~/components/persona/PersonaInlineChatPane.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 
 useHead({ title: '人物画像 - 微信数据分析工具' })
 
+const route = useRoute()
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
 const { selectedAccount } = storeToRefs(chatAccounts)
 const privacyStore = usePrivacyStore()
 const { privacyMode } = storeToRefs(privacyStore)
+
+const LIST_WIDTH_KEY = 'wda_persona_list_width_v1'
+const CHAT_WIDTH_KEY = 'wda_persona_chat_width_v1'
+const INLINE_CHAT_OPEN_KEY = 'wda_persona_inline_chat_open_v1'
+
+const readNum = (key, fallback, min, max) => {
+  if (!process.client || typeof window === 'undefined') return fallback
+  try {
+    const v = Number(window.localStorage.getItem(key))
+    if (Number.isFinite(v) && v >= min && v <= max) return Math.round(v)
+  } catch {}
+  return fallback
+}
+
+const listWidth = ref(readNum(LIST_WIDTH_KEY, 240, 180, 420))
+const chatPaneWidth = ref(readNum(CHAT_WIDTH_KEY, 420, 280, 760))
+const inlineChatOpen = ref(
+  process.client && typeof window !== 'undefined'
+    ? window.localStorage.getItem(INLINE_CHAT_OPEN_KEY) !== '0'
+    : true
+)
+const rightSplitContainerRef = ref(null)
+
+const toggleInlineChatPane = () => {
+  inlineChatOpen.value = !inlineChatOpen.value
+  if (process.client && typeof window !== 'undefined') {
+    try { window.localStorage.setItem(INLINE_CHAT_OPEN_KEY, inlineChatOpen.value ? '1' : '0') } catch {}
+  }
+}
+
+const resetListWidth = () => {
+  listWidth.value = 240
+  try { window.localStorage.setItem(LIST_WIDTH_KEY, '240') } catch {}
+}
+
+const resetChatPaneWidth = () => {
+  const containerW = rightSplitContainerRef.value?.clientWidth || 0
+  const next = containerW > 640 ? Math.round(containerW * 0.45) : 420
+  chatPaneWidth.value = Math.max(280, Math.min(760, next))
+  try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}
+}
+
+let activeResizeCleanup = null
+const startDragResize = (onMove, onDone) => {
+  if (!process.client || typeof window === 'undefined') return
+  if (activeResizeCleanup) activeResizeCleanup()
+  const handleMove = (e) => onMove(e)
+  const handleUp = () => {
+    window.removeEventListener('pointermove', handleMove)
+    window.removeEventListener('pointerup', handleUp)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    activeResizeCleanup = null
+    if (onDone) onDone()
+  }
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', handleMove)
+  window.addEventListener('pointerup', handleUp)
+  activeResizeCleanup = () => {
+    window.removeEventListener('pointermove', handleMove)
+    window.removeEventListener('pointerup', handleUp)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+  }
+}
+
+const startResizeList = (e) => {
+  const startX = e.clientX
+  const startW = listWidth.value
+  startDragResize(
+    (ev) => {
+      listWidth.value = Math.max(180, Math.min(420, Math.round(startW + (ev.clientX - startX))))
+    },
+    () => {
+      try { window.localStorage.setItem(LIST_WIDTH_KEY, String(listWidth.value)) } catch {}
+    }
+  )
+}
+
+const startResizeChatPane = (e) => {
+  const startX = e.clientX
+  const startW = chatPaneWidth.value
+  const containerW = rightSplitContainerRef.value?.clientWidth || 1200
+  const maxChatW = Math.max(320, Math.min(820, containerW - 280))
+  startDragResize(
+    (ev) => {
+      // Dragging left increases right chat pane width
+      chatPaneWidth.value = Math.max(280, Math.min(maxChatW, Math.round(startW - (ev.clientX - startX))))
+    },
+    () => {
+      try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}
+    }
+  )
+}
+
+onBeforeUnmount(() => {
+  if (activeResizeCleanup) activeResizeCleanup()
+})
 
 const subjects = ref([])
 const loadingList = ref(false)
@@ -480,7 +626,42 @@ watch(selectedAccount, () => {
   void loadSubjects()
 })
 
-onMounted(() => {
-  void loadSubjects()
+const handleRouteQuickPersona = async () => {
+  const uname = String(route.query?.username || '').trim()
+  if (!uname || !selectedAccount.value) return
+  const existing = subjects.value.find((s) => s.username === uname)
+  if (existing) {
+    await selectSubject(existing.id)
+    return
+  }
+  try {
+    const resp = await api.createPersonaSubject({
+      account: selectedAccount.value,
+      username: uname,
+      display_name: String(route.query?.name || uname),
+      avatar: String(route.query?.avatar || ''),
+    })
+    await loadSubjects()
+    if (resp?.subject?.id) {
+      await selectSubject(resp.subject.id)
+      statusNotice.value = `已将「${resp.subject.displayName || uname}」加入人物画像并更新基础统计`
+    }
+  } catch (e) {
+    errorNotice.value = e?.message || '快捷加入人物画像失败'
+  }
+}
+
+watch(
+  () => route.query?.username,
+  (uname) => {
+    if (uname && selectedAccount.value) {
+      void handleRouteQuickPersona()
+    }
+  }
+)
+
+onMounted(async () => {
+  await loadSubjects()
+  await handleRouteQuickPersona()
 })
 </script>

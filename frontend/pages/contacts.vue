@@ -138,6 +138,11 @@
                   >进入聊天</button>
                   <button
                     type="button"
+                    class="rounded-md border border-[#07c160]/40 bg-[#07c160]/10 px-2.5 py-1 text-xs font-medium text-[#07c160] transition hover:bg-[#07c160]/20"
+                    @click="openContactPersona(selectedContact)"
+                  >人物画像</button>
+                  <button
+                    type="button"
                     class="rounded-md border border-gray-200 px-2 py-1 text-xs text-gray-600 hover:bg-gray-50"
                     @click="copyContactUsername(selectedContact.username)"
                   >{{ copiedUsername === selectedContact.username ? '已复制' : '复制账号' }}</button>
@@ -411,6 +416,7 @@
     >
       <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="selectContactDetail(contextMenu.contact); closeContactContextMenu()">查看详细资料</button>
       <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="openContactInChat(contextMenu.contact.username); closeContactContextMenu()">进入聊天</button>
+      <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="openContactPersona(contextMenu.contact); closeContactContextMenu()">人物画像（建档 / 查看）</button>
       <button type="button" class="block w-full px-3 py-1.5 text-left hover:bg-gray-100" @click="copyContactUsername(contextMenu.contact.username); closeContactContextMenu()">复制微信号</button>
     </div>
   </div>
@@ -683,6 +689,17 @@ const openChatByUsername = (username) => {
   const u = String(username || '').trim()
   if (!u) return
   void navigateTo(`/chat/${encodeURIComponent(u)}`)
+}
+
+const openContactPersona = (contact) => {
+  const u = String(contact?.username || contact?.userName || '').trim()
+  if (!u) return
+  const name = String(contact?.displayName || contact?.remark || contact?.nickname || u)
+  const avatar = String(contact?.avatar || '')
+  void navigateTo({
+    path: '/persona',
+    query: { username: u, name, avatar },
+  })
 }
 
 const contactTypeIconPaths = {

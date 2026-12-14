@@ -8,7 +8,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from ..ai.messages import read_messages
+from ..ai.recent_messages import read_recent_messages_list
 from ..ai.providers import ProviderFailure
 from ..ai.service import get_ai_service
 from ..chat_helpers import _resolve_account_dir
@@ -89,19 +89,18 @@ class ExtractPromisesRequest(BaseModel):
     model_id: str = ""
 
 
-def _scan_account_followup_queue(account: str, base_url: str, max_sessions: int = 60) -> dict[str, Any]:
-    from .chat import _avatar_url_unified, _iter_session_candidates_for_copilot
-
+def _scan_account_followup_queue(
+    account: str,
+    base_url: str,
+    max_sessions: int = 60,
+    request: Request | None = None,
+) -> dict[str, Any]:
     account_dir = _resolve_account_dir(account)
     acc = account_dir.name
     states_map = get_session_states_map(acc)
     now_ts = int(time.time())
 
-    # Fallback: read recent sessions from session.db via existing helper if available
-    try:
-        candidates = _iter_session_candidates_for_copilot(account_dir, base_url, limit=max_sessions)
-    except Exception:
-        candidates = _fallback_list_recent_sessions(account_dir, base_url, limit=max_sessions)
+    candidates = _list_recent_sessions_for_copilot(account_dir, acc, base_url, limit=max_sessions, request=request)
 
     need_reply: list[dict[str, Any]] = []
     need_nudge: list[dict[str, Any]] = []
@@ -115,7 +114,7 @@ def _scan_account_followup_queue(account: str, base_url: str, max_sessions: int 
         if is_group and not (st and st.get("focusGroup")):
             continue
         try:
-            recent = read_messages(acc, uname, start=None, end=None, count=10)
+            recent = read_recent_messages_list(acc, uname, count=10)
         except Exception:
             recent = []
         if not recent:
@@ -169,6 +168,50 @@ def _scan_account_followup_queue(account: str, base_url: str, max_sessions: int 
         "promises": promises,
         "states": states_map,
     }
+
+
+def _list_recent_sessions_for_copilot(
+    account_dir,
+    account: str,
+    base_url: str,
+    limit: int = 60,
+    request: Request | None = None,
+) -> list[dict[str, Any]]:
+    if request is not None:
+        try:
+            from .chat import list_chat_sessions
+
+            res = list_chat_sessions(
+                request=request,
+                account=account,
+                limit=max(20, int(limit)),
+                include_hidden=False,
+                include_official=False,
+                preview="none",
+            )
+            sessions = res.get("sessions") if isinstance(res, dict) else []
+            out: list[dict[str, Any]] = []
+            for s in sessions or []:
+                if not isinstance(s, dict):
+                    continue
+                u = str(s.get("username") or s.get("id") or "").strip()
+                if not u or u.startswith("gh_") or u in {"weixin", "filehelper", "fmessage", "qmessage", "floatbottle", "newsapp"}:
+                    continue
+                out.append(
+                    {
+                        "username": u,
+                        "displayName": str(s.get("name") or s.get("displayName") or u),
+                        "avatar": str(s.get("avatar") or ""),
+                        "isGroup": bool(s.get("isGroup") or u.endswith("@chatroom")),
+                    }
+                )
+                if len(out) >= limit:
+                    break
+            if out:
+                return out
+        except Exception:
+            pass
+    return _fallback_list_recent_sessions(account_dir, base_url, limit=limit)
 
 
 def _fallback_list_recent_sessions(account_dir, base_url: str, limit: int = 60) -> list[dict[str, Any]]:
@@ -226,7 +269,7 @@ async def api_get_followup_queue(
 ):
     acc = _resolve_account_dir(account).name
     base_url = str(request.base_url).rstrip("/")
-    return await asyncio.to_thread(_scan_account_followup_queue, acc, base_url, max_sessions)
+    return await asyncio.to_thread(_scan_account_followup_queue, acc, base_url, max_sessions, request)
 
 
 @router.put("/sessions/{username}/state", summary="更新会话跟进状态、重要度或客户阶段")
@@ -289,7 +332,7 @@ def api_delete_promise(promise_id: str):
 @router.post("/promises/extract", summary="从会话最近记录抽取潜在承诺进入待确认区")
 async def api_extract_promises(req: ExtractPromisesRequest):
     acc = _resolve_account_dir(req.account).name
-    msgs = await asyncio.to_thread(read_messages, acc, req.username, None, None, 40)
+    msgs = await asyncio.to_thread(read_recent_messages_list, acc, req.username, 40)
     if not msgs:
         return {"status": "success", "extracted": []}
 
@@ -352,7 +395,7 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
     if not uname:
         raise HTTPException(400, "缺少目标会话 username。")
 
-    msgs = await asyncio.to_thread(read_messages, acc, uname, None, None, 24)
+    msgs = await asyncio.to_thread(read_recent_messages_list, acc, uname, 24)
     if not msgs:
         raise HTTPException(400, "当前会话暂无可用文本消息。")
 

@@ -35,41 +35,46 @@
       </div>
 
       <!-- 浏览分组标题（仅展开态显示） -->
-      <div v-if="sidebarExpanded" class="sidebar-rail-group-label">浏览</div>
-
-      <!-- Chat -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="聊天"
-        @click="goChat"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isChatRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <path d="M12 19.8C17.52 19.8 22 15.99 22 11.3C22 6.6 17.52 2.8 12 2.8C6.48 2.8 2 6.6 2 11.3C2 13.29 2.8 15.12 4.15 16.57C4.6 17.05 4.82 17.29 4.92 17.44C5.14 17.79 5.21 17.99 5.23 18.4C5.24 18.59 5.22 18.81 5.16 19.26C5.1 19.75 5.07 19.99 5.13 20.16C5.23 20.49 5.53 20.71 5.87 20.72C6.04 20.72 6.27 20.63 6.72 20.43L8.07 19.86C8.43 19.71 8.61 19.63 8.77 19.59C8.95 19.55 9.04 19.54 9.22 19.54C9.39 19.53 9.64 19.57 10.14 19.65C10.74 19.75 11.37 19.8 12 19.8Z" />
-            </svg>
-          </div>
-        </div>
+      <div v-if="sidebarExpanded" class="sidebar-rail-group-label flex items-center justify-between gap-1">
+        <span>浏览（可拖拽排序）</span>
+        <button
+          v-if="isCustomNavOrder"
+          type="button"
+          class="text-[10px] font-normal text-[#07c160] hover:underline"
+          title="恢复默认模块顺序"
+          @click.stop="resetNavOrder"
+        >
+          重置
+        </button>
       </div>
 
-      <!-- Moments -->
+      <!-- 可上下拖拽排序的功能模块导航列表 -->
       <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="朋友圈"
-        @click="goSns"
+        v-for="item in orderedNavItems"
+        :key="item.id"
+        draggable="true"
+        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group relative select-none"
+        :class="{
+          'opacity-40': draggingNavId === item.id,
+          'sidebar-rail-action--drop-before': dragOverNavId === item.id && dragOverPosition === 'before',
+          'sidebar-rail-action--drop-after': dragOverNavId === item.id && dragOverPosition === 'after',
+        }"
+        :title="item.title"
+        @click="item.onClick"
+        @dragstart="onNavDragStart(item.id, $event)"
+        @dragover.prevent="onNavDragOver(item.id, $event)"
+        @drop.prevent="onNavDrop(item.id)"
+        @dragend="onNavDragEnd"
       >
         <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isSnsRoute }">
-            <svg
-              class="w-full h-full"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
+          <div
+            class="sidebar-rail-icon"
+            :class="[item.iconClass || 'w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]', { 'sidebar-rail-icon-active': item.isActive() }]"
+          >
+            <svg v-if="item.id === 'chat'" class="w-full h-full" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 19.8C17.52 19.8 22 15.99 22 11.3C22 6.6 17.52 2.8 12 2.8C6.48 2.8 2 6.6 2 11.3C2 13.29 2.8 15.12 4.15 16.57C4.6 17.05 4.82 17.29 4.92 17.44C5.14 17.79 5.21 17.99 5.23 18.4C5.24 18.59 5.22 18.81 5.16 19.26C5.1 19.75 5.07 19.99 5.13 20.16C5.23 20.49 5.53 20.71 5.87 20.72C6.04 20.72 6.27 20.63 6.72 20.43L8.07 19.86C8.43 19.71 8.61 19.63 8.77 19.59C8.95 19.55 9.04 19.54 9.22 19.54C9.39 19.53 9.64 19.57 10.14 19.65C10.74 19.75 11.37 19.8 12 19.8Z" />
+            </svg>
+            <svg v-else-if="item.id === 'sns'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="10" />
               <line x1="14.31" y1="8" x2="20.05" y2="17.94" />
               <line x1="9.69" y1="8" x2="21.17" y2="8" />
@@ -78,240 +83,57 @@
               <line x1="14.31" y1="16" x2="2.83" y2="16" />
               <line x1="16.62" y1="12" x2="10.88" y2="21.94" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Favorites -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="收藏"
-        @click="goFavorites"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isFavoritesRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'favorites'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M6.5 4.5A2.5 2.5 0 0 1 9 2h6a2.5 2.5 0 0 1 2.5 2.5V21L12 17.5 6.5 21V4.5Z" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Files & Media -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="文件管理"
-        @click="goFiles"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isFilesRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'files'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Contacts -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="联系人"
-        @click="goContacts"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isContactsRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'contacts'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2" />
               <circle cx="10" cy="7" r="4" />
               <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
               <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <div
-          class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-          title="服务号"
-          @click="goBiz"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isBizRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'biz'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M11 5L6 9H2v6h4l5 4V5z"></path>
               <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Mini Programs -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="小程序"
-        @click="goMiniPrograms"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon sidebar-rail-icon-mini-program w-[18px] h-[18px]" :class="{ 'sidebar-rail-icon-active': isMiniProgramsRoute }">
-            <svg class="w-full h-full" viewBox="0 0 1025 1024" fill="currentColor" aria-hidden="true">
+            <svg v-else-if="item.id === 'mini-programs'" class="w-full h-full" viewBox="0 0 1025 1024" fill="currentColor" aria-hidden="true">
               <path d="M740.672 37.504c156.352 0 283.52 115.584 283.52 258.496 0 44.416-13.056 87.872-36.608 127.04-35.648 57.216-92.672 99.584-161.664 119.744a161.408 161.408 0 0 1-45.184 7.36 52.8 52.8 0 0 1-53.76-52.928c0-29.76 23.68-52.864 53.76-52.864 2.112 0 6.528 0 11.904-2.048 46.336-12.8 82.944-39.168 103.424-74.24 13.952-22.144 20.48-46.72 20.48-72.064 0-83.84-78.72-152.512-174.72-152.512a197.76 197.76 0 0 0-94.72 24.32c-50.816 28.544-80.896 76.16-80.896 128.192v443.904c0 89.984-50.752 172.672-134.848 219.328-45.184 25.408-96 38.272-147.712 38.272-156.288 0-283.52-115.648-283.52-258.56 0-44.352 13.12-87.872 36.608-127.04 35.648-57.216 92.736-99.584 161.664-119.68 19.328-5.312 32.384-7.36 45.184-7.36 30.272 0 53.824 23.36 53.824 52.864a52.8 52.8 0 0 1-53.76 52.928c-2.176 0-6.592 0-11.904 2.048-46.4 13.76-82.944 40.32-103.424 74.176-14.016 22.208-20.48 46.72-20.48 72.128 0 83.84 78.72 152.448 175.616 152.448a197.76 197.76 0 0 0 94.784-24.256c50.752-28.608 80.832-76.224 80.832-128.192V296.192c0-89.984 50.752-172.608 134.848-219.328a283.52 283.52 0 0 1 146.752-39.36z" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Finder / Live -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="视频号 / 直播"
-        @click="goFinder"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isFinderRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'finder'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="5" width="14" height="14" rx="2" />
               <path d="M17 9l4-2v10l-4-2" />
               <path d="M8.5 9.2v5.6L13 12l-4.5-2.8Z" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Payments -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="转账 / 红包"
-        @click="goPayments"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[16px] h-[16px]" :class="{ 'sidebar-rail-icon-active': isPaymentsRoute }">
-            <svg class="w-full h-full" viewBox="0 0 1109 1024" fill="currentColor" aria-hidden="true">
+            <svg v-else-if="item.id === 'payments'" class="w-full h-full" viewBox="0 0 1109 1024" fill="currentColor" aria-hidden="true">
               <path d="M391.183105 392.073178H42.628017a18.472141 18.472141 0 0 1-14.209339-30.976359l330.651321-355.233477a18.472141 18.472141 0 0 1 31.971013 12.646311v227.349426a18.472141 18.472141 0 0 0 18.472141 18.330047H1089.856308a18.614234 18.614234 0 0 1 18.472141 18.472141v90.93977a18.472141 18.472141 0 0 1-18.472141 18.472141H391.183105z m325.962239 239.853644H1065.700432a18.472141 18.472141 0 0 1 14.209339 30.976359l-330.367134 355.233477a18.472141 18.472141 0 0 1-31.971013-12.646311V778.851388a18.472141 18.472141 0 0 0-18.472141-18.472141H18.472141a18.472141 18.472141 0 0 1-18.472141-18.472141v-91.650237a18.472141 18.472141 0 0 1 18.472141-18.47214h698.673203z" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Wrapped -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="年度总结"
-        @click="goWrapped"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isWrappedRoute }">
-            <svg
-              class="w-full h-full"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
+            <svg v-else-if="item.id === 'wrapped'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="4" y="5" width="16" height="15" rx="2" />
               <path d="M8 3v4" />
               <path d="M16 3v4" />
               <path d="M4 9h16" />
               <path d="M8.5 15l2-2 1.5 1.5 3-3" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Anti-Revoke 防撤回 -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="防撤回"
-        @click="goAntiRecall"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isAntiRecallRoute }">
-            <svg
-              class="w-full h-full"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
+            <svg v-else-if="item.id === 'antirecall'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               <path d="m9 12 2 2 4-4" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- 人物画像 -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="人物画像"
-        @click="goPersona"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isPersonaRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'persona'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="8" r="4" />
               <path d="M4 20a8 8 0 0 1 16 0" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- 本地知识库 -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="知识库"
-        @click="goKnowledge"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isKnowledgeRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'knowledge'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
               <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- 防漏跟进与承诺中心 -->
-      <div
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="防漏跟进"
-        @click="goFollowup"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isFollowupRoute }">
-            <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg v-else-if="item.id === 'followup'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 11l3 3L22 4" />
               <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
             </svg>
-          </div>
-        </div>
-      </div>
-
-      <!-- Export -->
-      <div
-        v-if="showGlobalExportEntry"
-        class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group"
-        title="导出"
-        @click="openExportDialog"
-      >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
-          <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': exportDialogOpen }">
-            <svg
-              class="w-full h-full"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
+            <svg v-else-if="item.id === 'export'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v11" />
               <path d="M7.5 10.5L12 15l4.5-4.5" />
               <path d="M4 19h16" />
@@ -904,6 +726,122 @@ const toggleSidebarExpanded = () => {
   }
 }
 
+const NAV_ORDER_STORAGE_KEY = 'wda_sidebar_nav_order_v1'
+const DEFAULT_NAV_ORDER = [
+  'chat', 'sns', 'favorites', 'files', 'contacts', 'biz',
+  'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall',
+  'persona', 'knowledge', 'followup', 'export',
+]
+
+const loadSavedNavOrder = () => {
+  if (!process.client || typeof window === 'undefined') return [...DEFAULT_NAV_ORDER]
+  try {
+    const raw = window.localStorage.getItem(NAV_ORDER_STORAGE_KEY)
+    if (!raw) return [...DEFAULT_NAV_ORDER]
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return [...DEFAULT_NAV_ORDER]
+    const validSet = new Set(DEFAULT_NAV_ORDER)
+    const cleaned = parsed.filter((id) => typeof id === 'string' && validSet.has(id))
+    for (const id of DEFAULT_NAV_ORDER) {
+      if (!cleaned.includes(id)) cleaned.push(id)
+    }
+    return cleaned
+  } catch {
+    return [...DEFAULT_NAV_ORDER]
+  }
+}
+
+const navOrder = ref(loadSavedNavOrder())
+const draggingNavId = ref('')
+const dragOverNavId = ref('')
+const dragOverPosition = ref('before')
+
+const persistNavOrder = (ids) => {
+  if (!process.client || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(NAV_ORDER_STORAGE_KEY, JSON.stringify(ids))
+  } catch {}
+}
+
+const isCustomNavOrder = computed(() => {
+  if (navOrder.value.length !== DEFAULT_NAV_ORDER.length) return true
+  return navOrder.value.some((id, idx) => id !== DEFAULT_NAV_ORDER[idx])
+})
+
+const resetNavOrder = () => {
+  navOrder.value = [...DEFAULT_NAV_ORDER]
+  if (process.client && typeof window !== 'undefined') {
+    try { window.localStorage.removeItem(NAV_ORDER_STORAGE_KEY) } catch {}
+  }
+}
+
+const navItemRegistry = computed(() => ({
+  chat: { id: 'chat', title: '聊天', isActive: () => isChatRoute.value, onClick: goChat },
+  sns: { id: 'sns', title: '朋友圈', isActive: () => isSnsRoute.value, onClick: goSns },
+  favorites: { id: 'favorites', title: '收藏', isActive: () => isFavoritesRoute.value, onClick: goFavorites },
+  files: { id: 'files', title: '文件管理', isActive: () => isFilesRoute.value, onClick: goFiles },
+  contacts: { id: 'contacts', title: '联系人', isActive: () => isContactsRoute.value, onClick: goContacts },
+  biz: { id: 'biz', title: '服务号', isActive: () => isBizRoute.value, onClick: goBiz },
+  'mini-programs': { id: 'mini-programs', title: '小程序', iconClass: 'sidebar-rail-icon-mini-program w-[18px] h-[18px]', isActive: () => isMiniProgramsRoute.value, onClick: goMiniPrograms },
+  finder: { id: 'finder', title: '视频号 / 直播', isActive: () => isFinderRoute.value, onClick: goFinder },
+  payments: { id: 'payments', title: '转账 / 红包', iconClass: 'w-[16px] h-[16px]', isActive: () => isPaymentsRoute.value, onClick: goPayments },
+  wrapped: { id: 'wrapped', title: '年度总结', isActive: () => isWrappedRoute.value, onClick: goWrapped },
+  antirecall: { id: 'antirecall', title: '防撤回', isActive: () => isAntiRecallRoute.value, onClick: goAntiRecall },
+  persona: { id: 'persona', title: '人物画像', isActive: () => isPersonaRoute.value, onClick: goPersona },
+  knowledge: { id: 'knowledge', title: '知识库', isActive: () => isKnowledgeRoute.value, onClick: goKnowledge },
+  followup: { id: 'followup', title: '防漏跟进', isActive: () => isFollowupRoute.value, onClick: goFollowup },
+  export: { id: 'export', title: '导出', isActive: () => exportDialogOpen.value, onClick: openExportDialog, visible: () => showGlobalExportEntry.value },
+}))
+
+const orderedNavItems = computed(() => {
+  const reg = navItemRegistry.value
+  return navOrder.value
+    .map((id) => reg[id])
+    .filter((item) => item && (typeof item.visible !== 'function' || item.visible()))
+})
+
+const onNavDragStart = (id, event) => {
+  draggingNavId.value = id
+  dragOverNavId.value = ''
+  try {
+    event?.dataTransfer?.setData('text/plain', id)
+    if (event?.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  } catch {}
+}
+
+const onNavDragOver = (targetId, event) => {
+  if (!draggingNavId.value || draggingNavId.value === targetId) return
+  const rect = event?.currentTarget?.getBoundingClientRect?.()
+  if (rect && event?.clientY != null) {
+    dragOverPosition.value = (event.clientY - rect.top) < rect.height / 2 ? 'before' : 'after'
+  }
+  dragOverNavId.value = targetId
+}
+
+const onNavDrop = (targetId) => {
+  const sourceId = draggingNavId.value
+  if (!sourceId || sourceId === targetId) {
+    onNavDragEnd()
+    return
+  }
+  const next = navOrder.value.filter((id) => id !== sourceId)
+  let targetIdx = next.indexOf(targetId)
+  if (targetIdx === -1) {
+    next.push(sourceId)
+  } else {
+    if (dragOverPosition.value === 'after') targetIdx += 1
+    next.splice(targetIdx, 0, sourceId)
+  }
+  navOrder.value = next
+  persistNavOrder(next)
+  onNavDragEnd()
+}
+
+const onNavDragEnd = () => {
+  draggingNavId.value = ''
+  dragOverNavId.value = ''
+}
+
 </script>
 
 <style scoped>
@@ -1007,6 +945,26 @@ const toggleSidebarExpanded = () => {
 
 .sidebar-rail-icon-active {
   color: var(--sidebar-rail-icon-active-color);
+}
+
+.sidebar-rail-action--drop-before::before,
+.sidebar-rail-action--drop-after::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: var(--app-accent, #07c160);
+  pointer-events: none;
+}
+
+.sidebar-rail-action--drop-before::before {
+  top: 0;
+}
+
+.sidebar-rail-action--drop-after::before {
+  bottom: 0;
 }
 
 </style>

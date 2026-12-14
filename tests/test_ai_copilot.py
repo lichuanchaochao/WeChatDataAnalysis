@@ -118,3 +118,57 @@ def test_copilot_routes_registered() -> None:
     assert "/api/copilot/reply-drafts" in paths
     assert "/api/copilot/promises" in paths
     assert "/api/copilot/promises/extract" in paths
+
+
+def test_read_recent_messages_list_unwraps_dict_and_normalizes_is_self(monkeypatch) -> None:
+    from wechat_decrypt_tool.ai import recent_messages
+
+    captured: dict = {}
+
+    def fake_read_messages(account, username, start=None, end=None, count=None):
+        captured["end"] = end
+        captured["count"] = count
+        return {
+            "username": username,
+            "messages": [
+                {"time": 100, "text": "你好", "sender_id": "wxid_other", "media": {"isSent": False}},
+                {"time": 200, "text": "收到", "sender_id": "wxid_me", "media": {"isSent": True}},
+            ],
+        }
+
+    monkeypatch.setattr(recent_messages, "read_messages", fake_read_messages)
+    out = recent_messages.read_recent_messages_list("wxid_me", "wxid_other", count=50)
+    assert isinstance(captured["end"], int) and captured["end"] > 0
+    assert captured["count"] == 50
+    assert len(out) == 2
+    assert out[0]["is_self"] is False
+    assert out[1]["is_self"] is True
+
+
+def test_scan_account_followup_queue_no_import_error(monkeypatch, tmp_path: Path) -> None:
+    from wechat_decrypt_tool.routers import ai_copilot
+
+    acc_dir = tmp_path / "wxid_test"
+    acc_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(ai_copilot, "_resolve_account_dir", lambda _a: acc_dir)
+    monkeypatch.setattr(
+        ai_copilot,
+        "_list_recent_sessions_for_copilot",
+        lambda *_args, **_kwargs: [
+            {"username": "wxid_client", "displayName": "客户A", "avatar": "", "isGroup": False}
+        ],
+    )
+    monkeypatch.setattr(
+        ai_copilot,
+        "read_recent_messages_list",
+        lambda *_args, **_kwargs: [
+            {"time": 1700000000, "text": "在吗，帮我看下报价", "is_self": False}
+        ],
+    )
+    monkeypatch.setattr(ai_copilot, "get_session_states_map", lambda _a: {})
+    monkeypatch.setattr(ai_copilot, "list_promises", lambda _a: [])
+
+    res = ai_copilot._scan_account_followup_queue("wxid_test", "http://127.0.0.1:8000", max_sessions=20)
+    assert res["status"] == "success"
+    assert res["summary"]["needReplyCount"] == 1
+    assert res["needReply"][0]["username"] == "wxid_client"

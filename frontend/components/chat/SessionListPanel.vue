@@ -346,6 +346,14 @@
         <button
           type="button"
           class="block w-full px-3 py-1.5 text-left hover:bg-[var(--app-list-hover,#f3f4f6)]"
+          @click="openSessionPersona(sessionMenu.contact); closeSessionContextMenu()"
+        >
+          人物画像（建档 / 查看）
+        </button>
+        <div class="my-1 border-t border-[var(--app-border,#e5e7eb)]"></div>
+        <button
+          type="button"
+          class="block w-full px-3 py-1.5 text-left hover:bg-[var(--app-list-hover,#f3f4f6)]"
           @click="toggleFoldSession(sessionMenu.contact); closeSessionContextMenu()"
         >
           {{ isSessionFolded(sessionMenu.contact) ? '取消折叠该聊天' : '折叠该聊天' }}
@@ -825,6 +833,17 @@ export default defineComponent({
       }
     }
 
+    const openSessionPersona = async (contact) => {
+      const uname = String(contact?.username || contact?.id || '').trim()
+      if (!uname) return
+      const name = String(contact?.name || contact?.displayName || uname)
+      const avatar = String(contact?.avatar || '')
+      await navigateTo({
+        path: '/persona',
+        query: { username: uname, name, avatar },
+      })
+    }
+
     const openSessionContextMenu = (event, contact) => {
       sessionMenu.value = {
         open: true,
@@ -936,6 +955,7 @@ export default defineComponent({
       isSessionFolded,
       toggleFoldSession,
       sessionMenu,
+      openSessionPersona,
       openSessionContextMenu,
       closeSessionContextMenu,
       generalSearchPanelOpen,

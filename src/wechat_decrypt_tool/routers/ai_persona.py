@@ -7,7 +7,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..ai.messages import read_messages
+from ..ai.recent_messages import read_recent_messages_list
 from ..ai.providers import ProviderFailure
 from ..ai.service import get_ai_service
 from ..chat_helpers import _resolve_account_dir
@@ -48,8 +48,7 @@ class AnalyzeSubjectRequest(BaseModel):
 
 def _read_contact_messages_for_persona(account: str, username: str, limit: int = 300) -> list[dict[str, Any]]:
     try:
-        msgs = read_messages(account, username, start=None, end=None, count=max(50, min(1000, int(limit))))
-        return msgs if isinstance(msgs, list) else []
+        return read_recent_messages_list(account, username, count=max(50, min(1000, int(limit))))
     except Exception:
         return []
 
