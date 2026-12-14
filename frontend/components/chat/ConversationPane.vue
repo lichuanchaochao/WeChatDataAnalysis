@@ -238,8 +238,9 @@ export default defineComponent({
       const uname = String(c?.username || c?.id || '').trim()
       if (!uname) return
       await navigateTo({
-        path: '/persona',
+        path: '/crm',
         query: {
+          tab: 'pools',
           username: uname,
           name: String(c?.name || c?.displayName || uname),
           avatar: String(c?.avatar || ''),

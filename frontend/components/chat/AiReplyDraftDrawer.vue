@@ -57,6 +57,11 @@
             <option v-for="kb in knowledgeBases" :key="kb.id" :value="kb.id">知识库：{{ kb.name }}</option>
           </select>
 
+          <label class="flex items-center gap-1 text-[11px] text-[var(--app-text-secondary,#555)] shrink-0 cursor-pointer" title="将每条回复拆成 2~3 条 ≤30 字自然短句，像真人微信连发">
+            <input v-model="salesChampionMode" type="checkbox" />
+            <span>销冠短句</span>
+          </label>
+
           <label class="flex items-center gap-1 text-[11px] text-[var(--app-text-secondary,#555)] shrink-0 cursor-pointer" title="发给云端模型前自动隐藏手机号、证件号、银行卡和邮箱">
             <input v-model="redactSensitive" type="checkbox" />
             <span>脱敏</span>
@@ -75,6 +80,16 @@
 
       <div v-if="notice" class="text-xs px-2.5 py-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">{{ notice }}</div>
       <div v-if="errorMsg" class="text-xs px-2.5 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200">{{ errorMsg }}</div>
+
+      <!-- 春阳 5 大红线人工接管预警 -->
+      <div v-if="result?.redlineWarnings?.length" class="rounded-lg border border-rose-300 bg-rose-50 p-2.5 flex flex-col gap-1.5">
+        <div class="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+          <span>⚠️ 命中人工接管红线（建议亲自把关）</span>
+        </div>
+        <div v-for="w in result.redlineWarnings" :key="w.id" class="text-[11px] text-rose-700 leading-4">
+          <span class="font-medium">{{ w.label }}</span>（{{ w.matched }}）：{{ w.advice }}
+        </div>
+      </div>
 
       <!-- 过期提示 -->
       <div v-if="result?.stale" class="text-xs px-2.5 py-2 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 flex items-center justify-between gap-2">
@@ -115,6 +130,24 @@
             </span>
           </div>
 
+          <!-- 销冠短句分条逐句一键复制 -->
+          <div v-if="salesChampionMode && d.bubbles?.length > 1" class="flex flex-col gap-1.5">
+            <div
+              v-for="(bubble, bIdx) in d.bubbles"
+              :key="bIdx"
+              class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#95ec69]/25 border border-[#07c160]/25 text-xs"
+            >
+              <span class="leading-5 flex-1">{{ bubble }}</span>
+              <button
+                type="button"
+                class="shrink-0 px-2 py-0.5 rounded bg-white border border-[var(--app-border,#e5e7eb)] text-[10px] hover:border-[var(--app-accent,#07c160)]"
+                @click="copySingleBubble(bubble, `${idx}-${bIdx}`)"
+              >
+                {{ copiedBubbleKey === `${idx}-${bIdx}` ? '已复制 ✓' : `复制第${bIdx + 1}条` }}
+              </button>
+            </div>
+          </div>
+
           <textarea
             v-model="d.text"
             rows="3"
@@ -127,7 +160,7 @@
               class="px-3 py-1 rounded-md bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95"
               @click="onCopyDraft(d)"
             >
-              {{ copiedIndex === idx ? '已复制 ✓ 切微信 Ctrl+V' : '采纳并复制' }}
+              {{ copiedIndex === idx ? '已复制 ✓ 切微信 Ctrl+V' : '合并复制全部' }}
             </button>
           </div>
         </article>
@@ -189,8 +222,10 @@ const api = useApi()
 
 const intentOptions = [
   { value: 'auto', label: '智能判断' },
+  { value: 'quote_diagnose', label: '先问后报' },
+  { value: 'handle_hesitation', label: '破考虑考虑' },
+  { value: 'silent_icebreak', label: '记忆破冰' },
   { value: 'confirm', label: '确认收到' },
-  { value: 'quote', label: '给报价' },
   { value: 'schedule', label: '约时间' },
   { value: 'decline', label: '委婉拒绝' },
   { value: 'later', label: '我稍后回' },
@@ -200,6 +235,7 @@ const intent = ref('auto')
 const customNote = ref('')
 const knowledgeBaseId = ref('')
 const redactSensitive = ref(true)
+const salesChampionMode = ref(true)
 const knowledgeBases = ref([])
 
 const loading = ref(false)
@@ -208,6 +244,24 @@ const result = ref(null)
 const errorMsg = ref('')
 const notice = ref('')
 const copiedIndex = ref(-1)
+const copiedBubbleKey = ref('')
+
+const copySingleBubble = async (text, key) => {
+  const phs = findPlaceholders(text)
+  if (phs.length) {
+    pendingDraft.value = { text }
+    pendingDraftIdx.value = -1
+    pendingPlaceholders.value = phs
+    placeholderValues.value = Object.fromEntries(phs.map((p) => [p.token, '']))
+    placeholderModalOpen.value = true
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(String(text || ''))
+    copiedBubbleKey.value = key
+    setTimeout(() => { if (copiedBubbleKey.value === key) copiedBubbleKey.value = '' }, 1800)
+  } catch {}
+}
 
 const placeholderModalOpen = ref(false)
 const pendingDraft = ref(null)
@@ -237,6 +291,7 @@ const generate = async (force = false) => {
       custom_note: customNote.value,
       knowledge_base_id: knowledgeBaseId.value,
       redact_sensitive: redactSensitive.value,
+      sales_champion_mode: salesChampionMode.value,
       force_refresh: force,
     })
     result.value = resp

@@ -697,8 +697,8 @@ const openContactPersona = (contact) => {
   const name = String(contact?.displayName || contact?.remark || contact?.nickname || u)
   const avatar = String(contact?.avatar || '')
   void navigateTo({
-    path: '/persona',
-    query: { username: u, name, avatar },
+    path: '/crm',
+    query: { tab: 'pools', username: u, name, avatar },
   })
 }
 

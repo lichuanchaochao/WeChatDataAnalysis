@@ -25,6 +25,12 @@ from ..copilot_store import (
     update_promise,
     upsert_session_state,
 )
+from ..crm_store import (
+    detect_redlines,
+    get_crm_contact,
+    get_guardrails,
+    split_into_human_bubbles,
+)
 from ..knowledge_store import search_chunks
 from ..persona_store import extract_json_object, list_subjects
 from .ai import local_only
@@ -34,6 +40,9 @@ router = APIRouter(prefix="/api/copilot", dependencies=[Depends(local_only)])
 _INTENT_LABELS = {
     "auto": "自动判断意图",
     "confirm": "确认收到并安抚对方",
+    "quote_diagnose": "【先问后报】客户问价，绝不裸奔报价！先反问 1-2 个需求诊断问题，再给大概区间（未知金额用 [待填:价格]）",
+    "handle_hesitation": "【破解我考虑考虑】用滑梯效应，绝不回「好的随时联系」，低摩擦埋下好奇心种子或约好下次具体动作",
+    "silent_icebreak": "【沉默记忆破冰】严禁说「在吗/忙吗/有活动」，引用历史聊天里的专属细节自然开口",
     "quote": "回应报价/方案咨询（不确定金额用 [待填:价格] 占位）",
     "decline": "礼貌委婉拒绝但保持良好关系",
     "schedule": "主动约具体沟通或见面时间（不确定时间用 [待填:时间] 占位）",
@@ -58,6 +67,7 @@ class ReplyDraftRequest(BaseModel):
     custom_note: str = ""
     knowledge_base_id: str = ""
     redact_sensitive: bool = True
+    sales_champion_mode: bool = True
     force_refresh: bool = False
     profile_id: str = ""
     model_id: str = ""
@@ -400,11 +410,16 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
         raise HTTPException(400, "当前会话暂无可用文本消息。")
 
     last_msg_time = int(msgs[-1].get("time") or 0)
-    intent_key = f"{req.intent}:{req.knowledge_base_id}:{req.custom_note.strip()[:40]}:{int(req.redact_sensitive)}"
+    intent_key = f"{req.intent}:{req.knowledge_base_id}:{req.custom_note.strip()[:40]}:{int(req.redact_sensitive)}:{int(req.sales_champion_mode)}"
+
+    guardrails = get_guardrails(acc)
+    crm_contact = get_crm_contact(acc, uname)
 
     if not req.force_refresh:
         cached = get_cached_draft(acc, uname, intent_key, last_msg_time)
         if cached and not cached.get("stale"):
+            if "redlineWarnings" not in cached:
+                cached["redlineWarnings"] = detect_redlines(msgs, guardrails)
             return {"status": "success", "cached": True, **cached}
 
     # Gather context: recent messages + Persona card (if exists) + optional Knowledge Base top-3
@@ -438,33 +453,60 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
             break
 
     kb_block = ""
+    kb_hit_flag: bool | None = None
     if req.knowledge_base_id:
         last_other_texts = " ".join(str(m.get("text") or "") for m in msgs[-5:] if not m.get("is_self"))
         query_seed = (req.custom_note + " " + last_other_texts).strip() or "回复"
         kb_hits = search_chunks(req.knowledge_base_id, query_seed, limit=3)
+        kb_hit_flag = bool(kb_hits)
         if kb_hits:
             kb_block = "\n".join(f"- [{h.get('title')}] {str(h.get('content') or '')[:260]}" for h in kb_hits)
             sources_used.append(f"本地知识库命中 {len(kb_hits)} 条资料")
+
+    crm_block = ""
+    if crm_contact:
+        c_parts = [f"客户池：{crm_contact['pool']} / 旅途阶段：{crm_contact['journeyStage']}"]
+        if crm_contact.get("tags"):
+            c_parts.append("标签：" + "、".join(crm_contact["tags"][:8]))
+        if crm_contact.get("milestoneText"):
+            c_parts.append(f"关键节点：{crm_contact['milestoneText']} ({crm_contact.get('milestoneDate') or ''})")
+        crm_block = "\n".join(c_parts)
+        sources_used.append("私域分层与标签")
+
+    redline_warnings = detect_redlines(msgs, guardrails, knowledge_hit=kb_hit_flag)
 
     if not sources_used:
         sources_used.append("仅基于最近聊天记录生成")
 
     intent_desc = _INTENT_LABELS.get(req.intent, _INTENT_LABELS["auto"])
+    champion_rule = (
+        "【销冠真人感规则】：每条回复必须拆成 2~3 条自然短句（bubbles 数组，单条尽量 ≤30 字，像真人微信连发，不要一次发大段说明书；适当用自然口语，绝不说「亲」「您好很高兴为您服务」等客服腔）。\n"
+        if req.sales_champion_mode
+        else ""
+    )
+    guardrail_block = (
+        f"【企业红线铁律】：\n"
+        f"- 价格底线：{guardrails.get('priceFloorRule') or '严禁擅自编造优惠'}\n"
+        f"- 严禁承诺：{guardrails.get('forbiddenPromises') or '不确定就说我确认一下再回您'}\n"
+    )
     prompt = (
-        "你是用户的个人微信会话副驾驶。请根据下方最近聊天记录（以及人物画像、知识库资料），先给出简短的 3 行内对话摘要，"
+        "你是用户的个人微信私域销冠副驾驶。请根据下方最近聊天记录（以及人物画像、私域分层、知识库资料），先给出简短的 3 行内对话摘要，"
         "再生成 **3 条有明显决策立场差异、可直接复制发送的中文回复草稿**：\n"
         "1. 稳妥版（默认可直接发，礼貌稳重不越界）\n"
-        "2. 推进版（积极推动下一步/约时间/促成进展）\n"
+        "2. 推进版（用滑梯效应积极推动下一步/埋好奇心/约下一次，不逼单）\n"
         "3. 简短商务版（一两句话，直奔主题高效率）\n\n"
-        "【防幻觉硬规则】：凡是聊天记录和资料中未明确给出的具体金额、日期、地址或承诺细节，严禁编造，必须写成 `[待填:价格]`、`[待填:时间]` 等占位符，方便用户在复制前补全。\n"
+        + champion_rule
+        + guardrail_block
+        + "【防幻觉硬规则】：凡是聊天记录和资料中未明确给出的具体金额、日期、地址或承诺细节，严禁编造，必须写成 `[待填:价格]`、`[待填:时间]` 等占位符，方便用户在复制前补全。\n"
         f"本次回复意图：{intent_desc}\n"
         f"用户补充要求：{req.custom_note.strip() or '无'}\n"
+        + (f"\n<私域分层与节点>\n{crm_block}\n</私域分层与节点>\n" if crm_block else "")
         + (f"\n<联系人画像>\n{persona_block}\n</联系人画像>\n" if persona_block else "")
         + (f"\n<本地知识库资料>\n{kb_block}\n</本地知识库资料>\n" if kb_block else "")
         + "\n<最近聊天记录>\n"
         + "\n".join(recent_lines)
         + "\n</最近聊天记录>\n\n"
-        '请严格输出合法 JSON：{"summary":"2-3句简明摘要","drafts":[{"stance":"稳妥版","tag":"稳妥礼貌","text":"..."},{"stance":"推进版","tag":"积极推进","text":"..."},{"stance":"简短商务版","tag":"极简高效","text":"..."}]}'
+        '请严格输出合法 JSON：{"summary":"2-3句简明摘要","drafts":[{"stance":"稳妥版","tag":"稳妥礼貌","bubbles":["短句1","短句2"],"text":"合并文本"},{"stance":"推进版","tag":"滑梯推进","bubbles":["短句1","短句2"],"text":"合并文本"},{"stance":"简短商务版","tag":"极简高效","bubbles":["短句1"],"text":"合并文本"}]}'
     )
 
     ai_svc = get_ai_service()
@@ -485,27 +527,49 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
     for idx, d in enumerate(raw_drafts[:3]):
         if not isinstance(d, dict):
             continue
+        raw_bubbles = d.get("bubbles")
+        bubbles = (
+            [str(b).strip() for b in raw_bubbles if str(b).strip()][:4]
+            if isinstance(raw_bubbles, list)
+            else []
+        )
         txt = str(d.get("text") or "").strip()
+        if not txt and bubbles:
+            txt = "\n".join(bubbles)
         if not txt:
             continue
+        if not bubbles:
+            bubbles = split_into_human_bubbles(txt) if req.sales_champion_mode else [txt]
         st_name, st_tag = default_stances[idx] if idx < 3 else ("备选", "备选")
         drafts.append(
             {
                 "stance": str(d.get("stance") or st_name),
                 "tag": str(d.get("tag") or st_tag),
                 "text": txt,
+                "bubbles": bubbles,
                 "placeholders": extract_placeholders(txt),
             }
         )
 
     if not drafts and raw_text.strip():
         txt = raw_text.strip()[:500]
-        drafts.append({"stance": "稳妥版", "tag": "默认回复", "text": txt, "placeholders": extract_placeholders(txt)})
+        bubbles = split_into_human_bubbles(txt) if req.sales_champion_mode else [txt]
+        drafts.append(
+            {
+                "stance": "稳妥版",
+                "tag": "默认回复",
+                "text": txt,
+                "bubbles": bubbles,
+                "placeholders": extract_placeholders(txt),
+            }
+        )
 
     payload = {
         "summary": str(parsed.get("summary") or "").strip(),
         "sources": sources_used,
         "redacted": bool(req.redact_sensitive),
+        "salesChampionMode": bool(req.sales_champion_mode),
+        "redlineWarnings": redline_warnings,
         "lastMsgTime": last_msg_time,
         "stale": False,
         "model": str(profile.get("model") or ""),

@@ -115,6 +115,7 @@ const accountDataRoutePrefixes = [
   '/payments',
   '/revokes',
   '/wrapped',
+  '/crm',
   '/persona',
   '/knowledge',
   '/followup'

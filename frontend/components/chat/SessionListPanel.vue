@@ -839,8 +839,8 @@ export default defineComponent({
       const name = String(contact?.name || contact?.displayName || uname)
       const avatar = String(contact?.avatar || '')
       await navigateTo({
-        path: '/persona',
-        query: { username: uname, name, avatar },
+        path: '/crm',
+        query: { tab: 'pools', username: uname, name, avatar },
       })
     }
 

@@ -1421,6 +1421,41 @@ export const useApi = () => {
     })
   }
 
+  // 私域营销 CRM 工作台 API（后端 routers/crm.py & knowledge extract）
+  const getCrmWorkspace = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/crm/workspace${q}`)
+  }
+  const getCrmSilentRadar = async (account = '', { minDays = 15, maxSessions = 120 } = {}) => {
+    const params = new URLSearchParams()
+    if (account) params.set('account', account)
+    params.set('min_days', String(minDays))
+    params.set('max_sessions', String(maxSessions))
+    return await request(`/crm/silent-radar?${params.toString()}`)
+  }
+  const upsertCrmContact = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}`, { method: 'PUT', body: payload })
+  }
+  const batchAssignCrmPool = async (payload = {}) => {
+    return await request('/crm/contacts/batch-pool', { method: 'POST', body: payload })
+  }
+  const aiClassifyCrmContact = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/ai-classify`, { method: 'POST', body: payload })
+  }
+  const generateCrmIcebreaker = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/icebreaker`, { method: 'POST', body: payload })
+  }
+  const getCrmGuardrails = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/crm/guardrails${q}`)
+  }
+  const saveCrmGuardrails = async (payload = {}) => {
+    return await request('/crm/guardrails', { method: 'PUT', body: payload })
+  }
+  const extractKnowledgeFromChats = async (baseId, payload = {}) => {
+    return await request(`/knowledge/bases/${encodeURIComponent(baseId)}/extract-from-chats`, { method: 'POST', body: payload })
+  }
+
 
   return {
     pickSystemDirectory,
@@ -1571,5 +1606,14 @@ export const useApi = () => {
     updateCopilotPromise,
     deleteCopilotPromise,
     extractCopilotPromises,
+    getCrmWorkspace,
+    getCrmSilentRadar,
+    upsertCrmContact,
+    batchAssignCrmPool,
+    aiClassifyCrmContact,
+    generateCrmIcebreaker,
+    getCrmGuardrails,
+    saveCrmGuardrails,
+    extractKnowledgeFromChats,
   }
 }

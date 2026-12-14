@@ -6,7 +6,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from ..ai.messages import read_messages
+from ..ai.recent_messages import read_recent_messages_list
 from ..ai.providers import ProviderFailure
 from ..ai.service import get_ai_service
 from ..chat_helpers import _resolve_account_dir
@@ -63,6 +63,14 @@ class AskBaseRequest(BaseModel):
     model_id: str = ""
 
 
+class ExtractChampionPlaybookRequest(BaseModel):
+    usernames: list[str]
+    title: str = "销冠聊天记录提炼话术与异议处理"
+    max_per_conversation: int = 120
+    profile_id: str = ""
+    model_id: str = ""
+
+
 @router.get("/bases", summary="获取本地知识库列表")
 def api_list_knowledge_bases(account: Optional[str] = None):
     acc = _resolve_account_dir(account).name
@@ -115,7 +123,7 @@ def _sync_base_worker(base: dict[str, Any], max_per_conv: int) -> int:
     per_limit = max(50, min(1500, int(max_per_conv or 400)))
     for uname in convs:
         try:
-            msgs = read_messages(acc, uname, start=None, end=None, count=per_limit)
+            msgs = read_recent_messages_list(acc, uname, count=per_limit)
         except Exception:
             msgs = []
         if not msgs:
@@ -258,3 +266,72 @@ async def api_ask_knowledge_base(base_id: str, req: AskBaseRequest):
 
     record = save_answer(base_id, question, answer_text, citations)
     return {"status": "success", "answer": record}
+
+
+@router.post("/bases/{base_id}/extract-from-chats", summary="从真实聊天记录一键提炼销冠话术、异议处理与避坑指南并入库")
+async def api_extract_champion_playbook(base_id: str, req: ExtractChampionPlaybookRequest):
+    base = get_base(base_id)
+    if base is None:
+        raise HTTPException(404, "知识库不存在。")
+    usernames = [str(u).strip() for u in (req.usernames or []) if str(u).strip()][:10]
+    if not usernames:
+        raise HTTPException(400, "请至少勾选 1 个聊天会话（建议同时包含成交客户与砍价/丢单客户）。")
+
+    acc = base["account"]
+    per_limit = max(30, min(200, int(req.max_per_conversation or 120)))
+
+    def _collect() -> list[str]:
+        blocks: list[str] = []
+        for idx, uname in enumerate(usernames, start=1):
+            try:
+                msgs = read_recent_messages_list(acc, uname, count=per_limit)
+            except Exception:
+                msgs = []
+            lines = []
+            for m in msgs[-80:]:
+                txt = str(m.get("text") or "").strip()
+                if not txt:
+                    continue
+                who = "我(销售)" if m.get("is_self") else "客户"
+                lines.append(f"{who}: {txt[:200]}")
+            if lines:
+                blocks.append(f"=== 会话样本 {idx} ({uname}) ===\n" + "\n".join(lines))
+        return blocks
+
+    sample_blocks = await asyncio.to_thread(_collect)
+    if not sample_blocks:
+        raise HTTPException(400, "所选会话中未提取到可分析的文本消息。")
+
+    prompt = (
+        "你是私域销冠复刻教练。请分析下方真实的微信聊天记录样本，提炼出一份可直接放进企业知识库的实战《销冠话术与避坑手册》（Markdown 格式），必须包含 4 个板块：\n"
+        "1. **高频客户问题与标准回答（先问后报原则）**\n"
+        "2. **核心异议与砍价应对（嫌贵、比价、我考虑考虑的滑梯推进话术）**\n"
+        "3. **高转化销冠沟通习惯（短句节奏、破冰方式、约下一次动作）**\n"
+        "4. **丢单/踩坑警示与红线（哪些说法会把客户聊跑、哪些情况必须转人工）**\n"
+        "严禁编造样本中不存在的产品参数或虚假承诺，不确定的数字用 `[待填:价格]` 占位。\n\n"
+        + "\n\n".join(sample_blocks)[:24000]
+    )
+
+    ai_svc = get_ai_service()
+    try:
+        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        client = ai_svc.models.client(profile)
+        resp = await asyncio.to_thread(client.invoke, prompt)
+        playbook_md = str(getattr(resp, "content", resp) or "").strip()
+    except ProviderFailure as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f"提炼销冠话术失败，请先在「设置 → AI 服务」配置可用模型：{exc}") from exc
+
+    if not playbook_md:
+        raise HTTPException(502, "模型未返回有效内容。")
+
+    title = str(req.title or "销冠聊天记录提炼话术与异议处理").strip()
+    chunk = add_note_chunk(
+        base_id,
+        title,
+        playbook_md,
+        source_type="champion_playbook",
+        username=",".join(usernames[:3]),
+    )
+    return {"status": "success", "chunk": chunk, "base": get_base(base_id)}

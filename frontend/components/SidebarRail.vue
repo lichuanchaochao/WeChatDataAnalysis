@@ -133,17 +133,10 @@
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               <path d="m9 12 2 2 4-4" />
             </svg>
-            <svg v-else-if="item.id === 'persona'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="8" r="4" />
-              <path d="M4 20a8 8 0 0 1 16 0" />
-            </svg>
-            <svg v-else-if="item.id === 'knowledge'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
-            </svg>
-            <svg v-else-if="item.id === 'followup'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M9 11l3 3L22 4" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            <svg v-else-if="item.id === 'crm'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="m16 11 2 2 4-4" />
             </svg>
             <svg v-else-if="item.id === 'export'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v11" />
@@ -641,9 +634,12 @@ const isFinderRoute = computed(() => route.path?.startsWith('/finder'))
 const isPaymentsRoute = computed(() => route.path?.startsWith('/payments'))
 const isWrappedRoute = computed(() => route.path?.startsWith('/wrapped'))
 const isAntiRecallRoute = computed(() => route.path?.startsWith('/antirecall'))
-const isPersonaRoute = computed(() => route.path?.startsWith('/persona'))
-const isKnowledgeRoute = computed(() => route.path?.startsWith('/knowledge'))
-const isFollowupRoute = computed(() => route.path?.startsWith('/followup'))
+const isCrmRoute = computed(() =>
+  route.path?.startsWith('/crm')
+  || route.path?.startsWith('/persona')
+  || route.path?.startsWith('/knowledge')
+  || route.path?.startsWith('/followup')
+)
 
 const goChat = async () => { await navigateTo('/chat') }
 const goSns = async () => { await navigateTo('/sns') }
@@ -656,9 +652,7 @@ const goFinder = async () => { await navigateTo('/finder') }
 const goPayments = async () => { await navigateTo('/payments') }
 const goWrapped = async () => { await navigateTo('/wrapped') }
 const goAntiRecall = async () => { await navigateTo('/antirecall') }
-const goPersona = async () => { await navigateTo('/persona') }
-const goKnowledge = async () => { await navigateTo('/knowledge') }
-const goFollowup = async () => { await navigateTo('/followup') }
+const goCrm = async () => { await navigateTo('/crm') }
 const goGuide = async () => { await navigateTo('/') }
 const goSettings = () => { openSettingsDialog() }
 
@@ -820,9 +814,8 @@ const startSidebarResize = (e) => {
 
 const NAV_ORDER_STORAGE_KEY = 'wda_sidebar_nav_order_v1'
 const DEFAULT_NAV_ORDER = [
-  'chat', 'sns', 'favorites', 'files', 'contacts', 'biz',
-  'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall',
-  'persona', 'knowledge', 'followup', 'export',
+  'chat', 'crm', 'sns', 'favorites', 'files', 'contacts', 'biz',
+  'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall', 'export',
 ]
 
 const loadSavedNavOrder = () => {
@@ -833,7 +826,11 @@ const loadSavedNavOrder = () => {
     const parsed = JSON.parse(raw)
     if (!Array.isArray(parsed)) return [...DEFAULT_NAV_ORDER]
     const validSet = new Set(DEFAULT_NAV_ORDER)
-    const cleaned = parsed.filter((id) => typeof id === 'string' && validSet.has(id))
+    const migrated = parsed.map((id) => (id === 'persona' || id === 'followup' || id === 'knowledge' ? 'crm' : id))
+    const cleaned = []
+    for (const id of migrated) {
+      if (typeof id === 'string' && validSet.has(id) && !cleaned.includes(id)) cleaned.push(id)
+    }
     for (const id of DEFAULT_NAV_ORDER) {
       if (!cleaned.includes(id)) cleaned.push(id)
     }
@@ -879,9 +876,7 @@ const navItemRegistry = computed(() => ({
   payments: { id: 'payments', title: '转账 / 红包', iconClass: 'w-[16px] h-[16px]', isActive: () => isPaymentsRoute.value, onClick: goPayments },
   wrapped: { id: 'wrapped', title: '年度总结', isActive: () => isWrappedRoute.value, onClick: goWrapped },
   antirecall: { id: 'antirecall', title: '防撤回', isActive: () => isAntiRecallRoute.value, onClick: goAntiRecall },
-  persona: { id: 'persona', title: '人物画像', isActive: () => isPersonaRoute.value, onClick: goPersona },
-  knowledge: { id: 'knowledge', title: '知识库', isActive: () => isKnowledgeRoute.value, onClick: goKnowledge },
-  followup: { id: 'followup', title: '防漏跟进', isActive: () => isFollowupRoute.value, onClick: goFollowup },
+  crm: { id: 'crm', title: '私域营销', isActive: () => isCrmRoute.value, onClick: goCrm },
   export: { id: 'export', title: '导出', isActive: () => exportDialogOpen.value, onClick: openExportDialog, visible: () => showGlobalExportEntry.value },
 }))
 
