@@ -35,6 +35,7 @@
         </div>
         <div class="ml-auto flex shrink-0 items-center gap-2">
           <button
+            v-if="!hidePersonaButton"
             type="button"
             class="header-btn-icon"
             :disabled="!selectedContact"

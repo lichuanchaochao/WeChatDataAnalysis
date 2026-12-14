@@ -253,18 +253,18 @@
         @dblclick="resetChatPaneWidth"
       />
 
-      <!-- 右栏：同屏内嵌聊天记录 -->
+      <!-- 右栏：完整微信对话界面（与聊天页一致） -->
       <div
         v-if="activeSubject && inlineChatOpen"
         class="shrink-0 min-h-0 flex flex-col border-l border-[var(--app-border,#e5e7eb)]"
         :style="{ width: `${chatPaneWidth}px` }"
       >
-        <PersonaInlineChatPane
+        <EmbeddedChatWorkspace
           :account="selectedAccount"
           :username="activeSubject.username"
           :display-name="activeSubject.displayName"
-          :privacy-mode="privacyMode"
-          @open-full-chat="jumpToChat"
+          :avatar="activeSubject.avatar"
+          :hide-persona-button="true"
         />
       </div>
     </div>
@@ -309,7 +309,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import PersonaInlineChatPane from '~/components/persona/PersonaInlineChatPane.vue'
+import EmbeddedChatWorkspace from '~/components/chat/EmbeddedChatWorkspace.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
@@ -337,7 +337,7 @@ const readNum = (key, fallback, min, max) => {
 }
 
 const listWidth = ref(readNum(LIST_WIDTH_KEY, 240, 180, 420))
-const chatPaneWidth = ref(readNum(CHAT_WIDTH_KEY, 420, 280, 760))
+const chatPaneWidth = ref(readNum(CHAT_WIDTH_KEY, 520, 320, 960))
 const inlineChatOpen = ref(
   process.client && typeof window !== 'undefined'
     ? window.localStorage.getItem(INLINE_CHAT_OPEN_KEY) !== '0'
@@ -359,8 +359,8 @@ const resetListWidth = () => {
 
 const resetChatPaneWidth = () => {
   const containerW = rightSplitContainerRef.value?.clientWidth || 0
-  const next = containerW > 640 ? Math.round(containerW * 0.45) : 420
-  chatPaneWidth.value = Math.max(280, Math.min(760, next))
+  const next = containerW > 720 ? Math.round(containerW * 0.5) : 520
+  chatPaneWidth.value = Math.max(320, Math.min(960, next))
   try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}
 }
 
@@ -406,11 +406,11 @@ const startResizeChatPane = (e) => {
   const startX = e.clientX
   const startW = chatPaneWidth.value
   const containerW = rightSplitContainerRef.value?.clientWidth || 1200
-  const maxChatW = Math.max(320, Math.min(820, containerW - 280))
+  const maxChatW = Math.max(360, Math.min(960, containerW - 280))
   startDragResize(
     (ev) => {
       // Dragging left increases right chat pane width
-      chatPaneWidth.value = Math.max(280, Math.min(maxChatW, Math.round(startW - (ev.clientX - startX))))
+      chatPaneWidth.value = Math.max(320, Math.min(maxChatW, Math.round(startW - (ev.clientX - startX))))
     },
     () => {
       try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}

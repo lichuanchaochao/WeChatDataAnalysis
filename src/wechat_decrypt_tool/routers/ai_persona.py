@@ -79,10 +79,17 @@ async def api_create_persona_subject(req: CreateSubjectRequest):
 
 
 @router.get("/subjects/{subject_id}", summary="获取人物画像详情（含统计、卡片与事实锚点）")
-def api_get_persona_subject(subject_id: str):
+async def api_get_persona_subject(subject_id: str):
     detail = get_subject_detail(subject_id)
     if detail is None:
         raise HTTPException(404, "人物档案不存在。")
+    if not (detail.get("stats") or {}).get("totalMessages"):
+        msgs = await asyncio.to_thread(_read_contact_messages_for_persona, detail["account"], detail["username"], 600)
+        if msgs:
+            stats = compute_zero_token_stats(msgs)
+            updated = update_subject(subject_id, stats=stats)
+            if updated is not None:
+                detail = updated
     return {"status": "success", "subject": detail}
 
 
