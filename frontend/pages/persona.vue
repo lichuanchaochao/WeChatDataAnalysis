@@ -345,6 +345,15 @@ const inlineChatOpen = ref(
 )
 const rightSplitContainerRef = ref(null)
 
+const restorePersonaWidths = () => {
+  if (!process.client || typeof window === 'undefined') return
+  listWidth.value = readNum(LIST_WIDTH_KEY, 240, 180, 420)
+  chatPaneWidth.value = readNum(CHAT_WIDTH_KEY, 520, 320, 960)
+  try {
+    inlineChatOpen.value = window.localStorage.getItem(INLINE_CHAT_OPEN_KEY) !== '0'
+  } catch {}
+}
+
 const toggleInlineChatPane = () => {
   inlineChatOpen.value = !inlineChatOpen.value
   if (process.client && typeof window !== 'undefined') {
@@ -395,6 +404,7 @@ const startResizeList = (e) => {
   startDragResize(
     (ev) => {
       listWidth.value = Math.max(180, Math.min(420, Math.round(startW + (ev.clientX - startX))))
+      try { window.localStorage.setItem(LIST_WIDTH_KEY, String(listWidth.value)) } catch {}
     },
     () => {
       try { window.localStorage.setItem(LIST_WIDTH_KEY, String(listWidth.value)) } catch {}
@@ -411,6 +421,7 @@ const startResizeChatPane = (e) => {
     (ev) => {
       // Dragging left increases right chat pane width
       chatPaneWidth.value = Math.max(320, Math.min(maxChatW, Math.round(startW - (ev.clientX - startX))))
+      try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}
     },
     () => {
       try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(chatPaneWidth.value)) } catch {}
@@ -661,6 +672,7 @@ watch(
 )
 
 onMounted(async () => {
+  restorePersonaWidths()
   await loadSubjects()
   await handleRouteQuickPersona()
 })

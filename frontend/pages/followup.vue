@@ -320,6 +320,14 @@ const rightChatOpen = ref(
 )
 const activeChatTarget = ref(null)
 
+const restoreFollowupWidths = () => {
+  if (!process.client || typeof window === 'undefined') return
+  rightChatWidth.value = readNum(CHAT_WIDTH_KEY, 540, 340, 960)
+  try {
+    rightChatOpen.value = window.localStorage.getItem(CHAT_OPEN_KEY) !== '0'
+  } catch {}
+}
+
 const toggleRightChat = () => {
   rightChatOpen.value = !rightChatOpen.value
   if (process.client && typeof window !== 'undefined') {
@@ -358,6 +366,7 @@ const startResizeRightChat = (e) => {
   const maxW = Math.max(380, Math.min(960, containerW - 340))
   const handleMove = (ev) => {
     rightChatWidth.value = Math.max(340, Math.min(maxW, Math.round(startW - (ev.clientX - startX))))
+    try { window.localStorage.setItem(CHAT_WIDTH_KEY, String(rightChatWidth.value)) } catch {}
   }
   const handleUp = () => {
     window.removeEventListener('pointermove', handleMove)
@@ -480,5 +489,8 @@ const goChat = async (username) => {
 }
 
 watch(selectedAccount, () => { void loadQueue() })
-onMounted(() => { void loadQueue() })
+onMounted(() => {
+  restoreFollowupWidths()
+  void loadQueue()
+})
 </script>

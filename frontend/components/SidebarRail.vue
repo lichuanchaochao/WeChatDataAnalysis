@@ -1,8 +1,20 @@
 <template>
   <div
-    class="sidebar-rail theme-scope border-r flex flex-col"
-    :class="{ 'sidebar-rail--expanded': sidebarExpanded }"
+    class="sidebar-rail theme-scope border-r flex flex-col relative"
+    :class="{
+      'sidebar-rail--expanded': sidebarExpanded,
+      'sidebar-rail--resizing': sidebarResizing,
+    }"
+    :style="sidebarRailStyle"
   >
+    <!-- 右边缘拖拽条：支持左右拖拽调节导航栏宽度并自动记忆 -->
+    <div
+      class="sidebar-rail-resizer"
+      :class="{ 'sidebar-rail-resizer--active': sidebarResizing }"
+      title="左右拖拽调整导航栏宽度（双击恢复默认）"
+      @pointerdown.stop.prevent="startSidebarResize"
+      @dblclick.stop="resetSidebarWidth"
+    />
     <div
       v-if="isMacosDesktop"
       class="macos-sidebar-titlebar-spacer"
@@ -576,6 +588,7 @@ watch(selectedAccount, () => {
 
 onMounted(async () => {
   isMacosDesktop.value = window?.wechatDesktop?.platform === 'darwin'
+  restoreSidebarLayout()
   await chatAccounts.ensureLoaded()
   if (process.client && typeof window !== 'undefined') {
     window.addEventListener('keydown', onWindowKeydown)
@@ -583,6 +596,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  if (sidebarResizeCleanup) sidebarResizeCleanup()
   if (!process.client || typeof window === 'undefined') return
   window.removeEventListener('keydown', onWindowKeydown)
 })
@@ -711,18 +725,96 @@ const deleteCurrentAccountData = async () => {
   }
 }
 
+const SIDEBAR_WIDTH_KEY = 'wda_sidebar_rail_width_v1'
+const SIDEBAR_COLLAPSED_WIDTH = 52
+const SIDEBAR_DEFAULT_EXPANDED_WIDTH = 184
+const SIDEBAR_MIN_EXPANDED_WIDTH = 108
+const SIDEBAR_MAX_EXPANDED_WIDTH = 280
+const SIDEBAR_COLLAPSE_THRESHOLD = 84
+
 const sidebarExpanded = ref(false)
-if (process.client && typeof window !== 'undefined') {
+const sidebarExpandedWidth = ref(SIDEBAR_DEFAULT_EXPANDED_WIDTH)
+const sidebarResizing = ref(false)
+let sidebarResizeCleanup = null
+
+const restoreSidebarLayout = () => {
+  if (!process.client || typeof window === 'undefined') return
   try {
     sidebarExpanded.value = window.localStorage.getItem('ui.sidebarExpanded') === '1'
+    const savedW = Number(window.localStorage.getItem(SIDEBAR_WIDTH_KEY))
+    if (Number.isFinite(savedW) && savedW >= SIDEBAR_MIN_EXPANDED_WIDTH && savedW <= SIDEBAR_MAX_EXPANDED_WIDTH) {
+      sidebarExpandedWidth.value = Math.round(savedW)
+    }
   } catch {}
 }
+
+restoreSidebarLayout()
+
+const persistSidebarLayout = () => {
+  if (!process.client || typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem('ui.sidebarExpanded', sidebarExpanded.value ? '1' : '0')
+    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(Math.round(sidebarExpandedWidth.value)))
+  } catch {}
+}
+
+const sidebarRailStyle = computed(() => {
+  const w = sidebarExpanded.value ? sidebarExpandedWidth.value : SIDEBAR_COLLAPSED_WIDTH
+  return {
+    width: `${w}px`,
+    minWidth: `${w}px`,
+    maxWidth: `${w}px`,
+  }
+})
+
 const toggleSidebarExpanded = () => {
   sidebarExpanded.value = !sidebarExpanded.value
-  if (process.client && typeof window !== 'undefined') {
-    try {
-      window.localStorage.setItem('ui.sidebarExpanded', sidebarExpanded.value ? '1' : '0')
-    } catch {}
+  persistSidebarLayout()
+}
+
+const resetSidebarWidth = () => {
+  sidebarExpandedWidth.value = SIDEBAR_DEFAULT_EXPANDED_WIDTH
+  sidebarExpanded.value = true
+  persistSidebarLayout()
+}
+
+const startSidebarResize = (e) => {
+  if (!process.client || typeof window === 'undefined') return
+  if (sidebarResizeCleanup) sidebarResizeCleanup()
+  const startX = e.clientX
+  const startW = sidebarExpanded.value ? sidebarExpandedWidth.value : SIDEBAR_COLLAPSED_WIDTH
+  sidebarResizing.value = true
+
+  const onMove = (ev) => {
+    const rawW = Math.round(startW + (ev.clientX - startX))
+    if (rawW < SIDEBAR_COLLAPSE_THRESHOLD) {
+      sidebarExpanded.value = false
+    } else {
+      sidebarExpanded.value = true
+      sidebarExpandedWidth.value = Math.max(
+        SIDEBAR_MIN_EXPANDED_WIDTH,
+        Math.min(SIDEBAR_MAX_EXPANDED_WIDTH, rawW)
+      )
+    }
+    persistSidebarLayout()
+  }
+
+  const onUp = () => {
+    sidebarResizing.value = false
+    persistSidebarLayout()
+    if (sidebarResizeCleanup) sidebarResizeCleanup()
+  }
+
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  sidebarResizeCleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    document.body.style.cursor = ''
+    document.body.style.userSelect = ''
+    sidebarResizeCleanup = null
   }
 }
 
@@ -965,6 +1057,27 @@ const onNavDragEnd = () => {
 
 .sidebar-rail-action--drop-after::before {
   bottom: 0;
+}
+
+.sidebar-rail--resizing {
+  transition: none !important;
+}
+
+.sidebar-rail-resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  z-index: 25;
+  background-color: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.sidebar-rail-resizer:hover,
+.sidebar-rail-resizer--active {
+  background-color: rgba(7, 193, 96, 0.45);
 }
 
 </style>

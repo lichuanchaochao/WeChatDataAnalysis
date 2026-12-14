@@ -1925,7 +1925,8 @@ const resumeCurrentAccountVoiceTranscripts = async () => {
   voiceResumeMessage.value = ''
   voiceResumeError.value = ''
   try {
-    const acc = String(chatAccounts.selectedAccount?.value || chatAccounts.accounts?.value?.[0] || '').trim()
+    await chatAccountsStore.ensureLoaded?.()
+    const acc = String(keySelectedAccount.value || keyAccounts.value?.[0] || '').trim()
     if (!acc) {
       throw new Error('请先选择或解密一个微信账号。')
     }
