@@ -173,7 +173,7 @@ async def api_analyze_persona_subject(subject_id: str, req: AnalyzeSubjectReques
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("persona_analyze", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
     except ProviderFailure as exc:
         raise HTTPException(400, str(exc)) from exc

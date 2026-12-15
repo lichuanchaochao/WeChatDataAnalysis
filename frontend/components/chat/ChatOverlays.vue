@@ -92,11 +92,44 @@
               :disabled="cell.disabled"
               :title="cell.title"
               @click="onTimeSidebarDayClick(cell)"
+              @mouseenter="onCalendarDayEnter(cell, $event)"
+              @mouseleave="onCalendarDayLeave"
             >
               <span v-if="cell.day" class="calendar-day-number">{{ cell.day }}</span>
               <span v-if="cell.day" class="calendar-day-count">{{ cell.countText }}</span>
             </button>
           </div>
+
+          <Teleport to="body">
+            <div
+              v-if="calendarHoverVisible"
+              class="fixed z-[9999] pointer-events-none w-[290px] max-w-[85vw] rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] text-[var(--app-text-primary,#111)] shadow-xl p-3 flex flex-col gap-1.5"
+              :style="calendarHoverStyle"
+            >
+              <div class="flex items-center justify-between gap-2 pb-1 border-b border-[var(--app-border,#f1f5f9)] text-xs">
+                <span class="font-semibold">{{ calendarHoverDate }}</span>
+                <span class="text-[11px] text-[#07c160] font-medium">共 {{ calendarHoverCount }} 条</span>
+              </div>
+              <div v-if="calendarHoverLoading" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">
+                正在读取当日聊天预览…
+              </div>
+              <div v-else-if="!calendarHoverItems.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-1">
+                当日为媒体或系统消息，点击定位查看详情
+              </div>
+              <div v-else class="flex flex-col gap-1.5 max-h-[240px] overflow-hidden">
+                <div v-for="(item, idx) in calendarHoverItems" :key="idx" class="text-[11px] leading-4">
+                  <div class="flex items-center justify-between gap-1 text-[10px] text-[var(--app-text-muted,#888)]">
+                    <span class="font-medium truncate" :class="item.isSelf ? 'text-[#07c160]' : 'text-[var(--app-text-secondary,#444)]'">{{ item.sender }}</span>
+                    <span class="shrink-0 tabular-nums">{{ item.timeText }}</span>
+                  </div>
+                  <div class="text-[var(--app-text-primary,#222)] line-clamp-2 break-words">{{ item.text }}</div>
+                </div>
+                <div v-if="calendarHoverCount > calendarHoverItems.length" class="text-[10px] text-[var(--app-text-muted,#888)] pt-0.5 border-t border-[var(--app-border,#f1f5f9)]">
+                  还有 {{ calendarHoverCount - calendarHoverItems.length }} 条消息，点击日期定位查看全部
+                </div>
+              </div>
+            </div>
+          </Teleport>
 
           <div class="time-sidebar-actions">
             <button
@@ -1064,10 +1097,11 @@
 </template>
 
 <script>
-import { computed, defineComponent, ref, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue'
 import ChatExportDialog from '~/components/chat/ChatExportDialog.vue'
 import ChatHistoryFloatingWindows from '~/components/chat/ChatHistoryFloatingWindows.vue'
 import GuideDialog from '~/components/GuideDialog.vue'
+import { useApi } from '~/composables/useApi'
 import { DEVELOPER_CONTACT_LABEL, DEVELOPER_CONTACT_TITLE } from '~/lib/developer-support'
 
 const PREVIEW_IMAGE_MIN_SCALE = 0.2
@@ -1176,6 +1210,114 @@ export default defineComponent({
       void transcribe(message, options)
     }
 
+    // 按日期定位日历图块悬停预览聊天内容（防抖 + 按日缓存）
+    const api = useApi()
+    const calendarHoverVisible = ref(false)
+    const calendarHoverLoading = ref(false)
+    const calendarHoverDate = ref('')
+    const calendarHoverCount = ref(0)
+    const calendarHoverItems = ref([])
+    const calendarHoverStyle = ref({})
+    const calendarPreviewCache = new Map()
+    let calendarHoverTimer = null
+    let calendarHoverSeq = 0
+
+    const formatPreviewMsgText = (m) => {
+      const txt = String(m?.content || m?.text || m?.voiceTranscript || '').trim()
+      if (txt) return txt.slice(0, 120)
+      const rt = String(m?.renderType || '').toLowerCase()
+      const map = { image: '[图片]', voice: '[语音]', video: '[视频]', emoji: '[表情]', file: '[文件]', link: '[链接]', transfer: '[转账]', redpacket: '[红包]', location: '[位置]', quote: '[引用消息]' }
+      return map[rt] || '[消息]'
+    }
+
+    const formatHm = (ts) => {
+      const n = Number(ts || 0)
+      if (!n) return ''
+      const d = new Date(n * 1000)
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+    }
+
+    const sameLocalDate = (ts, dateStr) => {
+      const n = Number(ts || 0)
+      if (!n) return false
+      const d = new Date(n * 1000)
+      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      return ds === dateStr
+    }
+
+    const onCalendarDayLeave = () => {
+      if (calendarHoverTimer) { clearTimeout(calendarHoverTimer); calendarHoverTimer = null }
+      calendarHoverSeq++
+      calendarHoverVisible.value = false
+    }
+
+    const onCalendarDayEnter = (cell, event) => {
+      if (!cell || cell.disabled || !cell.dateStr || Number(cell.count || 0) <= 0) {
+        onCalendarDayLeave()
+        return
+      }
+      if (readMaybeRef(props.state?.privacyMode)) return
+      const rect = event?.currentTarget?.getBoundingClientRect?.()
+      if (rect && typeof window !== 'undefined') {
+        const popW = 290
+        const left = rect.left - popW - 12 > 12 ? rect.left - popW - 12 : Math.min(window.innerWidth - popW - 12, rect.right + 12)
+        const top = Math.max(12, Math.min(window.innerHeight - 280, rect.top - 10))
+        calendarHoverStyle.value = { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` }
+      }
+      if (calendarHoverTimer) clearTimeout(calendarHoverTimer)
+      const ds = String(cell.dateStr)
+      const cnt = Number(cell.count || 0)
+      const reqSeq = ++calendarHoverSeq
+      calendarHoverTimer = setTimeout(async () => {
+        const account = String(readMaybeRef(props.state?.selectedAccount) || '').trim()
+        const contact = readMaybeRef(props.state?.selectedContact)
+        const username = String(contact?.username || '').trim()
+        if (!account || !username) return
+        calendarHoverDate.value = ds
+        calendarHoverCount.value = cnt
+        calendarHoverVisible.value = true
+        const cacheKey = `${account}:${username}:${ds}`
+        if (calendarPreviewCache.has(cacheKey)) {
+          calendarHoverItems.value = calendarPreviewCache.get(cacheKey)
+          calendarHoverLoading.value = false
+          return
+        }
+        calendarHoverLoading.value = true
+        calendarHoverItems.value = []
+        try {
+          const anchorResp = await api.getChatMessageAnchor({ account, username, kind: 'day', date: ds })
+          const anchorId = String(anchorResp?.anchorId || '').trim()
+          if (!anchorId || reqSeq !== calendarHoverSeq) return
+          const aroundResp = await api.getChatMessagesAround({ account, username, anchor: anchorId, before: 0, after: 8 })
+          if (reqSeq !== calendarHoverSeq) return
+          const rawMsgs = Array.isArray(aroundResp?.messages) ? aroundResp.messages : []
+          const dayMsgs = rawMsgs.filter((m) => sameLocalDate(m?.createTime || m?.timestamp, ds))
+          const limit = cnt <= 6 ? 6 : 5
+          const preview = (dayMsgs.length ? dayMsgs : rawMsgs).slice(0, limit).map((m) => ({
+            isSelf: Boolean(m?.isSent),
+            sender: m?.isSent ? '我' : String(m?.senderDisplayName || contact?.name || '对方'),
+            timeText: formatHm(m?.createTime || m?.timestamp),
+            text: formatPreviewMsgText(m),
+          }))
+          calendarPreviewCache.set(cacheKey, preview)
+          calendarHoverItems.value = preview
+        } catch {
+          if (reqSeq === calendarHoverSeq) calendarHoverItems.value = []
+        } finally {
+          if (reqSeq === calendarHoverSeq) calendarHoverLoading.value = false
+        }
+      }, 160)
+    }
+
+    onBeforeUnmount(() => {
+      if (calendarHoverTimer) clearTimeout(calendarHoverTimer)
+    })
+
+    watch(
+      () => readMaybeRef(props.state.timeSidebarOpen),
+      (open) => { if (!open) onCalendarDayLeave() }
+    )
+
     watch(
       () => readMaybeRef(props.state.previewImageUrl),
       () => {
@@ -1200,6 +1342,14 @@ export default defineComponent({
       onTranscribeVoiceClick,
       canShowLocalVoiceContextAction,
       onTranscribeVoiceLocallyClick,
+      calendarHoverVisible,
+      calendarHoverLoading,
+      calendarHoverDate,
+      calendarHoverCount,
+      calendarHoverItems,
+      calendarHoverStyle,
+      onCalendarDayEnter,
+      onCalendarDayLeave,
     }
   }
 })

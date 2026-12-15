@@ -60,9 +60,9 @@
         </button>
       </div>
 
-      <!-- 可上下拖拽排序的功能模块导航列表 -->
+      <!-- 可上下拖拽排序的高频主功能模块导航列表 -->
       <div
-        v-for="item in orderedNavItems"
+        v-for="item in primaryNavItems"
         :key="item.id"
         draggable="true"
         class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group relative select-none"
@@ -144,6 +144,59 @@
               <path d="M4 19h16" />
             </svg>
           </div>
+        </div>
+      </div>
+
+      <!-- 低频功能收纳：「更多」（服务号 / 小程序 / 视频号 / 年度总结） -->
+      <div class="relative w-full">
+        <div
+          class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group select-none"
+          :title="moreMenuOpen ? '收起更多' : '更多（服务号/小程序/视频号/年度总结）'"
+          @click="moreMenuOpen = !moreMenuOpen"
+        >
+          <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
+            <div class="sidebar-rail-icon w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]" :class="{ 'sidebar-rail-icon-active': isMoreNavActive }">
+              <svg class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- 展开态：内联折叠子列表 -->
+        <div v-if="moreMenuOpen && sidebarExpanded" class="pl-3 pr-1 pb-1 flex flex-col gap-0.5">
+          <button
+            v-for="sub in moreNavItems"
+            :key="sub.id"
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-md text-left text-[12px] flex items-center gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+            :class="sub.isActive() ? 'text-[#07c160] font-medium bg-[#07c160]/10' : 'text-[var(--app-text-secondary,#555)]'"
+            @click="onMoreNavClick(sub)"
+          >
+            <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="sub.isActive() ? 'bg-[#07c160]' : 'bg-gray-300'" />
+            <span class="truncate">{{ sub.title }}</span>
+          </button>
+        </div>
+
+        <!-- 收起态：右侧轻浮菜单 -->
+        <div
+          v-if="moreMenuOpen && !sidebarExpanded"
+          class="fixed z-[120] left-[58px] rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] shadow-xl p-1.5 min-w-[148px] flex flex-col gap-0.5"
+          style="transform: translateY(-42px);"
+        >
+          <div class="px-2 py-1 text-[10.5px] text-[var(--app-text-muted,#888)] font-medium">更多模块</div>
+          <button
+            v-for="sub in moreNavItems"
+            :key="sub.id"
+            type="button"
+            class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+            :class="sub.isActive() ? 'text-[#07c160] font-medium bg-[#07c160]/10' : 'text-[var(--app-text-primary,#222)]'"
+            @click="onMoreNavClick(sub)"
+          >
+            <span>{{ sub.title }}</span>
+          </button>
         </div>
       </div>
 
@@ -927,6 +980,16 @@ const onNavDrop = (targetId) => {
 const onNavDragEnd = () => {
   draggingNavId.value = ''
   dragOverNavId.value = ''
+}
+
+const MORE_NAV_IDS = new Set(['biz', 'mini-programs', 'finder', 'wrapped'])
+const moreMenuOpen = ref(false)
+const primaryNavItems = computed(() => orderedNavItems.value.filter((item) => !MORE_NAV_IDS.has(item.id)))
+const moreNavItems = computed(() => orderedNavItems.value.filter((item) => MORE_NAV_IDS.has(item.id)))
+const isMoreNavActive = computed(() => moreNavItems.value.some((item) => item.isActive()))
+const onMoreNavClick = (sub) => {
+  if (!sidebarExpanded.value) moreMenuOpen.value = false
+  sub.onClick()
 }
 
 </script>

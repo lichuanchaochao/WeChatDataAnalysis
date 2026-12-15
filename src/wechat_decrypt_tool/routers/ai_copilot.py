@@ -373,7 +373,7 @@ async def api_extract_promises(req: ExtractPromisesRequest):
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("copilot_reply", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
         resp = await asyncio.to_thread(client.invoke, prompt)
         parsed = extract_json_object(str(getattr(resp, "content", resp) or ""))
@@ -538,7 +538,7 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("copilot_reply", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
         resp = await asyncio.to_thread(client.invoke, prompt)
         raw_text = str(getattr(resp, "content", resp) or "")

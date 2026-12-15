@@ -57,7 +57,32 @@ async def settings():
     service.models.metadata.refresh_in_background()
     return {"presets": PRESETS, "profiles": [public_profile(service.models.metadata.enrich(p)) for p in service.store.list("profile")],
             "defaults": service.store.get("defaults", "global") or {"text": "", "vision": ""},
+            "task_routes": service.store.get("defaults", "task_routes") or {},
             "selected_model": selected_model(service.store)}
+
+
+@router.get("/task-routes")
+def get_task_routes():
+    service = get_ai_service()
+    return {"status": "success", "task_routes": service.store.get("defaults", "task_routes") or {}}
+
+
+@router.put("/task-routes")
+def save_task_routes(body: dict[str, str]):
+    service = get_ai_service()
+    allowed_tasks = {"crm_classify", "crm_memory", "persona_analyze", "copilot_reply", "crm_icebreaker", "chat_summary"}
+    cleaned: dict[str, str] = {}
+    for k, v in (body or {}).items():
+        if k not in allowed_tasks:
+            continue
+        pid = str(v or "").strip()
+        if pid:
+            get_record("profile", pid)
+            cleaned[k] = pid
+        else:
+            cleaned[k] = ""
+    saved = service.store.put("defaults", cleaned, id="task_routes")
+    return {"status": "success", "task_routes": saved}
 
 
 @router.put('/selected-model')

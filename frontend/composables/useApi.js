@@ -1506,6 +1506,23 @@ export const useApi = () => {
     if (account) p.set('account', account)
     return await request(`/crm/weekly-review?${p.toString()}`)
   }
+  const deleteCrmContact = async (username, { account = '', clearMemories = false } = {}) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (clearMemories) p.set('clear_memories', 'true')
+    const qs = p.toString()
+    return await request(`/crm/contacts/${encodeURIComponent(username)}${qs ? `?${qs}` : ''}`, { method: 'DELETE' })
+  }
+  const batchDeleteCrmContacts = async (payload = {}) => {
+    return await request('/crm/contacts/batch-delete', { method: 'POST', body: payload })
+  }
+  const getCrmSilentRules = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/crm/silent-rules${q}`)
+  }
+  const saveCrmSilentRules = async (payload = {}) => {
+    return await request('/crm/silent-rules', { method: 'PUT', body: payload })
+  }
 
 
   return {
@@ -1678,5 +1695,9 @@ export const useApi = () => {
     deleteCrmContentAsset,
     recordCrmTouchLog,
     getCrmWeeklyReview,
+    deleteCrmContact,
+    batchDeleteCrmContacts,
+    getCrmSilentRules,
+    saveCrmSilentRules,
   }
 }

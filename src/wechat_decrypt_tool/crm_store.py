@@ -201,8 +201,85 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_crm_touch_logs_acc
             ON crm_touch_logs(account, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS crm_silent_config (
+            account TEXT PRIMARY KEY,
+            master_enabled INTEGER NOT NULL DEFAULT 1,
+            rules_json TEXT NOT NULL DEFAULT '[]',
+            updated_at INTEGER NOT NULL
+        );
         """
     )
+    # 增量迁移：为 crm_guardrails 补充自定义分层提示词字段
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(crm_guardrails)").fetchall()}
+    if "classify_prompt" not in cols:
+        conn.execute("ALTER TABLE crm_guardrails ADD COLUMN classify_prompt TEXT NOT NULL DEFAULT ''")
+
+
+DEFAULT_CLASSIFY_PROMPT = (
+    "你是私域 CRM 客户分层专家。今天是 {today}。请根据下方我与「{display_name}」的聊天记录，"
+    "判断其所属的私域客户池、客户旅途阶段、3~5个高价值标签，以及对方提过的关键时间节点。\n"
+    "pool 可选值：\n"
+    "- nurture（培育池）：新加/有意向客户，持续培育信任\n"
+    "- activate（激活池）：沉默老客户，需要用历史细节/算日子破冰\n"
+    "- repurchase（复购池）：已成交客户，促使用起来与二次复购\n"
+    "- care（关怀池）：高净值/高价值老客户，低频高质感关怀\n"
+    "- long_term（长期跟进池）：有需求但不着急，按未来时间线跟进\n"
+    "- dnd（勿扰池）：大KA/明确表示不需要/只走线下，硬隔离\n"
+    "- acquaintance（熟人池）：亲友/同事/非商业联系人，硬隔离\n"
+    "journeyStage 可选值：new_icebreak(新加破冰), diagnose(需求诊断), quoted(方案报价), closing(临门成交), won(已成交复购), dormant(沉默待激活)\n"
+    "请严格依据真实聊天内容判断，严禁臆测；尽量输出具体、可复用的业务标签。"
+)
+
+DEFAULT_SILENT_RULES: list[dict[str, Any]] = [
+    {"id": "30m", "label": "沉默 30 分钟", "minutes": 30, "enabled": True, "strategy": "刚聊一半突然没回，先轻提醒不逼单", "template": ""},
+    {"id": "4h", "label": "沉默 4 小时", "minutes": 240, "enabled": False, "strategy": "半天未回，补一个轻价值资料或帮对方省事的选项", "template": ""},
+    {"id": "3d", "label": "沉默 3 天", "minutes": 4320, "enabled": True, "strategy": "3天未联系，用上次聊到的具体细节+退让句自然衔接", "template": ""},
+    {"id": "7d", "label": "沉默 7 天", "minutes": 10080, "enabled": False, "strategy": "一周未联系，结合客户痛点发一份避坑清单或案例", "template": ""},
+    {"id": "15d", "label": "沉默 15 天", "minutes": 21600, "enabled": True, "strategy": "半月沉默老客，用四零件公式（事实+算账+轻价值+退让）破冰", "template": ""},
+    {"id": "22d", "label": "沉默 22 天", "minutes": 31680, "enabled": False, "strategy": "三周沉默，换一个轻松角度分享近况或实用资料", "template": ""},
+    {"id": "30d", "label": "沉默 30 天", "minutes": 43200, "enabled": True, "strategy": "满月沉默，翻一年历史算日子节点激活", "template": ""},
+    {"id": "60d", "label": "沉默 60 天", "minutes": 86400, "enabled": False, "strategy": "两月沉默，先给不买也有用的干货重新建立好感", "template": ""},
+    {"id": "180d", "label": "沉默 180 天", "minutes": 259200, "enabled": False, "strategy": "半年老客，用历史记忆点温和问候+留退路", "template": ""},
+]
+
+NON_CUSTOMER_USERNAMES = {
+    "filehelper",
+    "weixin",
+    "fmessage",
+    "newsapp",
+    "qmessage",
+    "tmessage",
+    "floatbottle",
+    "medianote",
+    "qqmail",
+    "mphelper",
+    "brandsessionholder",
+    "notifymessage",
+    "exmail_tool",
+    "weibo",
+    "qqsync",
+    "voiceinputapp",
+    "lbsapp",
+    "shakeapp",
+    "officialaccounts",
+    "service_notification",
+}
+
+
+def is_non_customer_account(username: str, display_name: str = "") -> bool:
+    """Filter out WeChat system/helper/official accounts that should never enter private-domain customer pools."""
+    u = str(username or "").strip().lower()
+    if not u:
+        return True
+    if u in NON_CUSTOMER_USERNAMES:
+        return True
+    if u.startswith("gh_") or u.startswith("brandservice") or u.endswith("@kefu.openim") or u.endswith("@app"):
+        return True
+    name = str(display_name or "").strip()
+    if name in {"文件传输助手", "微信团队", "服务通知", "微信支付", "腾讯新闻"}:
+        return True
+    return False
 
 
 def _compute_milestone_days(date_str: str, now_ts: int | None = None) -> int | None:
@@ -271,6 +348,102 @@ def get_crm_contact(account: str, username: str, root: Path | None = None) -> di
             (account, username),
         ).fetchone()
     return _row_to_contact(row) if row else None
+
+
+def delete_crm_contact(account: str, username: str, *, clear_memories: bool = False, root: Path | None = None) -> bool:
+    """Remove a contact from private-domain CRM pools (never touches original WeChat chat DB)."""
+    u = str(username or "").strip()
+    if not u:
+        return False
+    with _connect(root) as conn:
+        cur = conn.execute("DELETE FROM crm_contacts WHERE account=? AND username=?", (account, u))
+        conn.execute("DELETE FROM crm_snooze_rules WHERE account=? AND username=?", (account, u))
+        if clear_memories:
+            conn.execute("DELETE FROM crm_memories WHERE account=? AND username=?", (account, u))
+        # Also detach persona subject if present so the contact completely disappears from the CRM 7-pool list
+        try:
+            conn.execute("DELETE FROM persona_subjects WHERE account=? AND username=?", (account, u))
+        except Exception:
+            pass
+        conn.commit()
+    return cur.rowcount > 0 or True
+
+
+def batch_delete_crm_contacts(account: str, usernames: list[str], *, clear_memories: bool = False, root: Path | None = None) -> int:
+    count = 0
+    for raw in usernames:
+        u = str(raw or "").strip()
+        if not u:
+            continue
+        delete_crm_contact(account, u, clear_memories=clear_memories, root=root)
+        count += 1
+    return count
+
+
+def get_silent_rules(account: str, root: Path | None = None) -> dict[str, Any]:
+    with _connect(root) as conn:
+        row = conn.execute("SELECT * FROM crm_silent_config WHERE account=?", (account,)).fetchone()
+    if not row:
+        return {
+            "account": account,
+            "masterEnabled": True,
+            "rules": [dict(r) for r in DEFAULT_SILENT_RULES],
+            "updatedAt": 0,
+        }
+    try:
+        rules = json.loads(row["rules_json"] or "[]")
+        if not isinstance(rules, list) or not rules:
+            rules = [dict(r) for r in DEFAULT_SILENT_RULES]
+    except Exception:
+        rules = [dict(r) for r in DEFAULT_SILENT_RULES]
+    return {
+        "account": row["account"],
+        "masterEnabled": bool(row["master_enabled"]),
+        "rules": rules,
+        "updatedAt": int(row["updated_at"] or 0),
+    }
+
+
+def save_silent_rules(
+    account: str,
+    *,
+    master_enabled: bool = True,
+    rules: list[dict[str, Any]] | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    now = int(time.time())
+    clean_rules: list[dict[str, Any]] = []
+    for idx, r in enumerate(rules or DEFAULT_SILENT_RULES):
+        if not isinstance(r, dict):
+            continue
+        mins = max(5, int(r.get("minutes") or 30))
+        rid = str(r.get("id") or f"custom_{mins}m_{idx}").strip()[:40]
+        label = str(r.get("label") or f"沉默 {mins} 分钟").strip()[:40]
+        clean_rules.append(
+            {
+                "id": rid,
+                "label": label,
+                "minutes": mins,
+                "enabled": bool(r.get("enabled", False)),
+                "strategy": str(r.get("strategy") or "").strip()[:240],
+                "template": str(r.get("template") or "").strip()[:600],
+            }
+        )
+    clean_rules.sort(key=lambda x: x["minutes"])
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO crm_silent_config (account, master_enabled, rules_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(account) DO UPDATE SET
+                master_enabled=excluded.master_enabled,
+                rules_json=excluded.rules_json,
+                updated_at=excluded.updated_at
+            """,
+            (account, 1 if master_enabled else 0, json.dumps(clean_rules, ensure_ascii=False), now),
+        )
+        conn.commit()
+    return get_silent_rules(account, root=root)
 
 
 def upsert_crm_contact(
@@ -819,6 +992,8 @@ def get_guardrails(account: str, root: Path | None = None) -> dict[str, Any]:
             "priceFloorRule": "严禁擅自打折或编造未在知识库列明的优惠；价格未明时先反问需求再给区间。",
             "forbiddenPromises": "不承诺绝对效果、不口头承诺无条件退款、不擅自修改交付周期与合同条款。",
             "handoffTriggers": DEFAULT_HANDOFF_TRIGGERS,
+            "classifyPrompt": "",
+            "defaultClassifyPrompt": DEFAULT_CLASSIFY_PROMPT,
             "updatedAt": 0,
         }
     try:
@@ -832,6 +1007,8 @@ def get_guardrails(account: str, root: Path | None = None) -> dict[str, Any]:
         "priceFloorRule": row["price_floor_rule"] or "",
         "forbiddenPromises": row["forbidden_promises"] or "",
         "handoffTriggers": triggers,
+        "classifyPrompt": row["classify_prompt"] if "classify_prompt" in row.keys() else "",
+        "defaultClassifyPrompt": DEFAULT_CLASSIFY_PROMPT,
         "updatedAt": int(row["updated_at"] or 0),
     }
 
@@ -842,19 +1019,27 @@ def save_guardrails(
     price_floor_rule: str = "",
     forbidden_promises: str = "",
     handoff_triggers: list[dict[str, Any]] | None = None,
+    classify_prompt: str | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
     now = int(time.time())
-    triggers = handoff_triggers if isinstance(handoff_triggers, list) and handoff_triggers else DEFAULT_HANDOFF_TRIGGERS
+    existing = get_guardrails(account, root=root)
+    triggers = handoff_triggers if isinstance(handoff_triggers, list) and handoff_triggers else existing["handoffTriggers"]
+    next_classify = (
+        str(classify_prompt).strip()
+        if classify_prompt is not None
+        else str(existing.get("classifyPrompt") or "")
+    )
     with _connect(root) as conn:
         conn.execute(
             """
-            INSERT INTO crm_guardrails (account, price_floor_rule, forbidden_promises, handoff_triggers_json, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO crm_guardrails (account, price_floor_rule, forbidden_promises, handoff_triggers_json, classify_prompt, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(account) DO UPDATE SET
                 price_floor_rule=excluded.price_floor_rule,
                 forbidden_promises=excluded.forbidden_promises,
                 handoff_triggers_json=excluded.handoff_triggers_json,
+                classify_prompt=excluded.classify_prompt,
                 updated_at=excluded.updated_at
             """,
             (
@@ -862,6 +1047,7 @@ def save_guardrails(
                 str(price_floor_rule or "").strip(),
                 str(forbidden_promises or "").strip(),
                 json.dumps(triggers, ensure_ascii=False),
+                next_classify,
                 now,
             ),
         )

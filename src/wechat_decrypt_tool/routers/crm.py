@@ -15,26 +15,32 @@ from ..chat_helpers import _resolve_account_dir
 from ..copilot_store import list_promises
 from ..crm_store import (
     CUSTOMER_POOLS,
+    DEFAULT_CLASSIFY_PROMPT,
     JOURNEY_STAGES,
     MEMORY_CATEGORIES,
     REJECT_REASONS,
     add_memory,
     batch_assign_pool,
+    batch_delete_crm_contacts,
     bucket_silent_days,
     compute_weekly_review,
     create_content_asset,
     delete_content_asset,
+    delete_crm_contact,
     delete_memory,
     get_active_snooze_map,
     get_crm_contact,
     get_crm_contacts_map,
     get_guardrails,
     get_recent_touch_counts,
+    get_silent_rules,
+    is_non_customer_account,
     list_content_assets,
     list_crm_contacts,
     list_memories,
     record_touch_log,
     save_guardrails,
+    save_silent_rules,
     score_nba_candidate,
     set_contact_snooze,
     split_into_human_bubbles,
@@ -68,6 +74,18 @@ class BatchPoolRequest(BaseModel):
     items: list[dict[str, str]]
 
 
+class BatchDeleteRequest(BaseModel):
+    account: Optional[str] = None
+    usernames: list[str]
+    clear_memories: bool = False
+
+
+class SilentRulesUpdateRequest(BaseModel):
+    account: Optional[str] = None
+    master_enabled: bool = True
+    rules: list[dict[str, Any]]
+
+
 class SnoozeContactRequest(BaseModel):
     account: Optional[str] = None
     days: int = 7
@@ -95,6 +113,7 @@ class GuardrailsUpdateRequest(BaseModel):
     price_floor_rule: str = ""
     forbidden_promises: str = ""
     handoff_triggers: Optional[list[dict[str, Any]]] = None
+    classify_prompt: Optional[str] = None
 
 
 class CreateMemoryRequest(BaseModel):
@@ -178,7 +197,8 @@ def _scan_today_nba_sync(
 
     for c in candidates:
         uname = str(c.get("username") or "").strip()
-        if not uname or bool(c.get("isGroup")) or uname.endswith("@chatroom"):
+        dname = str(c.get("displayName") or "").strip()
+        if not uname or bool(c.get("isGroup")) or uname.endswith("@chatroom") or is_non_customer_account(uname, dname):
             continue
         crm = crm_map.get(uname)
         if crm and crm.get("pool") in {"dnd", "acquaintance"}:
@@ -247,10 +267,15 @@ def _scan_silent_radar_sync(
     candidates = _list_recent_sessions_for_copilot(account_dir, acc, base_url, limit=max_sessions, request=request)
     items: list[dict[str, Any]] = []
     bucket_counts = {"15d": 0, "30d": 0, "60d": 0, "90d": 0, "180d": 0}
+    silent_cfg = get_silent_rules(acc)
+    rules = silent_cfg.get("rules") or []
+    sorted_rules = sorted(rules, key=lambda r: int(r.get("minutes") or 0))
+    tier_hits: dict[str, list[dict[str, Any]]] = {str(r.get("id") or ""): [] for r in sorted_rules}
 
     for c in candidates:
         uname = str(c.get("username") or "").strip()
-        if not uname or bool(c.get("isGroup")) or uname.endswith("@chatroom"):
+        dname = str(c.get("displayName") or "").strip()
+        if not uname or bool(c.get("isGroup")) or uname.endswith("@chatroom") or is_non_customer_account(uname, dname):
             continue
         crm = crm_map.get(uname)
         pool = (crm or {}).get("pool", "nurture")
@@ -265,36 +290,53 @@ def _scan_silent_radar_sync(
             continue
         last_msg = recent[-1]
         last_ts = int(last_msg.get("time") or 0)
+        if last_ts <= 0 or last_ts > now_ts:
+            continue
+        silent_minutes = max(0, int((now_ts - last_ts) // 60))
         days, bucket = bucket_silent_days(last_ts, now_ts=now_ts)
+
+        entry = {
+            "username": uname,
+            "displayName": (crm or {}).get("displayName") or dname or uname,
+            "avatar": (crm or {}).get("avatar") or str(c.get("avatar") or ""),
+            "pool": pool,
+            "journeyStage": (crm or {}).get("journeyStage", "dormant"),
+            "tags": (crm or {}).get("tags", []),
+            "milestoneText": (crm or {}).get("milestoneText", ""),
+            "milestoneDate": (crm or {}).get("milestoneDate", ""),
+            "milestoneDaysLeft": (crm or {}).get("milestoneDaysLeft"),
+            "silentDays": days,
+            "silentMinutes": silent_minutes,
+            "bucket": bucket,
+            "lastMsgTime": last_ts,
+            "lastMsgText": str(last_msg.get("text") or "").strip()[:140],
+            "lastMsgIsSelf": bool(last_msg.get("is_self")),
+        }
+
+        if (crm or {}).get("journeyStage") != "won" and silent_cfg.get("masterEnabled"):
+            matched_rule_id = ""
+            for r in sorted_rules:
+                if r.get("enabled") and silent_minutes >= int(r.get("minutes") or 0):
+                    matched_rule_id = str(r.get("id") or "")
+            if matched_rule_id:
+                tier_hits.setdefault(matched_rule_id, []).append(entry)
+
         if not bucket:
             continue
         bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
         if days < min_days:
             continue
-        items.append(
-            {
-                "username": uname,
-                "displayName": (crm or {}).get("displayName") or str(c.get("displayName") or uname),
-                "avatar": (crm or {}).get("avatar") or str(c.get("avatar") or ""),
-                "pool": pool,
-                "journeyStage": (crm or {}).get("journeyStage", "dormant"),
-                "tags": (crm or {}).get("tags", []),
-                "milestoneText": (crm or {}).get("milestoneText", ""),
-                "milestoneDate": (crm or {}).get("milestoneDate", ""),
-                "milestoneDaysLeft": (crm or {}).get("milestoneDaysLeft"),
-                "silentDays": days,
-                "bucket": bucket,
-                "lastMsgTime": last_ts,
-                "lastMsgText": str(last_msg.get("text") or "").strip()[:140],
-                "lastMsgIsSelf": bool(last_msg.get("is_self")),
-            }
-        )
+        items.append(entry)
 
     items.sort(key=lambda x: (-x["silentDays"], -x["lastMsgTime"]))
+    for rid in tier_hits:
+        tier_hits[rid].sort(key=lambda x: -x["silentMinutes"])
     return {
         "status": "success",
         "account": acc,
         "bucketCounts": bucket_counts,
+        "silentConfig": silent_cfg,
+        "tierHits": tier_hits,
         "items": items,
     }
 
@@ -396,6 +438,37 @@ def api_batch_assign_pool(req: BatchPoolRequest):
     return {"status": "success", "updated": updated}
 
 
+@router.delete("/contacts/{username}", summary="从私域客户池移出/删除联系人（绝不动原始微信聊天记录）")
+def api_delete_crm_contact(
+    username: str,
+    account: Optional[str] = None,
+    clear_memories: bool = Query(False),
+):
+    acc = _resolve_account_dir(account).name
+    delete_crm_contact(acc, username, clear_memories=clear_memories)
+    return {"status": "success", "deleted": True, "username": username}
+
+
+@router.post("/contacts/batch-delete", summary="批量将配错/非客户联系人移出私域")
+def api_batch_delete_crm_contacts(req: BatchDeleteRequest):
+    acc = _resolve_account_dir(req.account).name
+    deleted = batch_delete_crm_contacts(acc, req.usernames, clear_memories=req.clear_memories)
+    return {"status": "success", "deleted": deleted}
+
+
+@router.get("/silent-rules", summary="获取春阳阶梯式沉默激活规则配置")
+def api_get_silent_rules(account: Optional[str] = None):
+    acc = _resolve_account_dir(account).name
+    return {"status": "success", "config": get_silent_rules(acc)}
+
+
+@router.put("/silent-rules", summary="保存春阳阶梯式沉默激活规则与总开关")
+def api_save_silent_rules(req: SilentRulesUpdateRequest):
+    acc = _resolve_account_dir(req.account).name
+    saved = save_silent_rules(acc, master_enabled=req.master_enabled, rules=req.rules)
+    return {"status": "success", "config": saved}
+
+
 # ==================== 五类结构化记忆库 API ====================
 
 @router.get("/memories", summary="获取客户五类结构化记忆列表（待确认/已确认）")
@@ -487,7 +560,7 @@ async def api_extract_memories(username: str, req: ExtractMemoriesRequest):
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("crm_memory", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
         resp = await asyncio.to_thread(client.invoke, prompt)
         parsed = extract_json_object(str(getattr(resp, "content", resp) or ""))
@@ -543,18 +616,19 @@ async def api_ai_classify_contact(username: str, req: AiClassifyRequest):
         lines.append(f"({t_str}) {who}: {txt[:200]}")
 
     today = datetime.now().strftime("%Y-%m-%d")
+    guardrails = get_guardrails(acc)
+    base_tpl = str(guardrails.get("classifyPrompt") or "").strip() or DEFAULT_CLASSIFY_PROMPT
+    rendered_head = base_tpl.replace("{today}", today).replace("{display_name}", req.display_name or username)
     prompt = (
-        f"你是私域 CRM 客户分层专家。今天是 {today}。请根据下方我与「{req.display_name or username}」的聊天记录，"
-        "判断其所属的私域客户池、客户旅途阶段、3~5个高价值标签，以及对方提过的关键时间节点。\n"
-        "pool 可选值：nurture(培育池), activate(激活池), repurchase(复购池), care(关怀池), long_term(长期跟进池), dnd(勿扰池), acquaintance(熟人池)\n"
-        "journeyStage 可选值：new_icebreak(新加破冰), diagnose(需求诊断), quoted(方案报价), closing(临门成交), won(已成交复购), dormant(沉默待激活)\n"
-        '严格输出合法 JSON：{"pool":"nurture","journeyStage":"diagnose","tags":["标签1","标签2"],"milestoneText":"如10月底交房","milestoneDate":"YYYY-MM-DD或空","reason":"一句话分类依据"}\n\n'
-        "<聊天记录>\n" + "\n".join(lines[-100:]) + "\n</聊天记录>"
+        rendered_head
+        + '\n\n请严格输出合法 JSON（不要输出其他解释文字）：'
+        + '{"pool":"nurture","journeyStage":"diagnose","tags":["标签1","标签2"],"milestoneText":"如10月底交房","milestoneDate":"YYYY-MM-DD或空","reason":"一句话分类依据"}\n\n'
+        + "<聊天记录>\n" + "\n".join(lines[-100:]) + "\n</聊天记录>"
     )
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("crm_classify", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
         resp = await asyncio.to_thread(client.invoke, prompt)
         parsed = extract_json_object(str(getattr(resp, "content", resp) or ""))
@@ -638,7 +712,7 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
 
     ai_svc = get_ai_service()
     try:
-        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        profile = ai_svc.models.resolve_for_task("crm_icebreaker", id=req.profile_id, model_id=req.model_id)
         client = ai_svc.models.client(profile)
         resp = await asyncio.to_thread(client.invoke, prompt)
         parsed = extract_json_object(str(getattr(resp, "content", resp) or ""))
@@ -759,5 +833,6 @@ def api_save_guardrails(req: GuardrailsUpdateRequest):
         price_floor_rule=req.price_floor_rule,
         forbidden_promises=req.forbidden_promises,
         handoff_triggers=req.handoff_triggers,
+        classify_prompt=req.classify_prompt,
     )
     return {"status": "success", "guardrails": saved}

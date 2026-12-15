@@ -26,9 +26,38 @@
         <button v-for="p in profiles" :key="p.id" type="button" class="ais-service-card" :disabled="busy" :aria-label="`编辑 ${p.name}`" @click="edit(p)">
           <AiProviderIcon :provider="p.provider" />
           <span class="ais-service-copy"><strong>{{ p.name }}</strong><small>{{ p.model }}</small><small v-if="p.context_window">上下文 {{ formatNumber(p.context_window) }} tokens</small></span>
+          <span class="ais-tag" :style="isProfileLocal(p) ? 'background:rgba(7,193,96,0.14);color:#07c160' : 'background:rgba(59,130,246,0.12);color:#2563eb'">
+            {{ isProfileLocal(p) ? '本地模型' : '云端 API' }}
+          </span>
           <span v-if="p.vision" class="ais-tag">支持图片</span><ChevronRight :size="16" :stroke-width="1.8" aria-hidden="true" />
         </button>
-        <div v-if="!profiles.length" class="ais-empty"><Plug :size="16" :stroke-width="1.8" aria-hidden="true" /><h4>连接你的第一个 AI 服务</h4><p>选择服务商，填写密钥，即可获取可用模型。</p></div>
+        <div v-if="!profiles.length" class="ais-empty"><Plug :size="16" :stroke-width="1.8" aria-hidden="true" /><h4>连接你的第一个 AI 服务</h4><p>可同时添加「本地模型（Ollama / LM Studio）」与「云端 API（DeepSeek 等）」按场景混用。</p></div>
+      </div>
+
+      <!-- 按场景分配模型（本地模型 / 云端 API 混用） -->
+      <div v-if="profiles.length" style="margin-top:16px;padding:14px;border-radius:12px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <div>
+            <h4 style="margin:0;font-size:13px;font-weight:600;">按场景分流模型（支持本地模型与云端 API 混用）</h4>
+            <p class="ais-muted" style="margin:2px 0 0;font-size:11.5px;">例如：批量分层/记忆抽取/群总结用本地 Ollama 省钱且隐私不出本机；重要客户「帮我回」和破冰用 DeepSeek API 保证情商。</p>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
+          <label v-for="t in taskRouteItems" :key="t.key" style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+            <span style="font-weight:500;">{{ t.label }} <small class="ais-muted" style="font-weight:400;">({{ t.tip }})</small></span>
+            <select
+              :value="taskRoutes[t.key] || ''"
+              :disabled="busy"
+              style="height:32px;padding:0 8px;border-radius:8px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface-subtle,#fafafa);font-size:12px;"
+              @change="saveTaskRoute(t.key, $event.target.value)"
+            >
+              <option value="">跟随默认模型（自动回退可用服务）</option>
+              <option v-for="p in profiles" :key="p.id" :value="p.id">
+                [{{ isProfileLocal(p) ? '本地' : '云端API' }}] {{ p.name }} ({{ p.model }})
+              </option>
+            </select>
+          </label>
+        </div>
       </div>
       <p class="ais-footnote">密钥仅保存在本机。分析内容将发送至你选择的服务。</p>
 
@@ -311,9 +340,37 @@ const action = async (fn) => {
   busy.value = true; error.value = ''; notice.value = ''
   try { await fn() } catch (e) { error.value = e.message } finally { busy.value = false }
 }
+const taskRoutes = reactive({
+  copilot_reply: '',
+  crm_icebreaker: '',
+  crm_classify: '',
+  crm_memory: '',
+  persona_analyze: '',
+  chat_summary: '',
+})
+const taskRouteItems = [
+  { key: 'copilot_reply', label: 'AI 帮我回 2.0', tip: '推荐云端大参数 API' },
+  { key: 'crm_icebreaker', label: '四零件记忆破冰', tip: '推荐云端大参数 API' },
+  { key: 'crm_classify', label: '私域自动分层打标', tip: '可用本地模型' },
+  { key: 'crm_memory', label: '五类记忆全量抽取', tip: '可用本地模型' },
+  { key: 'persona_analyze', label: '人物画像分析', tip: '可用本地模型' },
+  { key: 'chat_summary', label: '群聊/对话总结', tip: '可用本地模型' },
+]
+const isProfileLocal = (p) => {
+  const prov = String(p?.provider || '').toLowerCase()
+  const url = String(p?.base_url || '').toLowerCase()
+  return ['ollama', 'lmstudio'].includes(prov) || url.includes('127.0.0.1') || url.includes('localhost')
+}
+const saveTaskRoute = (taskKey, profileId) => action(async () => {
+  taskRoutes[taskKey] = profileId
+  const resp = await api.request('/task-routes', { method: 'PUT', body: { ...taskRoutes } })
+  Object.assign(taskRoutes, resp?.task_routes || {})
+  notice.value = '场景模型分配已保存'
+})
 const load = async () => {
   const data = await api.request('/settings')
   profiles.value = data.profiles; presets.value = data.presets
+  Object.assign(taskRoutes, { copilot_reply: '', crm_icebreaker: '', crm_classify: '', crm_memory: '', persona_analyze: '', chat_summary: '', ...(data.task_routes || {}) })
   await loadAudit()
 }
 const reset = () => { invalidateModels(); editId.value = ''; key.value = ''; credentialsReset.value = false; manualModel.value = false; Object.assign(form, blank()) }

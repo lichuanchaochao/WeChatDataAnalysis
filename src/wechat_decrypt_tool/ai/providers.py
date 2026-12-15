@@ -204,8 +204,23 @@ class ModelService:
 
     def resolve(self, id="", vision=False):
         defaults = self.store.get("defaults", "global") or {}
-        id = id or defaults.get("vision" if vision else "text", "")
-        result = self.store.get("profile", id)
+        target_id = id or defaults.get("vision" if vision else "text", "")
+        result = self.store.get("profile", target_id) if target_id else None
+        if not result and not id:
+            # 回退 1：尝试全局 selected_model
+            sel = self.store.get("selected_model", "global") or {}
+            sel_pid = str(sel.get("profile_id") or "").strip()
+            if sel_pid:
+                cand = self.store.get("profile", sel_pid)
+                if cand and (not vision or cand.get("vision")):
+                    result = cand
+        if not result and not id:
+            # 回退 2：只要用户配置过至少一个模型服务，就自动回退到首个可用配置，不再误报“不可用”
+            profiles = self.store.list("profile")
+            if vision:
+                result = next((p for p in profiles if p.get("vision")), None) or (profiles[0] if profiles else None)
+            elif profiles:
+                result = profiles[0]
         if not result:
             raise ProviderFailure("所选 AI 服务不可用，请重新选择模型或在设置 → AI 服务中添加配置")
         result = self.metadata.enrich(result)
@@ -221,6 +236,22 @@ class ModelService:
         if vision and not result.get("vision"):
             raise ProviderFailure("当前配置不支持图片，请选择视觉模型")
         return result
+
+    def resolve_for_task(self, task: str, id="", model_id="", reasoning_effort=None, thinking_mode=None, thinking_budget=None):
+        """按业务场景分流模型（支持本地模型与云端 API 混用）；未单独指定时回退到默认模型。"""
+        chosen_id = str(id or "").strip()
+        if not chosen_id and task:
+            routes = self.store.get("defaults", "task_routes") or {}
+            routed_id = str(routes.get(task) or "").strip()
+            if routed_id and self.store.get("profile", routed_id):
+                chosen_id = routed_id
+        return self.resolve_turn(
+            id=chosen_id,
+            model_id=model_id,
+            reasoning_effort=reasoning_effort,
+            thinking_mode=thinking_mode,
+            thinking_budget=thinking_budget,
+        )
 
     def resolve_turn(self, id='', model_id='', reasoning_effort=None, thinking_mode=None, thinking_budget=None):
         """临时选择模型不改写服务配置；原生等级只接受明确声明的能力。"""

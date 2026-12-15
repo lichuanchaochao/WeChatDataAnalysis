@@ -593,52 +593,116 @@
           </div>
 
           <template v-if="poolsSubMode === 'silent'">
-          <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] flex flex-col gap-2">
-            <div class="text-[11px] text-[var(--app-text-muted,#888)]">纯本地零 Token 扫描（已硬隔离「熟人池」「勿扰池」与群聊）</div>
-            <div class="flex flex-wrap gap-1">
-              <button
-                v-for="d in [15, 30, 60, 90, 180]"
-                :key="d"
-                type="button"
-                class="px-2 py-0.5 rounded-full text-[11px] border transition"
-                :class="silentMinDays === d ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-medium' : 'border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#666)]'"
-                @click="changeSilentDays(d)"
+            <!-- 春阳同款「沉默激活」极简交互：先给你过目 + 总开关 + 阶梯卡片 -->
+            <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#f8fafc)] flex flex-col gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold">沉默激活 · 先给你过目</div>
+                  <div class="text-[10.5px] text-[var(--app-text-muted,#777)] leading-4">
+                    从最后一条消息算起；已成交/熟人/勿扰池不触发，命中后仅进作战台等你复制发送。
+                  </div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <label class="inline-flex items-center gap-1 text-[11px] cursor-pointer select-none" title="沉默激活总开关">
+                    <input v-model="silentConfig.masterEnabled" type="checkbox" class="accent-[#07c160]" @change="persistSilentConfig" />
+                    <span>总开关</span>
+                  </label>
+                  <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] bg-white text-[10.5px] hover:border-[#07c160]" @click="openAddSilentRuleModal">
+                    + 自定义
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-2 flex flex-col gap-1.5">
+              <div v-if="loadingSilent" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在按阶梯扫描沉默客户…</div>
+              <div
+                v-for="rule in silentConfig.rules"
+                :key="rule.id"
+                class="rounded-xl border transition-colors bg-[var(--app-surface,#fff)]"
+                :class="rule.enabled && silentConfig.masterEnabled ? 'border-gray-300' : 'border-[var(--app-border,#eee)] opacity-75'"
               >
-                {{ d }}天+
-              </button>
-            </div>
-          </div>
-          <div class="flex-1 overflow-y-auto p-2 flex flex-col gap-1.5">
-            <div v-if="loadingSilent" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在扫描沉默老客户…</div>
-            <div v-else-if="!silentItems.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">当前档位暂无沉默老客户</div>
-            <div
-              v-for="item in silentItems"
-              :key="item.username"
-              class="p-2.5 rounded-xl border cursor-pointer transition-colors"
-              :class="activeCustomer?.username === item.username ? 'border-[#07c160] bg-[#07c160]/8' : 'border-[var(--app-border,#eee)] hover:border-gray-300'"
-              @click="selectCustomer(item)"
-            >
-              <div class="flex items-center justify-between gap-1">
-                <span class="text-xs font-semibold truncate" :class="{ 'privacy-blur': privacyMode }">{{ item.displayName }}</span>
-                <span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800 shrink-0">沉默 {{ item.silentDays }} 天</span>
+                <div
+                  class="px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer"
+                  @click="toggleExpandSilentRule(rule.id)"
+                >
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs font-semibold">{{ rule.label }}</span>
+                      <span
+                        v-if="(silentTierHits[rule.id] || []).length > 0"
+                        class="px-1.5 py-0.2 rounded-full text-[10px] font-medium bg-amber-100 text-amber-800"
+                      >
+                        命中 {{ (silentTierHits[rule.id] || []).length }} 人
+                      </span>
+                    </div>
+                    <div class="text-[10.5px] text-[var(--app-text-muted,#888)] truncate mt-0.5">
+                      <template v-if="rule.enabled && silentConfig.masterEnabled">
+                        {{ rule.strategy || '开着 · 命中后进作战台待你过目' }}
+                      </template>
+                      <template v-else>关着</template>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0" @click.stop>
+                    <button
+                      type="button"
+                      class="px-2 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10.5px] hover:border-[#07c160]"
+                      @click="openEditSilentRule(rule)"
+                    >
+                      编辑
+                    </button>
+                    <input
+                      v-model="rule.enabled"
+                      type="checkbox"
+                      class="w-4 h-4 accent-[#07c160] cursor-pointer"
+                      :title="rule.enabled ? '关闭此档位' : '开启此档位'"
+                      @change="persistSilentConfig"
+                    />
+                  </div>
+                </div>
+
+                <!-- 展开查看该档位命中的客户 -->
+                <div v-if="expandedSilentRuleId === rule.id" class="border-t border-[var(--app-border,#f1f5f9)] p-2 flex flex-col gap-1.5 bg-[var(--app-surface-subtle,#fafafa)] rounded-b-xl">
+                  <div v-if="!(silentTierHits[rule.id] || []).length" class="text-[11px] text-center text-[var(--app-text-muted,#888)] py-3">
+                    {{ rule.enabled && silentConfig.masterEnabled ? '当前档位暂无命中的沉默客户' : '开启此档位开关后自动扫描命中客户' }}
+                  </div>
+                  <div
+                    v-for="item in (silentTierHits[rule.id] || [])"
+                    :key="item.username"
+                    class="p-2 rounded-lg border bg-[var(--app-surface,#fff)] cursor-pointer transition-colors"
+                    :class="activeCustomer?.username === item.username ? 'border-[#07c160] bg-[#07c160]/8' : 'border-[var(--app-border,#eee)] hover:border-gray-300'"
+                    @click="selectCustomer(item)"
+                  >
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="text-xs font-medium truncate" :class="{ 'privacy-blur': privacyMode }">{{ item.displayName }}</span>
+                      <span class="text-[10px] text-amber-700 shrink-0">{{ formatSilentDuration(item.silentMinutes) }}</span>
+                    </div>
+                    <div class="text-[10.5px] text-[var(--app-text-muted,#777)] truncate mt-0.5" :class="{ 'privacy-blur': privacyMode }">{{ item.lastMsgText || '无文本预览' }}</div>
+                    <div class="mt-1 flex items-center justify-end gap-1" @click.stop>
+                      <button type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[var(--app-text-muted,#666)] hover:text-rose-600" @click="quickMoveToPool(item, 'acquaintance')">
+                        归熟人屏蔽
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div class="text-[11px] text-[var(--app-text-muted,#777)] truncate mt-0.5" :class="{ 'privacy-blur': privacyMode }">{{ item.lastMsgText || '无文本预览' }}</div>
-              <div class="mt-1.5 flex items-center justify-between gap-1" @click.stop>
-                <span v-if="item.milestoneText" class="text-[10px] text-blue-600 truncate">📅 {{ item.milestoneText }}</span>
-                <span v-else />
-                <button type="button" class="text-[10px] px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[var(--app-text-muted,#666)] hover:text-rose-600" title="亲友/同事不进入激活雷达" @click="quickMoveToPool(item, 'acquaintance')">
-                  归熟人屏蔽
-                </button>
-              </div>
             </div>
-          </div>
           </template>
 
           <template v-else>
           <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] flex flex-col gap-2">
             <div class="flex items-center gap-1.5">
               <input v-model="poolSearch" type="search" placeholder="搜索姓名/标签/微信号…" class="flex-1 h-7 px-2 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[#07c160]" />
+              <button type="button" class="h-7 px-2 rounded-md border border-[var(--app-border,#e5e7eb)] text-[11px] shrink-0" :class="batchRemoveMode ? 'border-rose-400 bg-rose-50 text-rose-600' : ''" @click="toggleBatchRemoveMode">
+                {{ batchRemoveMode ? '完成' : '管理' }}
+              </button>
               <button type="button" class="h-7 px-2 rounded-md bg-[#07c160] text-white text-[11px] shrink-0" @click="openAddContactModal">+ 建档</button>
+            </div>
+            <div v-if="batchRemoveMode" class="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-rose-50 border border-rose-200 text-[11px]">
+              <span class="text-rose-700">已选 {{ batchRemoveUsernames.length }} 人</span>
+              <button type="button" class="px-2 py-0.5 rounded bg-rose-600 text-white text-[10.5px] disabled:opacity-40" :disabled="!batchRemoveUsernames.length" @click="confirmBatchRemove">
+                批量移出私域
+              </button>
             </div>
             <div class="flex flex-wrap gap-1">
               <button
@@ -667,15 +731,21 @@
             <div v-if="!filteredPoolCustomers.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10 px-2">
               暂无客户，点击右上「+ 建档」从微信联系人加入，或在聊天列表右键加入人物画像。
             </div>
-            <button
+            <div
               v-for="c in filteredPoolCustomers"
               :key="c.username"
-              type="button"
-              class="w-full p-2 rounded-xl border text-left transition-colors"
+              class="group w-full p-2 rounded-xl border text-left transition-colors cursor-pointer"
               :class="activeCustomer?.username === c.username ? 'border-[#07c160] bg-[#07c160]/8' : 'border-transparent hover:bg-[var(--app-hover,rgba(128,128,128,0.06))]'"
-              @click="selectCustomer(c)"
+              @click="batchRemoveMode ? toggleBatchRemoveUser(c.username) : selectCustomer(c)"
             >
               <div class="flex items-center gap-2">
+                <input
+                  v-if="batchRemoveMode"
+                  type="checkbox"
+                  :checked="batchRemoveUsernames.includes(c.username)"
+                  class="shrink-0 accent-rose-600"
+                  @click.stop="toggleBatchRemoveUser(c.username)"
+                />
                 <div class="w-8 h-8 rounded-full overflow-hidden bg-gray-200 shrink-0 flex items-center justify-center text-xs font-semibold" :class="{ 'privacy-blur': privacyMode }">
                   <img v-if="c.avatar" :src="c.avatar" alt="" class="w-full h-full object-cover" />
                   <span v-else>{{ (c.displayName || c.username || '?').slice(0, 1) }}</span>
@@ -683,7 +753,18 @@
                 <div class="min-w-0 flex-1">
                   <div class="flex items-center justify-between gap-1">
                     <span class="text-xs font-medium truncate" :class="{ 'privacy-blur': privacyMode }">{{ c.displayName }}</span>
-                    <span class="text-[10px] px-1.5 py-0.2 rounded bg-gray-100 text-gray-600 shrink-0">{{ poolLabel(c.pool) }}</span>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <span class="text-[10px] px-1.5 py-0.2 rounded font-medium" :class="poolBadgeClass(c.pool)">{{ poolLabel(c.pool) }}</span>
+                      <button
+                        v-if="!batchRemoveMode"
+                        type="button"
+                        class="hidden group-hover:inline-flex px-1 py-0.2 rounded text-[10px] text-rose-500 hover:bg-rose-50"
+                        title="移出私域（不删原聊天记录）"
+                        @click.stop="removeCustomerFromCrm(c)"
+                      >
+                        移出
+                      </button>
+                    </div>
                   </div>
                   <div class="flex items-center gap-1 mt-0.5 flex-wrap">
                     <span class="text-[10px] text-[#07c160]">{{ stageLabel(c.journeyStage) }}</span>
@@ -691,7 +772,7 @@
                   </div>
                 </div>
               </div>
-            </button>
+            </div>
           </div>
           </template>
         </template>
@@ -730,22 +811,52 @@
                 <button type="button" class="px-2.5 py-1 rounded-md border border-[#07c160]/40 bg-[#07c160]/10 text-[#07c160] text-xs font-medium disabled:opacity-50" :disabled="classifying" @click="runAiClassify">
                   {{ classifying ? '分层中…' : 'AI 自动分层打标' }}
                 </button>
+                <button type="button" class="px-2 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs text-[var(--app-text-secondary,#555)] hover:border-[#07c160]" title="查看并自定义 AI 自动分层打标的底层提示词" @click="openClassifyPromptModal">
+                  ⚙️ 分层提示词
+                </button>
                 <button type="button" class="px-2.5 py-1 rounded-md bg-[#07c160] text-white text-xs font-medium disabled:opacity-50" :disabled="analyzingPersona" @click="runPersonaAnalyze">
                   {{ analyzingPersona ? '生成画像中…' : (activePersona?.card?.summary ? '刷新画像' : 'AI 生成画像') }}
                 </button>
                 <button type="button" class="px-2 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs" @click="jumpFullChat(activeCustomer.username)">
                   全屏聊天
                 </button>
+                <button type="button" class="px-2 py-1 rounded-md border border-rose-200 text-rose-600 text-xs hover:bg-rose-50" title="将此联系人移出私域客户池（不删除原始微信聊天记录）" @click="removeCustomerFromCrm(activeCustomer)">
+                  移出私域
+                </button>
               </div>
             </div>
 
             <!-- 7大池子 + 旅途 + 关键日子 + 标签 -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              <div>
+              <div class="relative">
                 <label class="block text-[10px] text-[var(--app-text-muted,#888)] mb-0.5">所属客户池（7大池）</label>
-                <select v-model="crmForm.pool" class="w-full h-7 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" @change="saveCrmForm">
-                  <option v-for="p in customerPools" :key="p.id" :value="p.id">{{ p.label }} · {{ p.desc.slice(0, 12) }}</option>
-                </select>
+                <button
+                  type="button"
+                  class="w-full h-7 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] flex items-center justify-between gap-1 text-left hover:border-[#07c160]"
+                  @click="poolDropdownOpen = !poolDropdownOpen"
+                >
+                  <span class="truncate flex items-center gap-1.5 min-w-0">
+                    <span class="px-1.5 py-0.2 rounded text-[10.5px] font-semibold shrink-0" :class="poolBadgeClass(crmForm.pool)">{{ poolLabel(crmForm.pool) }}</span>
+                    <span class="text-[11px] text-[var(--app-text-muted,#999)] opacity-75 truncate">({{ poolDesc(crmForm.pool) }})</span>
+                  </span>
+                  <span class="text-[10px] text-[var(--app-text-muted,#888)] shrink-0">▾</span>
+                </button>
+                <div
+                  v-if="poolDropdownOpen"
+                  class="absolute left-0 right-0 top-full mt-1 z-30 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] shadow-lg py-1 max-h-64 overflow-y-auto"
+                >
+                  <button
+                    v-for="p in customerPools"
+                    :key="p.id"
+                    type="button"
+                    class="w-full px-2.5 py-1.5 text-left flex items-baseline gap-1.5 hover:bg-[var(--app-hover,rgba(128,128,128,0.08))]"
+                    :class="crmForm.pool === p.id ? 'bg-[#07c160]/10' : ''"
+                    @click="selectPoolOption(p.id)"
+                  >
+                    <span class="px-1.5 py-0.2 rounded text-[11px] font-semibold shrink-0" :class="poolBadgeClass(p.id)">{{ p.label }}</span>
+                    <span class="text-[11px] text-[var(--app-text-muted,#9ca3af)] opacity-70 truncate">({{ p.desc }})</span>
+                  </button>
+                </div>
               </div>
               <div>
                 <label class="block text-[10px] text-[var(--app-text-muted,#888)] mb-0.5">客户旅途阶段</label>
@@ -1041,6 +1152,71 @@
         </div>
       </div>
     </div>
+
+    <!-- 弹窗：查看与编辑 AI 自动分层打标底层提示词 -->
+    <div v-if="classifyPromptModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="classifyPromptModalOpen = false">
+      <div class="w-full max-w-2xl rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold">AI 自动分层打标 · 底层提示词</h3>
+            <p class="text-[11px] text-[var(--app-text-muted,#888)]">可用占位符：<code>{today}</code>（今天日期）、<code>{display_name}</code>（客户名称）。你可以按自己行业修改判断标准与标签约束。</p>
+          </div>
+          <button type="button" class="text-xs text-[var(--app-text-muted,#888)]" @click="classifyPromptModalOpen = false">关闭</button>
+        </div>
+        <textarea
+          v-model="classifyPromptDraft"
+          rows="11"
+          class="w-full p-3 text-xs leading-5 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] font-mono outline-none focus:border-[#07c160]"
+        />
+        <div class="flex items-center justify-between gap-2">
+          <button type="button" class="px-2.5 py-1 rounded text-xs border border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#555)] hover:border-amber-400" @click="resetClassifyPromptToDefault">
+            恢复默认提示词
+          </button>
+          <div class="flex items-center gap-2">
+            <button type="button" class="px-3 py-1 rounded text-xs border" @click="classifyPromptModalOpen = false">取消</button>
+            <button type="button" class="px-3.5 py-1 rounded text-xs bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="savingGuardrails" @click="saveClassifyPromptNow">
+              {{ savingGuardrails ? '保存中…' : '保存提示词' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 弹窗：编辑或新增春阳阶梯沉默规则 -->
+    <div v-if="silentRuleModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="silentRuleModalOpen = false">
+      <form class="w-full max-w-md rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3" @submit.prevent="saveSilentRuleModal">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold">{{ editingSilentRuleIsNew ? '新增自定义沉默时间档' : `编辑「${silentRuleForm.label}」` }}</h3>
+          <button type="button" class="text-xs text-[var(--app-text-muted,#888)]" @click="silentRuleModalOpen = false">关闭</button>
+        </div>
+        <div class="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label class="block text-[11px] text-[var(--app-text-muted,#888)] mb-0.5">档位名称</label>
+            <input v-model="silentRuleForm.label" type="text" required placeholder="如：沉默 2 小时" class="w-full h-8 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-[var(--app-text-muted,#888)] mb-0.5">沉默时长（分钟）</label>
+            <input v-model.number="silentRuleForm.minutes" type="number" min="5" required class="w-full h-8 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+          </div>
+        </div>
+        <div class="text-xs">
+          <label class="block text-[11px] text-[var(--app-text-muted,#888)] mb-0.5">触发策略说明（简短展示在卡片上）</label>
+          <input v-model="silentRuleForm.strategy" type="text" placeholder="如：半天未回，补一份避坑清单或轻选项" class="w-full h-8 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+        </div>
+        <div class="text-xs">
+          <label class="block text-[11px] text-[var(--app-text-muted,#888)] mb-0.5">可选：自定义破冰参考话术</label>
+          <textarea v-model="silentRuleForm.template" rows="3" placeholder="留空则由 AI 四零件破冰结合聊天历史自动生成" class="w-full p-2 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <button v-if="!editingSilentRuleIsNew" type="button" class="px-2.5 py-1 rounded text-xs text-rose-600 hover:bg-rose-50" @click="deleteSilentRuleInModal">删除档位</button>
+          <span v-else />
+          <div class="flex items-center gap-2">
+            <button type="button" class="px-3 py-1 rounded text-xs border" @click="silentRuleModalOpen = false">取消</button>
+            <button type="submit" class="px-3.5 py-1 rounded text-xs bg-[#07c160] text-white font-medium">保存规则</button>
+          </div>
+        </div>
+      </form>
+    </div>
   </div>
 </template>
 
@@ -1211,14 +1387,25 @@ const upcomingMilestones = ref([])
 const crmContacts = ref([])
 const personaSubjects = ref([])
 
-// 沉默雷达
+// 沉默雷达 & 春阳阶梯沉默配置
 const silentMinDays = ref(15)
 const silentItems = ref([])
+const silentConfig = ref({ masterEnabled: true, rules: [] })
+const silentTierHits = ref({})
+const expandedSilentRuleId = ref('')
+const silentRuleModalOpen = ref(false)
+const editingSilentRuleIsNew = ref(false)
+const silentRuleForm = ref({ id: '', label: '', minutes: 120, enabled: true, strategy: '', template: '' })
 
-// 客户池筛选
+// 客户池筛选 + 自定义下拉 + 批量移出 + 分层提示词弹窗
 const poolSearch = ref('')
 const selectedPoolFilter = ref('')
 const selectedStageFilter = ref('')
+const poolDropdownOpen = ref(false)
+const batchRemoveMode = ref(false)
+const batchRemoveUsernames = ref([])
+const classifyPromptModalOpen = ref(false)
+const classifyPromptDraft = ref('')
 
 // 当前选中客户 + 画像 + 破冰
 const activeCustomer = ref(null)
@@ -1314,7 +1501,169 @@ const personaCardSections = computed(() => {
 })
 
 const poolLabel = (id) => customerPools.value.find((p) => p.id === id)?.label || '培育池'
+const poolDesc = (id) => customerPools.value.find((p) => p.id === id)?.desc || ''
+const poolBadgeClass = (id) => ({
+  activate: 'bg-amber-100 text-amber-800 border border-amber-200',
+  nurture: 'bg-[#07c160]/12 text-[#07c160] border border-[#07c160]/25',
+  repurchase: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+  care: 'bg-sky-100 text-sky-700 border border-sky-200',
+  long_term: 'bg-indigo-100 text-indigo-700 border border-indigo-200',
+  dnd: 'bg-rose-50 text-rose-600 border border-rose-200',
+  acquaintance: 'bg-gray-100 text-gray-500 border border-gray-200',
+}[id] || 'bg-gray-100 text-gray-600')
 const stageLabel = (id) => journeyStages.value.find((s) => s.id === id)?.label || '新加破冰'
+
+const formatSilentDuration = (mins) => {
+  const m = Number(mins || 0)
+  if (m >= 1440) return `沉默 ${Math.floor(m / 1440)} 天`
+  if (m >= 60) return `沉默 ${Math.floor(m / 60)} 小时`
+  return `沉默 ${Math.max(1, m)} 分钟`
+}
+
+const selectPoolOption = (poolId) => {
+  crmForm.value.pool = poolId
+  poolDropdownOpen.value = false
+  void saveCrmForm()
+}
+
+const toggleBatchRemoveMode = () => {
+  batchRemoveMode.value = !batchRemoveMode.value
+  if (!batchRemoveMode.value) batchRemoveUsernames.value = []
+}
+
+const toggleBatchRemoveUser = (username) => {
+  const idx = batchRemoveUsernames.value.indexOf(username)
+  if (idx >= 0) batchRemoveUsernames.value.splice(idx, 1)
+  else batchRemoveUsernames.value.push(username)
+}
+
+const removeCustomerFromCrm = async (item) => {
+  if (!selectedAccount.value || !item?.username) return
+  if (process.client && typeof window !== 'undefined') {
+    const ok = window.confirm(`确定将「${item.displayName || item.username}」移出私域客户池吗？（不会删除原始微信聊天记录）`)
+    if (!ok) return
+  }
+  try {
+    await api.deleteCrmContact(item.username, { account: selectedAccount.value, clearMemories: false })
+    if (activeCustomer.value?.username === item.username) {
+      activeCustomer.value = null
+      activePersona.value = null
+    }
+    await Promise.all([loadWorkspace(), loadTodayNba()])
+    flashNotice(`已将「${item.displayName || item.username}」移出私域客户池`)
+  } catch (e) {
+    globalError.value = e?.message || '移出私域失败'
+  }
+}
+
+const confirmBatchRemove = async () => {
+  if (!selectedAccount.value || !batchRemoveUsernames.value.length) return
+  if (process.client && typeof window !== 'undefined') {
+    const ok = window.confirm(`确定将选中的 ${batchRemoveUsernames.value.length} 位联系人移出私域客户池吗？（不会删除原始微信聊天记录）`)
+    if (!ok) return
+  }
+  try {
+    await api.batchDeleteCrmContacts({ account: selectedAccount.value, usernames: [...batchRemoveUsernames.value] })
+    if (activeCustomer.value && batchRemoveUsernames.value.includes(activeCustomer.value.username)) {
+      activeCustomer.value = null
+      activePersona.value = null
+    }
+    batchRemoveUsernames.value = []
+    batchRemoveMode.value = false
+    await Promise.all([loadWorkspace(), loadTodayNba()])
+    flashNotice('已完成批量移出私域')
+  } catch (e) {
+    globalError.value = e?.message || '批量移出失败'
+  }
+}
+
+const openClassifyPromptModal = () => {
+  classifyPromptDraft.value = guardrailsDraft.value.classifyPrompt || guardrailsDraft.value.defaultClassifyPrompt || ''
+  classifyPromptModalOpen.value = true
+}
+
+const resetClassifyPromptToDefault = () => {
+  classifyPromptDraft.value = guardrailsDraft.value.defaultClassifyPrompt || ''
+}
+
+const saveClassifyPromptNow = async () => {
+  if (!selectedAccount.value) return
+  savingGuardrails.value = true
+  try {
+    const resp = await api.saveCrmGuardrails({
+      account: selectedAccount.value,
+      price_floor_rule: guardrailsDraft.value.priceFloorRule || '',
+      forbidden_promises: guardrailsDraft.value.forbiddenPromises || '',
+      handoff_triggers: guardrailsDraft.value.handoffTriggers || [],
+      classify_prompt: classifyPromptDraft.value.trim(),
+    })
+    if (resp?.guardrails) guardrailsDraft.value = { ...resp.guardrails }
+    classifyPromptModalOpen.value = false
+    flashNotice('AI 自动分层打标提示词已保存，下次分层自动生效')
+  } catch (e) {
+    globalError.value = e?.message || '保存提示词失败'
+  } finally {
+    savingGuardrails.value = false
+  }
+}
+
+const toggleExpandSilentRule = (ruleId) => {
+  expandedSilentRuleId.value = expandedSilentRuleId.value === ruleId ? '' : ruleId
+}
+
+const persistSilentConfig = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.saveCrmSilentRules({
+      account: selectedAccount.value,
+      master_enabled: Boolean(silentConfig.value.masterEnabled),
+      rules: silentConfig.value.rules || [],
+    })
+    if (resp?.config) silentConfig.value = resp.config
+    await loadSilentRadar()
+    flashNotice('沉默激活规则已保存')
+  } catch (e) {
+    globalError.value = e?.message || '保存沉默规则失败'
+  }
+}
+
+const openAddSilentRuleModal = () => {
+  editingSilentRuleIsNew.value = true
+  silentRuleForm.value = { id: '', label: '沉默 2 小时', minutes: 120, enabled: true, strategy: '2小时未回，给一个轻松选项', template: '' }
+  silentRuleModalOpen.value = true
+}
+
+const openEditSilentRule = (rule) => {
+  editingSilentRuleIsNew.value = false
+  silentRuleForm.value = { ...rule }
+  silentRuleModalOpen.value = true
+}
+
+const saveSilentRuleModal = async () => {
+  const list = [...(silentConfig.value.rules || [])]
+  if (editingSilentRuleIsNew.value) {
+    list.push({
+      id: `custom_${Date.now()}`,
+      label: silentRuleForm.value.label.trim() || `沉默 ${silentRuleForm.value.minutes} 分钟`,
+      minutes: Math.max(5, Number(silentRuleForm.value.minutes || 30)),
+      enabled: true,
+      strategy: silentRuleForm.value.strategy || '',
+      template: silentRuleForm.value.template || '',
+    })
+  } else {
+    const idx = list.findIndex((r) => r.id === silentRuleForm.value.id)
+    if (idx >= 0) list[idx] = { ...silentRuleForm.value }
+  }
+  silentConfig.value.rules = list
+  silentRuleModalOpen.value = false
+  await persistSilentConfig()
+}
+
+const deleteSilentRuleInModal = async () => {
+  silentConfig.value.rules = (silentConfig.value.rules || []).filter((r) => r.id !== silentRuleForm.value.id)
+  silentRuleModalOpen.value = false
+  await persistSilentConfig()
+}
 
 const memoryCatLabel = (cat) => ({
   fact: '硬事实',
@@ -1401,6 +1750,8 @@ const loadSilentRadar = async () => {
   try {
     const resp = await api.getCrmSilentRadar(selectedAccount.value, { minDays: silentMinDays.value, maxSessions: 120 })
     silentItems.value = resp?.items || []
+    if (resp?.silentConfig) silentConfig.value = resp.silentConfig
+    silentTierHits.value = resp?.tierHits || {}
   } catch (e) {
     globalError.value = e?.message || '扫描沉默客户失败'
   } finally {
@@ -1943,8 +2294,13 @@ const saveGuardrailsNow = async () => {
 const loadModalContacts = async () => {
   if (!selectedAccount.value) return
   try {
-    const resp = await api.listChatContacts({ account: selectedAccount.value, keyword: contactModalKw.value || '', include_officials: false, limit: 50, offset: 0 })
-    contactModalCandidates.value = resp?.contacts || []
+    const resp = await api.listChatContacts({ account: selectedAccount.value, keyword: contactModalKw.value || '', include_officials: false, limit: 60, offset: 0 })
+    const raw = resp?.contacts || []
+    const blocked = new Set(['filehelper', 'weixin', 'fmessage', 'newsapp', 'qmessage', 'tmessage', 'mphelper', 'brandsessionholder', 'notifymessage'])
+    contactModalCandidates.value = raw.filter((c) => {
+      const u = String(c?.username || '').toLowerCase()
+      return u && !blocked.has(u) && !u.startsWith('gh_') && !u.startsWith('brandservice') && !u.endsWith('@kefu.openim')
+    })
   } catch {}
 }
 const openAddContactModal = async () => {

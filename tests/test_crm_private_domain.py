@@ -11,16 +11,20 @@ from wechat_decrypt_tool.crm_store import (
     build_handoff_pack,
     compute_weekly_review,
     create_content_asset,
+    delete_crm_contact,
     detect_redlines,
     get_active_snooze_map,
     get_crm_contact,
     get_guardrails,
     get_recent_touch_counts,
+    get_silent_rules,
+    is_non_customer_account,
     list_content_assets,
     list_crm_contacts,
     list_memories,
     record_touch_log,
     save_guardrails,
+    save_silent_rules,
     score_nba_candidate,
     set_contact_snooze,
     split_into_human_bubbles,
@@ -97,6 +101,9 @@ def test_crm_and_playbook_routes_registered() -> None:
     assert "/api/crm/today-nba" in paths
     assert "/api/crm/silent-radar" in paths
     assert "/api/crm/contacts/{username}" in paths
+    assert "/api/crm/contacts/batch-delete" in paths
+    assert "/api/crm/silent-rules" in paths
+    assert "/api/ai/task-routes" in paths
     assert "/api/crm/contacts/{username}/snooze" in paths
     assert "/api/crm/contacts/{username}/ai-classify" in paths
     assert "/api/crm/contacts/{username}/icebreaker" in paths
@@ -249,3 +256,36 @@ def test_p0_handoff_pack_content_assets_and_honest_weekly_review(tmp_path: Path)
     assert "unknown" in review["metrics"]["closedRevenue"]
     assert review["rejectBreakdown"].get("wrong_timing") == 1
     assert len(review["lowHitAssets"]) == 1
+
+
+def test_p0_delete_contact_non_customer_filter_classify_prompt_and_silent_rules(tmp_path: Path) -> None:
+    assert is_non_customer_account("filehelper", "文件传输助手") is True
+    assert is_non_customer_account("gh_12345678", "招商银行信用卡") is True
+    assert is_non_customer_account("wxid_realcustomer", "张总") is False
+
+    upsert_crm_contact("wxid_me", "wxid_wrong", display_name="配错的人", pool="nurture", root=tmp_path)
+    assert get_crm_contact("wxid_me", "wxid_wrong", root=tmp_path) is not None
+    delete_crm_contact("wxid_me", "wxid_wrong", root=tmp_path)
+    assert get_crm_contact("wxid_me", "wxid_wrong", root=tmp_path) is None
+
+    g = save_guardrails(
+        "wxid_me",
+        price_floor_rule="底价8000",
+        forbidden_promises="不承诺保底",
+        classify_prompt="自定义分层规则：{today} {display_name}",
+        root=tmp_path,
+    )
+    assert g["classifyPrompt"] == "自定义分层规则：{today} {display_name}"
+    assert g["defaultClassifyPrompt"]
+
+    cfg = get_silent_rules("wxid_me", root=tmp_path)
+    assert cfg["masterEnabled"] is True
+    assert len(cfg["rules"]) >= 9
+    saved_cfg = save_silent_rules(
+        "wxid_me",
+        master_enabled=False,
+        rules=[{"id": "2h", "label": "沉默 2 小时", "minutes": 120, "enabled": True, "strategy": "补资料"}],
+        root=tmp_path,
+    )
+    assert saved_cfg["masterEnabled"] is False
+    assert saved_cfg["rules"][0]["minutes"] == 120
