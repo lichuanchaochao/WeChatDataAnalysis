@@ -76,11 +76,11 @@ def save_task_routes(body: dict[str, str]):
         if k not in allowed_tasks:
             continue
         pid = str(v or "").strip()
-        if pid:
-            get_record("profile", pid)
+        if pid in {"", "__cloud__", "__local__"}:
             cleaned[k] = pid
         else:
-            cleaned[k] = ""
+            get_record("profile", pid)
+            cleaned[k] = pid
     saved = service.store.put("defaults", cleaned, id="task_routes")
     return {"status": "success", "task_routes": saved}
 

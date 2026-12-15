@@ -34,29 +34,58 @@
         <div v-if="!profiles.length" class="ais-empty"><Plug :size="16" :stroke-width="1.8" aria-hidden="true" /><h4>连接你的第一个 AI 服务</h4><p>可同时添加「本地模型（Ollama / LM Studio）」与「云端 API（DeepSeek 等）」按场景混用。</p></div>
       </div>
 
-      <!-- 按场景分配模型（本地模型 / 云端 API 混用） -->
+      <!-- 按场景分配模型：云端 API / 本地 二选一，选后可指定具体模型（不选即默认） -->
       <div v-if="profiles.length" style="margin-top:16px;padding:14px;border-radius:12px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
-          <div>
-            <h4 style="margin:0;font-size:13px;font-weight:600;">按场景分流模型（支持本地模型与云端 API 混用）</h4>
-            <p class="ais-muted" style="margin:2px 0 0;font-size:11.5px;">例如：批量分层/记忆抽取/群总结用本地 Ollama 省钱且隐私不出本机；重要客户「帮我回」和破冰用 DeepSeek API 保证情商。</p>
-          </div>
+        <div style="margin-bottom:10px;">
+          <h4 style="margin:0;font-size:13px;font-weight:600;">按场景分流模型（云端 API / 本地 混用）</h4>
+          <p class="ais-muted" style="margin:2px 0 0;font-size:11.5px;">每个场景先选「云端 API」或「本地」，再按需指定具体模型；不指定则自动使用该分类下的默认模型。</p>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;">
-          <label v-for="t in taskRouteItems" :key="t.key" style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
-            <span style="font-weight:500;">{{ t.label }} <small class="ais-muted" style="font-weight:400;">({{ t.tip }})</small></span>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;">
+          <div v-for="t in taskRouteItems" :key="t.key" style="padding:10px;border-radius:10px;border:1px solid var(--app-border,#eee);background:var(--app-surface-subtle,#fafafa);display:flex;flex-direction:column;gap:6px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+              <span style="font-size:12px;font-weight:600;">{{ t.label }}</span>
+              <div style="display:inline-flex;padding:2px;border-radius:7px;background:var(--app-border,#e5e7eb);gap:2px;">
+                <button
+                  type="button"
+                  :disabled="busy"
+                  :style="taskRouteMode(t.key) === 'cloud' ? 'background:#fff;color:#2563eb;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08);' : 'background:transparent;color:var(--app-text-muted,#666);'"
+                  style="border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer;"
+                  @click="setTaskRouteMode(t.key, 'cloud')"
+                >
+                  云端 API
+                </button>
+                <button
+                  type="button"
+                  :disabled="busy"
+                  :style="taskRouteMode(t.key) === 'local' ? 'background:#fff;color:#07c160;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08);' : 'background:transparent;color:var(--app-text-muted,#666);'"
+                  style="border:none;border-radius:5px;padding:2px 8px;font-size:11px;cursor:pointer;"
+                  @click="setTaskRouteMode(t.key, 'local')"
+                >
+                  本地
+                </button>
+              </div>
+            </div>
             <select
-              :value="taskRoutes[t.key] || ''"
+              :value="taskRouteSelectValue(t.key)"
               :disabled="busy"
-              style="height:32px;padding:0 8px;border-radius:8px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface-subtle,#fafafa);font-size:12px;"
+              style="height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);font-size:11.5px;"
               @change="saveTaskRoute(t.key, $event.target.value)"
             >
-              <option value="">跟随默认模型（自动回退可用服务）</option>
-              <option v-for="p in profiles" :key="p.id" :value="p.id">
-                [{{ isProfileLocal(p) ? '本地' : '云端API' }}] {{ p.name }} ({{ p.model }})
+              <option :value="taskRouteMode(t.key) === 'local' ? '__local__' : '__cloud__'">
+                {{ taskRouteMode(t.key) === 'local' ? '默认本地模型（自动选择）' : '默认云端 API（自动选择）' }}
+              </option>
+              <option
+                v-for="p in (taskRouteMode(t.key) === 'local' ? localProfiles : cloudProfiles)"
+                :key="p.id"
+                :value="p.id"
+              >
+                {{ p.name }} ({{ p.model }})
               </option>
             </select>
-          </label>
+            <div v-if="taskRouteMode(t.key) === 'local' && !localProfiles.length" style="font-size:10.5px;color:#d97706;">
+              尚未添加本地服务，可点右上「新增服务」选择 Ollama 或 LM Studio
+            </div>
+          </div>
         </div>
       </div>
       <p class="ais-footnote">密钥仅保存在本机。分析内容将发送至你选择的服务。</p>
@@ -194,6 +223,9 @@ const formatNumber = (value) => Number(value || 0).toLocaleString('zh-CN')
 const protocolOptions = [{ value: 'openai', label: 'OpenAI 兼容' }, { value: 'anthropic', label: 'Claude Messages' }]
 const providerPresentation = {
   deepseek: { hint: 'DeepSeek 官方接口', aliases: '深度求索' },
+  opencode: { label: 'OpenCode Zen', caption: 'OpenCode Zen 聚合网关', hint: 'OpenCode Zen · OpenAI 兼容接口', aliases: 'opencode zen' },
+  opencode_go: { label: 'OpenCode Go', caption: 'OpenCode Go 订阅网关', hint: 'OpenCode Go · 填写模型如 glm-5 / kimi-k2.5', aliases: 'opencode go' },
+  minimax: { label: 'MiniMax', caption: '稀宇科技开放平台', hint: 'MiniMax OpenAI 兼容接口', aliases: '稀宇 海螺' },
   xiaomi: { caption: '小米 MiMo 开放平台', hint: '小米官方 OpenAI 兼容接口', aliases: '小米 MiMo' },
   claude: { hint: 'Claude Messages 接口', aliases: 'Anthropic' },
   kimi: { hint: 'Moonshot 兼容接口', aliases: '月之暗面' },
@@ -360,6 +392,25 @@ const isProfileLocal = (p) => {
   const prov = String(p?.provider || '').toLowerCase()
   const url = String(p?.base_url || '').toLowerCase()
   return ['ollama', 'lmstudio'].includes(prov) || url.includes('127.0.0.1') || url.includes('localhost')
+}
+const localProfiles = computed(() => profiles.value.filter((p) => isProfileLocal(p)))
+const cloudProfiles = computed(() => profiles.value.filter((p) => !isProfileLocal(p)))
+const taskRouteMode = (taskKey) => {
+  const v = String(taskRoutes[taskKey] || '').trim()
+  if (v === '__local__') return 'local'
+  if (v === '__cloud__' || !v) return 'cloud'
+  const matched = profiles.value.find((p) => p.id === v)
+  return matched && isProfileLocal(matched) ? 'local' : 'cloud'
+}
+const taskRouteSelectValue = (taskKey) => {
+  const v = String(taskRoutes[taskKey] || '').trim()
+  if (!v) return '__cloud__'
+  return v
+}
+const setTaskRouteMode = (taskKey, mode) => {
+  const nextVal = mode === 'local' ? '__local__' : '__cloud__'
+  if (taskRouteMode(taskKey) === mode) return
+  void saveTaskRoute(taskKey, nextVal)
 }
 const saveTaskRoute = (taskKey, profileId) => action(async () => {
   taskRoutes[taskKey] = profileId

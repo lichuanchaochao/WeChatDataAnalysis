@@ -20,7 +20,7 @@ class ModelOverrides(BaseModel):
 class ProviderInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     provider: Literal[
-        "deepseek", "xiaomi", "claude", "kimi", "openai", "gemini", "qwen", "zhipu",
+        "deepseek", "opencode", "opencode_go", "minimax", "xiaomi", "claude", "kimi", "openai", "gemini", "qwen", "zhipu",
         "doubao", "siliconflow", "openrouter", "groq", "ollama", "lmstudio", "custom",
     ] = "deepseek"
     protocol: Literal["openai", "anthropic"] = "openai"

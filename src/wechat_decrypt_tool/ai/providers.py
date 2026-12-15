@@ -48,21 +48,35 @@ def analysis_messages(prompt, schema=None, images=None):
 
 PRESETS = [
     {"provider": "deepseek", "name": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "protocol": "openai"},
-    {"provider": "xiaomi", "name": "Xiaomi MiMo", "base_url": "https://api.xiaomimimo.com/v1", "protocol": "openai"},
+    {"provider": "opencode", "name": "OpenCode Zen", "base_url": "https://opencode.ai/zen/v1", "protocol": "openai"},
+    {"provider": "opencode_go", "name": "OpenCode Go", "base_url": "https://opencode.ai/zen/go/v1", "protocol": "openai"},
     {"provider": "claude", "name": "Claude", "base_url": "https://api.anthropic.com", "protocol": "anthropic"},
-    {"provider": "kimi", "name": "Kimi", "base_url": "https://api.moonshot.cn/v1", "protocol": "openai"},
     {"provider": "openai", "name": "OpenAI", "base_url": "https://api.openai.com/v1", "protocol": "openai"},
     {"provider": "gemini", "name": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "protocol": "openai"},
     {"provider": "qwen", "name": "通义千问（阿里云百炼）", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "protocol": "openai"},
     {"provider": "zhipu", "name": "智谱 GLM", "base_url": "https://open.bigmodel.cn/api/paas/v4", "protocol": "openai"},
+    {"provider": "kimi", "name": "Kimi（月之暗面）", "base_url": "https://api.moonshot.cn/v1", "protocol": "openai"},
     {"provider": "doubao", "name": "豆包（火山方舟）", "base_url": "https://ark.cn-beijing.volces.com/api/v3", "protocol": "openai"},
+    {"provider": "minimax", "name": "MiniMax", "base_url": "https://api.minimax.chat/v1", "protocol": "openai"},
     {"provider": "siliconflow", "name": "硅基流动", "base_url": "https://api.siliconflow.cn/v1", "protocol": "openai"},
     {"provider": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "protocol": "openai"},
+    {"provider": "xiaomi", "name": "Xiaomi MiMo", "base_url": "https://api.xiaomimimo.com/v1", "protocol": "openai"},
     {"provider": "groq", "name": "Groq", "base_url": "https://api.groq.com/openai/v1", "protocol": "openai"},
-    {"provider": "ollama", "name": "Ollama", "base_url": "http://127.0.0.1:11434/v1", "protocol": "openai"},
-    {"provider": "lmstudio", "name": "LM Studio", "base_url": "http://127.0.0.1:1234/v1", "protocol": "openai"},
-    {"provider": "custom", "name": "自定义", "base_url": "http://127.0.0.1:11434/v1", "protocol": "openai"},
+    {"provider": "ollama", "name": "Ollama（本地模型）", "base_url": "http://127.0.0.1:11434/v1", "protocol": "openai"},
+    {"provider": "lmstudio", "name": "LM Studio（本地模型）", "base_url": "http://127.0.0.1:1234/v1", "protocol": "openai"},
+    {"provider": "custom", "name": "自定义（兼容 OpenAI / Anthropic）", "base_url": "https://api.openai.com/v1", "protocol": "openai"},
 ]
+
+FALLBACK_MODELS_BY_PROVIDER = {
+    "opencode": ["big-pickle", "glm-5", "kimi-k2.5", "minimax-m2.5", "qwen3-coder"],
+    "opencode_go": ["glm-5", "kimi-k2.5", "minimax-m2.5", "qwen3-coder"],
+}
+
+
+def is_local_profile(profile: dict) -> bool:
+    prov = str((profile or {}).get("provider") or "").strip().lower()
+    url = str((profile or {}).get("base_url") or "").strip().lower()
+    return prov in {"ollama", "lmstudio"} or "127.0.0.1" in url or "localhost" in url
 
 
 class ProviderFailure(RuntimeError):
@@ -238,13 +252,21 @@ class ModelService:
         return result
 
     def resolve_for_task(self, task: str, id="", model_id="", reasoning_effort=None, thinking_mode=None, thinking_budget=None):
-        """按业务场景分流模型（支持本地模型与云端 API 混用）；未单独指定时回退到默认模型。"""
+        """按业务场景分流模型（支持 __cloud__ / __local__ 自动选默认，或精确指定 profile_id）。"""
         chosen_id = str(id or "").strip()
         if not chosen_id and task:
             routes = self.store.get("defaults", "task_routes") or {}
-            routed_id = str(routes.get(task) or "").strip()
-            if routed_id and self.store.get("profile", routed_id):
-                chosen_id = routed_id
+            routed_val = str(routes.get(task) or "").strip()
+            if routed_val in {"__cloud__", "__local__"}:
+                want_local = routed_val == "__local__"
+                profiles = self.store.list("profile")
+                matched = next((p for p in profiles if is_local_profile(p) == want_local), None)
+                if matched:
+                    chosen_id = str(matched.get("id") or "")
+                elif want_local:
+                    raise ProviderFailure("当前场景已设为「本地模型」，但尚未配置 Ollama / LM Studio，请先在「设置 → AI 服务」添加本地模型或切换为云端 API。")
+            elif routed_val and self.store.get("profile", routed_val):
+                chosen_id = routed_val
         return self.resolve_turn(
             id=chosen_id,
             model_id=model_id,
@@ -304,7 +326,7 @@ class ModelService:
         if profile["protocol"] == "anthropic":
             headers = {"x-api-key": profile.get("api_key") or "", "anthropic-version": "2023-06-01"}
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
                 result, cursors, params = {}, set(), {}
                 for page in range(50):
                     page_started = time.monotonic()
@@ -332,9 +354,15 @@ class ModelService:
             code = exc.response.status_code
             if code in {401, 403}:
                 raise ProviderFailure("获取模型列表鉴权失败，请检查密钥或模型访问权限", authentication=True) from None
-            raise ProviderFailure(f"获取模型列表失败（HTTP {code}），请检查地址或稍后重试") from None
+            fallback = FALLBACK_MODELS_BY_PROVIDER.get(str(profile.get("provider") or "").lower())
+            if fallback and code in {404, 405}:
+                return [{"id": m, "vision": False} for m in fallback]
+            raise ProviderFailure(f"获取模型列表失败（HTTP {code}），请检查地址或勾选「手动输入」填写模型名") from None
         except Exception as exc:
             diagnostic_event('model.catalog.failed', level=logging.ERROR, error=exc)
+            fallback = FALLBACK_MODELS_BY_PROVIDER.get(str(profile.get("provider") or "").lower())
+            if fallback:
+                return [{"id": m, "vision": False} for m in fallback]
             raise ProviderFailure("获取模型列表失败，请检查连接及上游返回格式；也可使用手动输入") from None
 
     @observed('model.invoke')
@@ -478,7 +506,8 @@ class ModelService:
                     diagnostic_event('model.call.compatibility', level=logging.WARNING, call_id=audit['id'], reason_code='native_schema_unsupported')
                     continue
                 if attempt == 2 or (status and status not in {408, 409, 429} and status < 500):
-                    raise ProviderFailure("模型调用或结果校验失败，请检查模型能力、服务地址和连接状态") from None
+                    code_hint = f"（HTTP {status}）" if status else ""
+                    raise ProviderFailure(f"模型调用或结果校验失败{code_hint}，请检查模型名称、服务地址和连接状态") from None
                 diagnostic_event('model.call.retry', level=logging.WARNING, call_id=audit['id'], attempt=attempt+2, wait_seconds=2**attempt)
                 await asyncio.sleep(min(2 ** attempt, max(0, deadline - time.monotonic())))
             except asyncio.CancelledError:
