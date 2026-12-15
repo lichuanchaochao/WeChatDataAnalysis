@@ -79,6 +79,16 @@ def is_local_profile(profile: dict) -> bool:
     return prov in {"ollama", "lmstudio"} or "127.0.0.1" in url or "localhost" in url
 
 
+def _opencode_headers(profile: dict) -> dict[str, str]:
+    """OpenCode Go / Zen requires a stable x-opencode-session header for routing and prompt caching."""
+    prov = str((profile or {}).get("provider") or "").strip().lower()
+    url = str((profile or {}).get("base_url") or "").strip().lower()
+    if prov in {"opencode", "opencode_go"} or "opencode.ai" in url:
+        sid = str((profile or {}).get("id") or "default").strip() or "default"
+        return {"x-opencode-session": f"wda-session-{sid}"}
+    return {}
+
+
 class ProviderFailure(RuntimeError):
     def __init__(self, message, authentication=False):
         super().__init__(message)
@@ -288,8 +298,11 @@ class ModelService:
     @staticmethod
     def client(profile):
         # 禁止把会话内容交给外部 tracing 回调；密钥不进入工作流状态。
+        oc_headers = _opencode_headers(profile)
         common = dict(model=profile["model"], api_key=profile.get("api_key") or "local",
                       timeout=90, max_retries=0, callbacks=[])
+        if oc_headers:
+            common["default_headers"] = oc_headers
         if profile["protocol"] == "anthropic":
             from langchain_anthropic import ChatAnthropic
             from .agent_budget import output_limit
@@ -320,11 +333,11 @@ class ModelService:
         await self.metadata.refresh()
         validate_url(profile["base_url"])
         base = model_base_url(profile["base_url"])
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", **_opencode_headers(profile)}
         if profile.get("api_key"):
             headers["Authorization"] = "Bearer " + profile["api_key"].strip()
         if profile["protocol"] == "anthropic":
-            headers = {"x-api-key": profile.get("api_key") or "", "anthropic-version": "2023-06-01"}
+            headers = {"x-api-key": profile.get("api_key") or "", "anthropic-version": "2023-06-01", **_opencode_headers(profile)}
         try:
             async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
                 result, cursors, params = {}, set(), {}

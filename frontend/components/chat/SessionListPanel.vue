@@ -368,6 +368,50 @@
         >
           {{ isContactInCollection(col, sessionMenu.contact) ? `✓ 移出「${col.name}」` : `+ 加入「${col.name}」` }}
         </button>
+        <div class="my-1 border-t border-[var(--app-border,#e5e7eb)]"></div>
+        <button
+          type="button"
+          class="block w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50"
+          @click="openDeleteSessionModal(sessionMenu.contact); closeSessionContextMenu()"
+        >
+          删除记录
+        </button>
+      </div>
+    </Teleport>
+
+    <!-- 右键「删除记录」确认弹窗（含是否同时清空聊天信息勾选框，移入「更多 → 回收站」可随时恢复） -->
+    <Teleport to="body">
+      <div
+        v-if="deleteSessionModal.open && deleteSessionModal.contact"
+        class="fixed inset-0 z-[140] bg-black/40 flex items-center justify-center p-4"
+        @mousedown.self="deleteSessionModal.open = false"
+      >
+        <div class="w-full max-w-md rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-5 flex flex-col gap-3.5 text-[var(--app-text-primary,#111)]">
+          <h3 class="text-sm font-semibold">删除「{{ deleteSessionModal.contact.name || deleteSessionModal.contact.username }}」</h3>
+          <p class="text-xs text-[var(--app-text-secondary,#555)] leading-5">
+            删除后该会话将移入「更多 → 回收站」，绝不破坏原始微信数据，随时可恢复。
+          </p>
+          <label class="flex items-start gap-2 p-3 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] cursor-pointer select-none">
+            <input v-model="deleteSessionModal.clearMessages" type="checkbox" class="mt-0.5 accent-rose-600" />
+            <div class="text-xs leading-5">
+              <div class="font-medium">同时清空聊天信息</div>
+              <div class="text-[11px] text-[var(--app-text-muted,#888)]">
+                不勾选：仅从聊天界面隐藏该会话，不清空消息；勾选：隐藏会话并屏蔽其历史消息（在回收站仍可勾选恢复）。
+              </div>
+            </div>
+          </label>
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" class="px-3 py-1.5 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs" @click="deleteSessionModal.open = false">取消</button>
+            <button
+              type="button"
+              class="px-4 py-1.5 rounded-md bg-rose-600 text-white text-xs font-medium hover:brightness-95 disabled:opacity-50"
+              :disabled="deleteSessionModal.submitting"
+              @click="confirmDeleteSession"
+            >
+              {{ deleteSessionModal.submitting ? '删除中…' : '确认删除' }}
+            </button>
+          </div>
+        </div>
       </div>
     </Teleport>
 </template>
@@ -375,6 +419,7 @@
 <script>
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useApi } from '~/composables/useApi'
+import { invalidateChatSessionsCache } from '~/composables/chat/useChatSessions'
 import { formatSessionListTime } from '~/lib/chat/formatters'
 
 export default defineComponent({
@@ -935,8 +980,49 @@ export default defineComponent({
       if (typeof window !== 'undefined') window.removeEventListener('click', closeSessionContextMenu)
     })
 
+    const deleteSessionModal = ref({ open: false, contact: null, clearMessages: false, submitting: false })
+    const openDeleteSessionModal = (contact) => {
+      if (!contact?.username) return
+      deleteSessionModal.value = { open: true, contact, clearMessages: false, submitting: false }
+    }
+    const confirmDeleteSession = async () => {
+      const target = deleteSessionModal.value.contact
+      const rawAcc = props.state?.selectedAccount
+      const acc = String((rawAcc && typeof rawAcc === 'object' && 'value' in rawAcc ? rawAcc.value : rawAcc) || '').trim()
+      if (!target?.username || !acc || deleteSessionModal.value.submitting) return
+      deleteSessionModal.value.submitting = true
+      try {
+        await api.trashChatSession({
+          account: acc,
+          username: target.username,
+          display_name: String(target.name || target.username),
+          avatar: String(target.avatar || ''),
+          is_group: Boolean(target.isGroup || String(target.username).endsWith('@chatroom')),
+          clear_messages: Boolean(deleteSessionModal.value.clearMessages),
+        })
+        invalidateChatSessionsCache(acc)
+        // 立刻从当前会话列表移除，无需等待整页刷新
+        const contactsRef = props.state?.contacts
+        if (contactsRef && Array.isArray(contactsRef.value)) {
+          contactsRef.value = contactsRef.value.filter((c) => c.username !== target.username)
+        }
+        const selRef = props.state?.selectedContact
+        if (selRef && selRef.value?.username === target.username) {
+          selRef.value = null
+        }
+        deleteSessionModal.value.open = false
+      } catch (e) {
+        if (typeof window !== 'undefined') window.alert(e?.message || '删除会话失败')
+      } finally {
+        deleteSessionModal.value.submitting = false
+      }
+    }
+
     return {
       ...props.state,
+      deleteSessionModal,
+      openDeleteSessionModal,
+      confirmDeleteSession,
       sessionFilter,
       collections,
       activeCollectionId,

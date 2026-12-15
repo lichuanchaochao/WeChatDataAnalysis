@@ -138,6 +138,13 @@
               <circle cx="9" cy="7" r="4" />
               <path d="m16 11 2 2 4-4" />
             </svg>
+            <svg v-else-if="item.id === 'trash'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6" />
+              <path d="M14 11v6" />
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            </svg>
             <svg v-else-if="item.id === 'export'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v11" />
               <path d="M7.5 10.5L12 15l4.5-4.5" />
@@ -147,11 +154,17 @@
         </div>
       </div>
 
-      <!-- 低频功能收纳：「更多」（服务号 / 小程序 / 视频号 / 年度总结） -->
-      <div class="relative w-full">
+      <!-- 低频功能收纳：「更多」（支持把主栏模块拖入隐藏，也支持内部上下拖拽与拖回主栏） -->
+      <div
+        class="relative w-full"
+        @dragover.prevent="onMoreContainerDragOver"
+        @dragleave="moreDragOver = false"
+        @drop.prevent="onDropIntoMore()"
+      >
         <div
           class="sidebar-rail-action w-full h-[var(--sidebar-rail-step)] flex items-center justify-center cursor-pointer group select-none"
-          :title="moreMenuOpen ? '收起更多' : '更多（服务号/小程序/视频号/年度总结）'"
+          :class="{ 'ring-2 ring-[#07c160] rounded-md bg-[#07c160]/10': moreDragOver }"
+          :title="moreMenuOpen ? '收起更多（可拖拽模块到此隐藏）' : '更多（可拖拽主栏模块到此隐藏）'"
           @click="moreMenuOpen = !moreMenuOpen"
         >
           <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
@@ -165,19 +178,29 @@
           </div>
         </div>
 
-        <!-- 展开态：内联折叠子列表 -->
+        <!-- 展开态：内联折叠子列表（每项可上下拖拽排序，也可拖回主栏） -->
         <div v-if="moreMenuOpen && sidebarExpanded" class="pl-3 pr-1 pb-1 flex flex-col gap-0.5">
-          <button
+          <div
             v-for="sub in moreNavItems"
             :key="sub.id"
-            type="button"
-            class="w-full px-2.5 py-1.5 rounded-md text-left text-[12px] flex items-center gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-            :class="sub.isActive() ? 'text-[#07c160] font-medium bg-[#07c160]/10' : 'text-[var(--app-text-secondary,#555)]'"
+            draggable="true"
+            class="w-full px-2.5 py-1.5 rounded-md text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors hover:bg-black/5 dark:hover:bg-white/10 select-none"
+            :class="[
+              sub.isActive() ? 'text-[#07c160] font-medium bg-[#07c160]/10' : 'text-[var(--app-text-secondary,#555)]',
+              draggingNavId === sub.id ? 'opacity-40' : '',
+              dragOverNavId === sub.id && dragOverPosition === 'before' ? 'border-t-2 border-[#07c160]' : '',
+              dragOverNavId === sub.id && dragOverPosition === 'after' ? 'border-b-2 border-[#07c160]' : '',
+            ]"
+            title="可上下拖拽排序，或拖回上方主导航栏"
             @click="onMoreNavClick(sub)"
+            @dragstart.stop="onNavDragStart(sub.id, $event)"
+            @dragover.stop.prevent="onNavDragOver(sub.id, $event)"
+            @drop.stop.prevent="onDropIntoMore(sub.id)"
+            @dragend="onNavDragEnd"
           >
             <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="sub.isActive() ? 'bg-[#07c160]' : 'bg-gray-300'" />
-            <span class="truncate">{{ sub.title }}</span>
-          </button>
+            <span class="truncate flex-1">{{ sub.title }}</span>
+          </div>
         </div>
 
         <!-- 收起态：右侧轻浮菜单 -->
@@ -186,14 +209,19 @@
           class="fixed z-[120] left-[58px] rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] shadow-xl p-1.5 min-w-[148px] flex flex-col gap-0.5"
           style="transform: translateY(-42px);"
         >
-          <div class="px-2 py-1 text-[10.5px] text-[var(--app-text-muted,#888)] font-medium">更多模块</div>
+          <div class="px-2 py-1 text-[10.5px] text-[var(--app-text-muted,#888)] font-medium">更多模块（可拖拽）</div>
           <button
             v-for="sub in moreNavItems"
             :key="sub.id"
             type="button"
+            draggable="true"
             class="w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
             :class="sub.isActive() ? 'text-[#07c160] font-medium bg-[#07c160]/10' : 'text-[var(--app-text-primary,#222)]'"
             @click="onMoreNavClick(sub)"
+            @dragstart.stop="onNavDragStart(sub.id, $event)"
+            @dragover.stop.prevent="onNavDragOver(sub.id, $event)"
+            @drop.stop.prevent="onDropIntoMore(sub.id)"
+            @dragend="onNavDragEnd"
           >
             <span>{{ sub.title }}</span>
           </button>
@@ -866,10 +894,33 @@ const startSidebarResize = (e) => {
 }
 
 const NAV_ORDER_STORAGE_KEY = 'wda_sidebar_nav_order_v1'
+const MORE_IDS_STORAGE_KEY = 'wda_sidebar_more_ids_v1'
 const DEFAULT_NAV_ORDER = [
   'chat', 'crm', 'sns', 'favorites', 'files', 'contacts', 'biz',
-  'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall', 'export',
+  'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall', 'trash', 'export',
 ]
+const DEFAULT_MORE_IDS = ['biz', 'mini-programs', 'finder', 'wrapped', 'trash']
+
+const loadSavedMoreIds = () => {
+  if (!process.client || typeof window === 'undefined') return [...DEFAULT_MORE_IDS]
+  try {
+    const raw = window.localStorage.getItem(MORE_IDS_STORAGE_KEY)
+    if (!raw) return [...DEFAULT_MORE_IDS]
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return [...DEFAULT_MORE_IDS]
+    const validSet = new Set(DEFAULT_NAV_ORDER)
+    return parsed.filter((id) => typeof id === 'string' && validSet.has(id))
+  } catch {
+    return [...DEFAULT_MORE_IDS]
+  }
+}
+
+const moreNavIds = ref(loadSavedMoreIds())
+const moreDragOver = ref(false)
+const persistMoreIds = (ids) => {
+  if (!process.client || typeof window === 'undefined') return
+  try { window.localStorage.setItem(MORE_IDS_STORAGE_KEY, JSON.stringify(ids)) } catch {}
+}
 
 const loadSavedNavOrder = () => {
   if (!process.client || typeof window === 'undefined') return [...DEFAULT_NAV_ORDER]
@@ -907,15 +958,24 @@ const persistNavOrder = (ids) => {
 
 const isCustomNavOrder = computed(() => {
   if (navOrder.value.length !== DEFAULT_NAV_ORDER.length) return true
-  return navOrder.value.some((id, idx) => id !== DEFAULT_NAV_ORDER[idx])
+  if (navOrder.value.some((id, idx) => id !== DEFAULT_NAV_ORDER[idx])) return true
+  if (moreNavIds.value.length !== DEFAULT_MORE_IDS.length) return true
+  return moreNavIds.value.some((id) => !DEFAULT_MORE_IDS.includes(id))
 })
 
 const resetNavOrder = () => {
   navOrder.value = [...DEFAULT_NAV_ORDER]
+  moreNavIds.value = [...DEFAULT_MORE_IDS]
   if (process.client && typeof window !== 'undefined') {
-    try { window.localStorage.removeItem(NAV_ORDER_STORAGE_KEY) } catch {}
+    try {
+      window.localStorage.removeItem(NAV_ORDER_STORAGE_KEY)
+      window.localStorage.removeItem(MORE_IDS_STORAGE_KEY)
+    } catch {}
   }
 }
+
+const isTrashRoute = computed(() => route.path.startsWith('/trash'))
+const goTrash = () => { void navigateTo('/trash') }
 
 const navItemRegistry = computed(() => ({
   chat: { id: 'chat', title: '聊天', isActive: () => isChatRoute.value, onClick: goChat },
@@ -930,6 +990,7 @@ const navItemRegistry = computed(() => ({
   wrapped: { id: 'wrapped', title: '年度总结', isActive: () => isWrappedRoute.value, onClick: goWrapped },
   antirecall: { id: 'antirecall', title: '防撤回', isActive: () => isAntiRecallRoute.value, onClick: goAntiRecall },
   crm: { id: 'crm', title: '私域营销', isActive: () => isCrmRoute.value, onClick: goCrm },
+  trash: { id: 'trash', title: '回收站', isActive: () => isTrashRoute.value, onClick: goTrash },
   export: { id: 'export', title: '导出', isActive: () => exportDialogOpen.value, onClick: openExportDialog, visible: () => showGlobalExportEntry.value },
 }))
 
@@ -964,6 +1025,11 @@ const onNavDrop = (targetId) => {
     onNavDragEnd()
     return
   }
+  // 拖到主栏项时，如果原属于「更多」，则自动移出「更多」回到主栏
+  if (moreNavIds.value.includes(sourceId)) {
+    moreNavIds.value = moreNavIds.value.filter((id) => id !== sourceId)
+    persistMoreIds(moreNavIds.value)
+  }
   const next = navOrder.value.filter((id) => id !== sourceId)
   let targetIdx = next.indexOf(targetId)
   if (targetIdx === -1) {
@@ -977,15 +1043,46 @@ const onNavDrop = (targetId) => {
   onNavDragEnd()
 }
 
+const onMoreContainerDragOver = () => {
+  if (draggingNavId.value) moreDragOver.value = true
+}
+
+const onDropIntoMore = (targetSubId = '') => {
+  const sourceId = draggingNavId.value
+  moreDragOver.value = false
+  if (!sourceId) {
+    onNavDragEnd()
+    return
+  }
+  if (!moreNavIds.value.includes(sourceId)) {
+    moreNavIds.value = [...moreNavIds.value, sourceId]
+    persistMoreIds(moreNavIds.value)
+  }
+  if (targetSubId && targetSubId !== sourceId) {
+    const next = navOrder.value.filter((id) => id !== sourceId)
+    let targetIdx = next.indexOf(targetSubId)
+    if (targetIdx === -1) {
+      next.push(sourceId)
+    } else {
+      if (dragOverPosition.value === 'after') targetIdx += 1
+      next.splice(targetIdx, 0, sourceId)
+    }
+    navOrder.value = next
+    persistNavOrder(next)
+  }
+  moreMenuOpen.value = true
+  onNavDragEnd()
+}
+
 const onNavDragEnd = () => {
   draggingNavId.value = ''
   dragOverNavId.value = ''
+  moreDragOver.value = false
 }
 
-const MORE_NAV_IDS = new Set(['biz', 'mini-programs', 'finder', 'wrapped'])
 const moreMenuOpen = ref(false)
-const primaryNavItems = computed(() => orderedNavItems.value.filter((item) => !MORE_NAV_IDS.has(item.id)))
-const moreNavItems = computed(() => orderedNavItems.value.filter((item) => MORE_NAV_IDS.has(item.id)))
+const primaryNavItems = computed(() => orderedNavItems.value.filter((item) => !moreNavIds.value.includes(item.id)))
+const moreNavItems = computed(() => orderedNavItems.value.filter((item) => moreNavIds.value.includes(item.id)))
 const isMoreNavActive = computed(() => moreNavItems.value.some((item) => item.isActive()))
 const onMoreNavClick = (sub) => {
   if (!sidebarExpanded.value) moreMenuOpen.value = false

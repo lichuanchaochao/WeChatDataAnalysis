@@ -1288,17 +1288,69 @@ export default defineComponent({
           const anchorResp = await api.getChatMessageAnchor({ account, username, kind: 'day', date: ds })
           const anchorId = String(anchorResp?.anchorId || '').trim()
           if (!anchorId || reqSeq !== calendarHoverSeq) return
-          const aroundResp = await api.getChatMessagesAround({ account, username, anchor: anchorId, before: 0, after: 8 })
+          const aroundResp = await api.getChatMessagesAround({ account, username, anchor_id: anchorId, before: 0, after: 10 })
           if (reqSeq !== calendarHoverSeq) return
           const rawMsgs = Array.isArray(aroundResp?.messages) ? aroundResp.messages : []
           const dayMsgs = rawMsgs.filter((m) => sameLocalDate(m?.createTime || m?.timestamp, ds))
           const limit = cnt <= 6 ? 6 : 5
-          const preview = (dayMsgs.length ? dayMsgs : rawMsgs).slice(0, limit).map((m) => ({
-            isSelf: Boolean(m?.isSent),
-            sender: m?.isSent ? '我' : String(m?.senderDisplayName || contact?.name || '对方'),
-            timeText: formatHm(m?.createTime || m?.timestamp),
-            text: formatPreviewMsgText(m),
-          }))
+          const sliceMsgs = (dayMsgs.length ? dayMsgs : rawMsgs).slice(0, limit)
+
+          // 补查语音消息的本地/微信原生转文字缓存，让悬停预览直接显示转写文字
+          const voiceMsgs = sliceMsgs.filter((m) => String(m?.renderType || '').toLowerCase() === 'voice')
+          const transcriptMap = new Map()
+          if (voiceMsgs.length) {
+            const serverIds = voiceMsgs.map((m) => String(m?.serverIdStr || m?.serverId || '').trim()).filter((v) => v && v !== '0')
+            if (serverIds.length) {
+              try {
+                const localRes = await api.lookupChatVoiceTranscriptionCache({ account, server_ids: serverIds })
+                const items = localRes?.items || localRes?.transcripts || {}
+                if (Array.isArray(items)) {
+                  for (const it of items) {
+                    const sid = String(it?.server_id || it?.serverId || '').trim()
+                    const txt = String(it?.text || it?.transcript || '').trim()
+                    if (sid && txt) transcriptMap.set(sid, txt)
+                  }
+                } else if (items && typeof items === 'object') {
+                  for (const [sid, val] of Object.entries(items)) {
+                    const txt = typeof val === 'string' ? val.trim() : String(val?.text || val?.transcript || '').trim()
+                    if (sid && txt) transcriptMap.set(String(sid), txt)
+                  }
+                }
+              } catch {}
+              try {
+                const nativeItems = voiceMsgs.map((m) => ({
+                  server_id: String(m?.serverIdStr || m?.serverId || '').trim(),
+                  local_id: String(m?.localId || m?.id || '').trim(),
+                })).filter((x) => x.server_id && x.local_id)
+                if (nativeItems.length) {
+                  const nativeRes = await api.lookupNativeVoiceTranscriptionCache({ account, username, items: nativeItems })
+                  const nItems = nativeRes?.items || {}
+                  for (const [k, val] of Object.entries(nItems)) {
+                    const txt = typeof val === 'string' ? val.trim() : String(val?.text || val?.transcript || '').trim()
+                    if (txt && !transcriptMap.has(k)) transcriptMap.set(k, txt)
+                  }
+                }
+              } catch {}
+            }
+          }
+
+          if (reqSeq !== calendarHoverSeq) return
+          const preview = sliceMsgs.map((m) => {
+            const rt = String(m?.renderType || '').toLowerCase()
+            let text = formatPreviewMsgText(m)
+            if (rt === 'voice') {
+              const sid = String(m?.serverIdStr || m?.serverId || '').trim()
+              const vt = String(m?.voiceTranscript || '').trim() || transcriptMap.get(sid) || ''
+              const dur = Number(m?.voiceDuration || m?.duration || 0)
+              text = vt ? `[语音] ${vt.slice(0, 110)}` : (dur > 0 ? `[语音 ${Math.round(dur)}"]` : '[语音]')
+            }
+            return {
+              isSelf: Boolean(m?.isSent),
+              sender: m?.isSent ? '我' : String(m?.senderDisplayName || contact?.name || '对方'),
+              timeText: formatHm(m?.createTime || m?.timestamp),
+              text,
+            }
+          })
           calendarPreviewCache.set(cacheKey, preview)
           calendarHoverItems.value = preview
         } catch {

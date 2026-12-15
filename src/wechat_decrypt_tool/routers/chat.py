@@ -5231,6 +5231,12 @@ def list_chat_sessions(
             insert_idx = sum(1 for s in sessions if s.get("isTop"))
             sessions.insert(insert_idx, folder_entry)
 
+    from ..trash_store import get_hidden_session_usernames
+
+    hidden_trashed = get_hidden_session_usernames(account_dir.name)
+    if hidden_trashed:
+        sessions = [s for s in sessions if str(s.get("username") or "") not in hidden_trashed]
+
     trace(
         "response:ready",
         sessionCount=len(sessions),
@@ -7609,6 +7615,12 @@ def list_chat_messages(
         nextScanOffset=next_scan_offset,
         nextFilterOffset=next_filter_offset,
     )
+    from ..trash_store import get_cleared_before_ts
+
+    cleared_before = get_cleared_before_ts(account_dir.name, username)
+    if cleared_before > 0 and page:
+        page = [m for m in page if int(m.get("createTime") or m.get("timestamp") or 0) > cleared_before]
+
     return {
         "status": "success",
         "account": account_dir.name,
@@ -9672,3 +9684,65 @@ def api_remove_chat_collection_member(collection_id: str, username: str, account
     account_dir = _resolve_account_dir(account)
     removed = remove_collection_member(account_dir, collection_id, username)
     return {"status": "success", "account": account_dir.name, "removed": removed}
+
+
+class _TrashSessionRequest(_CollectionBaseModel):
+    account: Optional[str] = None
+    username: str
+    display_name: str = ""
+    avatar: str = ""
+    is_group: bool = False
+    clear_messages: bool = False
+
+
+class _RestoreTrashRequest(_CollectionBaseModel):
+    account: Optional[str] = None
+    restore_messages: bool = True
+
+
+@router.get("/api/chat/trash", summary="获取已删除会话回收站列表")
+def api_list_chat_trash(account: Optional[str] = None):
+    from ..trash_store import list_trash_items
+
+    account_dir = _resolve_account_dir(account)
+    items = list_trash_items(account_dir.name)
+    return {"status": "success", "account": account_dir.name, "items": items}
+
+
+@router.post("/api/chat/trash", summary="软删除聊天会话至回收站（可选清空聊天信息，完全可逆）")
+def api_trash_chat_session(req: _TrashSessionRequest):
+    from ..trash_store import trash_session
+
+    account_dir = _resolve_account_dir(req.account)
+    try:
+        item = trash_session(
+            account_dir.name,
+            req.username,
+            display_name=req.display_name,
+            avatar=req.avatar,
+            is_group=req.is_group,
+            clear_messages=req.clear_messages,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "success", "account": account_dir.name, "item": item}
+
+
+@router.post("/api/chat/trash/{username}/restore", summary="从回收站恢复联系人（可选是否同时恢复聊天记录）")
+def api_restore_chat_trash(username: str, req: _RestoreTrashRequest):
+    from ..trash_store import restore_session
+
+    account_dir = _resolve_account_dir(req.account)
+    item = restore_session(account_dir.name, username, restore_messages=req.restore_messages)
+    if item is None:
+        raise HTTPException(status_code=404, detail="回收站中未找到该联系人")
+    return {"status": "success", "account": account_dir.name, "item": item}
+
+
+@router.delete("/api/chat/trash/{username}", summary="从回收站移除该条目")
+def api_purge_chat_trash(username: str, account: Optional[str] = None):
+    from ..trash_store import purge_trash_item
+
+    account_dir = _resolve_account_dir(account)
+    purged = purge_trash_item(account_dir.name, username)
+    return {"status": "success", "account": account_dir.name, "purged": purged}

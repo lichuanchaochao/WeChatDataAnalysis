@@ -1523,6 +1523,20 @@ export const useApi = () => {
   const saveCrmSilentRules = async (payload = {}) => {
     return await request('/crm/silent-rules', { method: 'PUT', body: payload })
   }
+  const listChatTrash = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/chat/trash${q}`)
+  }
+  const trashChatSession = async (payload = {}) => {
+    return await request('/chat/trash', { method: 'POST', body: payload })
+  }
+  const restoreChatTrash = async (username, payload = {}) => {
+    return await request(`/chat/trash/${encodeURIComponent(username)}/restore`, { method: 'POST', body: payload })
+  }
+  const purgeChatTrash = async (username, account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/chat/trash/${encodeURIComponent(username)}${q}`, { method: 'DELETE' })
+  }
 
 
   return {
@@ -1699,5 +1713,9 @@ export const useApi = () => {
     batchDeleteCrmContacts,
     getCrmSilentRules,
     saveCrmSilentRules,
+    listChatTrash,
+    trashChatSession,
+    restoreChatTrash,
+    purgeChatTrash,
   }
 }

@@ -85,6 +85,176 @@ def save_task_routes(body: dict[str, str]):
     return {"status": "success", "task_routes": saved}
 
 
+RECOMMENDED_LOCAL_MODELS = [
+    {"id": "qwen2.5:7b", "label": "Qwen 2.5 7B", "size": "约 4.7 GB", "desc": "中文均衡主力，适合私域分层、记忆抽取与群总结"},
+    {"id": "qwen2.5:14b", "label": "Qwen 2.5 14B", "size": "约 9.0 GB", "desc": "更强中文理解与推理，适合 16GB+ 内存/显存设备"},
+    {"id": "deepseek-r1:8b", "label": "DeepSeek-R1 8B", "size": "约 4.9 GB", "desc": "轻量推理模型，适合复杂意图拆解"},
+    {"id": "qwen3:8b", "label": "Qwen 3 8B", "size": "约 5.2 GB", "desc": "新一代中文通用与结构化抽取模型"},
+    {"id": "gemma3:4b", "label": "Gemma 3 4B", "size": "约 3.3 GB", "desc": "超轻量快速响应，适合低配电脑日常总结"},
+]
+
+_LOCAL_PULL_JOBS: dict[str, dict] = {}
+
+
+def _ensure_ollama_profile_for_model(service, model_id: str) -> dict:
+    """Ensure a saved local Ollama profile exists for the given model so task routing can bind to it immediately."""
+    target = str(model_id or "").strip()
+    for p in service.store.list("profile"):
+        if str(p.get("provider") or "").lower() == "ollama" and str(p.get("model") or "").strip() == target:
+            return p
+    profile = service.models.metadata.enrich(
+        {
+            "name": f"Ollama · {target}",
+            "provider": "ollama",
+            "protocol": "openai",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "api_key": "",
+            "model": target,
+            "vision": False,
+            "context_window": None,
+            "model_overrides": {},
+            "revision": 1,
+        }
+    )
+    return service.store.put("profile", profile)
+
+
+@router.get("/local-models/catalog")
+async def local_models_catalog():
+    """Probe local Ollama service and return installed + recommended downloadable models."""
+    import httpx
+
+    service = get_ai_service()
+    ollama_running = False
+    installed_names: list[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            resp = await client.get("http://127.0.0.1:11434/api/tags")
+            if resp.status_code == 200:
+                ollama_running = True
+                data = resp.json() if resp.content else {}
+                for m in (data.get("models") or []):
+                    name = str((m or {}).get("name") or "").strip()
+                    if name:
+                        installed_names.append(name)
+    except Exception:
+        ollama_running = False
+
+    installed_set = set(installed_names)
+    profiles = service.store.list("profile")
+    profile_by_model = {
+        str(p.get("model") or "").strip(): str(p.get("id") or "")
+        for p in profiles
+        if str(p.get("provider") or "").lower() in {"ollama", "lmstudio"}
+        or "127.0.0.1" in str(p.get("base_url") or "")
+        or "localhost" in str(p.get("base_url") or "")
+    }
+
+    items: list[dict] = []
+    seen: set[str] = set()
+    for m_name in installed_names:
+        seen.add(m_name)
+        items.append(
+            {
+                "id": m_name,
+                "label": m_name,
+                "size": "已下载",
+                "desc": "本机 Ollama 已安装，可直接选用",
+                "installed": True,
+                "profileId": profile_by_model.get(m_name, ""),
+            }
+        )
+    for rec in RECOMMENDED_LOCAL_MODELS:
+        mid = rec["id"]
+        if mid in seen or f"{mid}:latest" in installed_set:
+            continue
+        seen.add(mid)
+        items.append(
+            {
+                **rec,
+                "installed": False,
+                "profileId": profile_by_model.get(mid, ""),
+            }
+        )
+    return {
+        "status": "success",
+        "ollamaRunning": ollama_running,
+        "installedCount": len(installed_names),
+        "models": items,
+    }
+
+
+@router.post("/local-models/select")
+async def select_local_model(body: dict[str, str]):
+    """Ensure a local Ollama profile exists for an installed model and return its profile_id."""
+    model_id = str((body or {}).get("model") or "").strip()
+    if not model_id:
+        raise HTTPException(400, "请提供本地模型名称")
+    service = get_ai_service()
+    saved = _ensure_ollama_profile_for_model(service, model_id)
+    return {"status": "success", "profile": public_profile(saved)}
+
+
+@router.post("/local-models/pull")
+async def pull_local_model(body: dict[str, str]):
+    """Start pulling a model via local Ollama /api/pull and return a trackable job_id."""
+    import uuid
+    import httpx
+
+    model_id = str((body or {}).get("model") or "").strip()
+    if not model_id:
+        raise HTTPException(400, "请指定要下载的本地模型名称")
+    job_id = uuid.uuid4().hex[:12]
+    job = {"jobId": job_id, "model": model_id, "status": "running", "progress": 0, "message": "正在连接本地 Ollama 服务…", "profileId": ""}
+    _LOCAL_PULL_JOBS[job_id] = job
+
+    async def _worker():
+        try:
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream("POST", "http://127.0.0.1:11434/api/pull", json={"name": model_id, "stream": True}) as resp:
+                    if resp.status_code != 200:
+                        job["status"] = "failed"
+                        job["message"] = f"Ollama 拉取失败（HTTP {resp.status_code}）"
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line or not line.strip():
+                            continue
+                        try:
+                            ev = json.loads(line)
+                        except Exception:
+                            continue
+                        if ev.get("error"):
+                            job["status"] = "failed"
+                            job["message"] = str(ev.get("error"))
+                            return
+                        total = int(ev.get("total") or 0)
+                        completed = int(ev.get("completed") or 0)
+                        if total > 0:
+                            job["progress"] = min(99, int(completed * 100 / total))
+                        st = str(ev.get("status") or "").strip()
+                        if st:
+                            job["message"] = st
+            saved = _ensure_ollama_profile_for_model(get_ai_service(), model_id)
+            job["profileId"] = str(saved.get("id") or "")
+            job["progress"] = 100
+            job["status"] = "done"
+            job["message"] = "下载完成，已自动接入本地模型"
+        except Exception as exc:
+            job["status"] = "failed"
+            job["message"] = f"无法连接本机 Ollama（127.0.0.1:11434），请先安装并启动 Ollama：{exc}"
+
+    asyncio.create_task(_worker())
+    return {"status": "success", "job": job}
+
+
+@router.get("/local-models/pull/{job_id}")
+def get_local_model_pull_status(job_id: str):
+    job = _LOCAL_PULL_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "下载任务不存在")
+    return {"status": "success", "job": job}
+
+
 @router.put('/selected-model')
 def save_selected_model(body: SelectedModel):
     service = get_ai_service()

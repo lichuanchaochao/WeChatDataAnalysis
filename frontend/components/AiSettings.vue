@@ -66,24 +66,86 @@
               </div>
             </div>
             <select
+              v-if="taskRouteMode(t.key) === 'cloud'"
               :value="taskRouteSelectValue(t.key)"
               :disabled="busy"
               style="height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);font-size:11.5px;"
               @change="saveTaskRoute(t.key, $event.target.value)"
             >
-              <option :value="taskRouteMode(t.key) === 'local' ? '__local__' : '__cloud__'">
-                {{ taskRouteMode(t.key) === 'local' ? '默认本地模型（自动选择）' : '默认云端 API（自动选择）' }}
-              </option>
-              <option
-                v-for="p in (taskRouteMode(t.key) === 'local' ? localProfiles : cloudProfiles)"
-                :key="p.id"
-                :value="p.id"
-              >
+              <option value="__cloud__">默认云端 API（自动选择）</option>
+              <option v-for="p in cloudProfiles" :key="p.id" :value="p.id">
                 {{ p.name }} ({{ p.model }})
               </option>
             </select>
-            <div v-if="taskRouteMode(t.key) === 'local' && !localProfiles.length" style="font-size:10.5px;color:#d97706;">
-              尚未添加本地服务，可点右上「新增服务」选择 Ollama 或 LM Studio
+
+            <!-- 本地模式：自定义下拉，支持查看本机已下载 + 推荐未下载模型（每行右侧带「下载」小按钮） -->
+            <div v-else style="position:relative;">
+              <button
+                type="button"
+                :disabled="busy"
+                style="width:100%;height:30px;padding:0 8px;border-radius:7px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;text-align:left;"
+                @click="toggleLocalPicker(t.key)"
+              >
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ localRouteLabel(t.key) }}</span>
+                <span style="font-size:10px;opacity:.6;margin-left:6px;">▾</span>
+              </button>
+
+              <div
+                v-if="openLocalPickerTask === t.key"
+                style="position:absolute;left:0;right:0;top:34px;z-index:40;border-radius:10px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);box-shadow:0 10px 28px rgba(0,0,0,.14);padding:6px;display:flex;flex-direction:column;gap:4px;max-height:260px;overflow-y:auto;"
+              >
+                <button
+                  type="button"
+                  style="width:100%;padding:6px 8px;border-radius:6px;border:none;background:transparent;text-align:left;font-size:11.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;"
+                  :style="taskRouteSelectValue(t.key) === '__local__' ? 'background:rgba(7,193,96,.12);color:#07c160;font-weight:600;' : ''"
+                  @click="chooseLocalDefault(t.key)"
+                >
+                  <span>默认本地模型（自动选择）</span>
+                </button>
+
+                <template v-if="localProfiles.length">
+                  <div style="font-size:10px;color:var(--app-text-muted,#888);padding:2px 8px;">已配置的本地服务</div>
+                  <button
+                    v-for="p in localProfiles"
+                    :key="p.id"
+                    type="button"
+                    style="width:100%;padding:6px 8px;border-radius:6px;border:none;background:transparent;text-align:left;font-size:11.5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;"
+                    :style="taskRouteSelectValue(t.key) === p.id ? 'background:rgba(7,193,96,.12);color:#07c160;font-weight:600;' : ''"
+                    @click="chooseLocalProfile(t.key, p.id)"
+                  >
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ p.name }} ({{ p.model }})</span>
+                    <span style="font-size:10px;color:#07c160;flex-shrink:0;">已就绪</span>
+                  </button>
+                </template>
+
+                <div style="font-size:10px;color:var(--app-text-muted,#888);padding:2px 8px;display:flex;align-items:center;justify-content:space-between;">
+                  <span>Ollama 本地模型列表</span>
+                  <span :style="ollamaRunning ? 'color:#07c160' : 'color:#d97706'">{{ ollamaRunning ? 'Ollama 运行中' : '未检测到 Ollama' }}</span>
+                </div>
+
+                <div
+                  v-for="m in localCatalogModels"
+                  :key="m.id"
+                  style="padding:6px 8px;border-radius:6px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;"
+                  :style="m.installed ? 'cursor:pointer;' : ''"
+                  @click="m.installed && chooseOllamaCatalogModel(t.key, m.id)"
+                >
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ m.label }} <span style="font-size:10px;color:var(--app-text-muted,#888);font-weight:400;">{{ m.size }}</span></div>
+                    <div style="font-size:10px;color:var(--app-text-muted,#888);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ m.desc }}</div>
+                  </div>
+                  <span v-if="m.installed" style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(7,193,96,.12);color:#07c160;flex-shrink:0;">已下载 · 选用</span>
+                  <button
+                    v-else
+                    type="button"
+                    :disabled="Boolean(pullingModels[m.id]?.status === 'running')"
+                    style="font-size:10.5px;padding:2px 8px;border-radius:5px;border:1px solid #07c160;background:#fff;color:#07c160;cursor:pointer;flex-shrink:0;"
+                    @click.stop="startPullLocalModel(t.key, m.id)"
+                  >
+                    {{ pullingModels[m.id]?.status === 'running' ? `${pullingModels[m.id].progress || 0}%` : '下载' }}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -114,6 +176,21 @@
           <div class="ais-fields">
             <label>配置名称<input v-model.trim="form.name" required maxlength="80" placeholder="例如：日常总结" /></label>
             <label>接口协议<UiSelect v-model="form.protocol" label="接口协议" :options="protocolOptions" /></label>
+          </div>
+          <div v-if="isOpenCodeProvider" class="ais-fields ais-address-row">
+            <label>
+              OpenCode 端点格式（选中自动填入，也可下方自定义）
+              <select
+                :value="selectedOpenCodeEndpointPreset"
+                style="height:36px;padding:0 10px;border-radius:8px;border:1px solid var(--app-border,#e5e7eb);background:var(--app-surface,#fff);font-size:12.5px;"
+                @change="applyOpenCodeEndpoint($event.target.value)"
+              >
+                <option v-for="ep in openCodeEndpointOptions" :key="ep.url" :value="ep.url">
+                  {{ ep.label }} — {{ ep.url }}
+                </option>
+                <option value="__custom__">自定义地址（手动填写下方输入框）</option>
+              </select>
+            </label>
           </div>
           <div class="ais-fields ais-address-row">
             <label>API 地址<input v-model.trim="form.base_url" class="ais-mono" required type="url" placeholder="https://…" @blur="autoFetchModels" /></label>
@@ -412,6 +489,105 @@ const setTaskRouteMode = (taskKey, mode) => {
   if (taskRouteMode(taskKey) === mode) return
   void saveTaskRoute(taskKey, nextVal)
 }
+const openCodeEndpointOptions = [
+  { label: 'OpenCode Go · 标准 OpenAI 兼容', url: 'https://opencode.ai/zen/go/v1', protocol: 'openai' },
+  { label: 'OpenCode Go · Inference OpenAI / Responses', url: 'https://opencode.ai/inference/go/openai/v1', protocol: 'openai' },
+  { label: 'OpenCode Go · Anthropic 协议', url: 'https://opencode.ai/inference/go/anthropic', protocol: 'anthropic' },
+  { label: 'OpenCode Go · System One', url: 'https://opencode.ai/inference/go/systemone/v1', protocol: 'openai' },
+  { label: 'OpenCode Zen · 聚合网关', url: 'https://opencode.ai/zen/v1', protocol: 'openai' },
+]
+const isOpenCodeProvider = computed(() => ['opencode', 'opencode_go'].includes(String(form.provider || '').toLowerCase()) || String(form.base_url || '').toLowerCase().includes('opencode.ai'))
+const selectedOpenCodeEndpointPreset = computed(() => {
+  const cur = String(form.base_url || '').trim().replace(/\/+$/, '')
+  const hit = openCodeEndpointOptions.find((e) => e.url.replace(/\/+$/, '') === cur)
+  return hit ? hit.url : '__custom__'
+})
+const applyOpenCodeEndpoint = (url) => {
+  if (!url || url === '__custom__') return
+  const hit = openCodeEndpointOptions.find((e) => e.url === url)
+  form.base_url = url
+  if (hit?.protocol) form.protocol = hit.protocol
+  autoFetchModels()
+}
+
+// 本地模型目录与拉取进度
+const openLocalPickerTask = ref('')
+const ollamaRunning = ref(false)
+const localCatalogModels = ref([])
+const pullingModels = reactive({})
+const loadLocalCatalog = async () => {
+  try {
+    const resp = await api.request('/local-models/catalog')
+    ollamaRunning.value = Boolean(resp?.ollamaRunning)
+    localCatalogModels.value = Array.isArray(resp?.models) ? resp.models : []
+  } catch {
+    ollamaRunning.value = false
+  }
+}
+const toggleLocalPicker = async (taskKey) => {
+  if (openLocalPickerTask.value === taskKey) {
+    openLocalPickerTask.value = ''
+    return
+  }
+  openLocalPickerTask.value = taskKey
+  await loadLocalCatalog()
+}
+const localRouteLabel = (taskKey) => {
+  const v = String(taskRoutes[taskKey] || '').trim()
+  if (!v || v === '__local__') return '默认本地模型（自动选择）'
+  const hit = localProfiles.value.find((p) => p.id === v)
+  return hit ? `${hit.name} (${hit.model})` : '默认本地模型（自动选择）'
+}
+const chooseLocalDefault = async (taskKey) => {
+  openLocalPickerTask.value = ''
+  await saveTaskRoute(taskKey, '__local__')
+}
+const chooseLocalProfile = async (taskKey, profileId) => {
+  openLocalPickerTask.value = ''
+  await saveTaskRoute(taskKey, profileId)
+}
+const chooseOllamaCatalogModel = async (taskKey, modelId) => {
+  try {
+    const resp = await api.request('/local-models/select', { method: 'POST', body: { model: modelId } })
+    const pid = resp?.profile?.id
+    await load()
+    if (pid) await saveTaskRoute(taskKey, pid)
+    openLocalPickerTask.value = ''
+  } catch (e) {
+    error.value = e?.message || '选用本地模型失败'
+  }
+}
+const startPullLocalModel = async (taskKey, modelId) => {
+  error.value = ''
+  notice.value = ''
+  try {
+    const resp = await api.request('/local-models/pull', { method: 'POST', body: { model: modelId } })
+    const job = resp?.job
+    if (!job?.jobId) return
+    pullingModels[modelId] = { ...job }
+    const poll = async () => {
+      try {
+        const st = await api.request(`/local-models/pull/${job.jobId}`)
+        const cur = st?.job
+        if (!cur) return
+        pullingModels[modelId] = { ...cur }
+        if (cur.status === 'running') {
+          setTimeout(poll, 1200)
+        } else if (cur.status === 'done') {
+          notice.value = `本地模型 ${modelId} 下载完成并已自动接入`
+          await Promise.all([load(), loadLocalCatalog()])
+          if (cur.profileId) await saveTaskRoute(taskKey, cur.profileId)
+        } else {
+          error.value = cur.message || `下载 ${modelId} 失败`
+        }
+      } catch {}
+    }
+    setTimeout(poll, 1000)
+  } catch (e) {
+    error.value = e?.message || '启动本地模型下载失败，请确认本机已启动 Ollama'
+  }
+}
+
 const saveTaskRoute = (taskKey, profileId) => action(async () => {
   taskRoutes[taskKey] = profileId
   const resp = await api.request('/task-routes', { method: 'PUT', body: { ...taskRoutes } })

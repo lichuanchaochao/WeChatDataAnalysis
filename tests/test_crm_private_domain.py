@@ -104,6 +104,9 @@ def test_crm_and_playbook_routes_registered() -> None:
     assert "/api/crm/contacts/batch-delete" in paths
     assert "/api/crm/silent-rules" in paths
     assert "/api/ai/task-routes" in paths
+    assert "/api/ai/local-models/catalog" in paths
+    assert "/api/ai/local-models/pull" in paths
+    assert "/api/chat/trash" in paths
     assert "/api/crm/contacts/{username}/snooze" in paths
     assert "/api/crm/contacts/{username}/ai-classify" in paths
     assert "/api/crm/contacts/{username}/icebreaker" in paths
@@ -289,3 +292,43 @@ def test_p0_delete_contact_non_customer_filter_classify_prompt_and_silent_rules(
     )
     assert saved_cfg["masterEnabled"] is False
     assert saved_cfg["rules"][0]["minutes"] == 120
+
+
+def test_p0_opencode_session_header_and_chat_trash_lifecycle(tmp_path: Path) -> None:
+    from wechat_decrypt_tool.ai.providers import _opencode_headers
+    from wechat_decrypt_tool.trash_store import (
+        get_cleared_before_ts,
+        get_hidden_session_usernames,
+        list_trash_items,
+        purge_trash_item,
+        restore_session,
+        trash_session,
+    )
+
+    h = _opencode_headers({"id": "p1", "provider": "opencode_go", "base_url": "https://opencode.ai/zen/go/v1"})
+    assert h.get("x-opencode-session") == "wda-session-p1"
+    assert _opencode_headers({"id": "p2", "provider": "deepseek", "base_url": "https://api.deepseek.com/v1"}) == {}
+
+    # 1. 软删除并勾选清空聊天信息
+    t1 = trash_session("wxid_me", "12345@chatroom", display_name="已退群", is_group=True, clear_messages=True, now_ts=1700000100, root=tmp_path)
+    assert t1["clearMessages"] is True
+    assert "12345@chatroom" in get_hidden_session_usernames("wxid_me", root=tmp_path)
+    assert len(list_trash_items("wxid_me", root=tmp_path)) == 1
+
+    # 2. 仅恢复联系人、不恢复聊天记录 -> 保留水位线隐藏旧消息
+    r1 = restore_session("wxid_me", "12345@chatroom", restore_messages=False, now_ts=1700000200, root=tmp_path)
+    assert r1 is not None and r1["status"] == "restored_cleared"
+    assert "12345@chatroom" not in get_hidden_session_usernames("wxid_me", root=tmp_path)
+    assert get_cleared_before_ts("wxid_me", "12345@chatroom", root=tmp_path) == 1700000100
+
+    # 3. 再次移入回收站并勾选「同时恢复聊天记录」-> 水位线清零，完整恢复
+    trash_session("wxid_me", "12345@chatroom", clear_messages=True, now_ts=1700000300, root=tmp_path)
+    r2 = restore_session("wxid_me", "12345@chatroom", restore_messages=True, now_ts=1700000400, root=tmp_path)
+    assert r2 is not None and r2["status"] == "restored_full"
+    assert get_cleared_before_ts("wxid_me", "12345@chatroom", root=tmp_path) == 0
+
+    # 4. 移出回收站（保持隐藏）
+    trash_session("wxid_me", "u_bye", display_name="测试人", clear_messages=False, now_ts=1700000500, root=tmp_path)
+    assert purge_trash_item("wxid_me", "u_bye", root=tmp_path) is True
+    assert len(list_trash_items("wxid_me", root=tmp_path)) == 0
+    assert "u_bye" in get_hidden_session_usernames("wxid_me", root=tmp_path)

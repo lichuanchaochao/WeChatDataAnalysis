@@ -341,15 +341,33 @@ def _scan_silent_radar_sync(
     }
 
 
+_NBA_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_NBA_CACHE_TTL_SECONDS = 25.0
+
+
+def _invalidate_nba_cache(account: str) -> None:
+    for key in [k for k in _NBA_CACHE if k[0] == account]:
+        _NBA_CACHE.pop(key, None)
+
+
 @router.get("/today-nba", summary="今日作战台：按机会窗口排序的下一步行动推荐卡（带证据/红线接管包/频控）")
 async def api_get_today_nba(
     request: Request,
     account: Optional[str] = None,
     max_sessions: int = Query(80, ge=10, le=200),
+    force: bool = Query(False),
 ):
     acc = _resolve_account_dir(account).name
+    cache_key = (acc, int(max_sessions))
+    now_mono = time.monotonic()
+    if not force:
+        cached = _NBA_CACHE.get(cache_key)
+        if cached and (now_mono - cached[0]) <= _NBA_CACHE_TTL_SECONDS:
+            return cached[1]
     base_url = str(request.base_url).rstrip("/")
-    return await asyncio.to_thread(_scan_today_nba_sync, acc, base_url, request, max_sessions=max_sessions)
+    res = await asyncio.to_thread(_scan_today_nba_sync, acc, base_url, request, max_sessions=max_sessions)
+    _NBA_CACHE[cache_key] = (time.monotonic(), res)
+    return res
 
 
 @router.get("/workspace", summary="获取私域工作台总览（7大客户池、旅途统计、临期日子、CRM档案）")

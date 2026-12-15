@@ -4,6 +4,14 @@ import { createPerfTrace } from '~/lib/chat/perf-logger'
 
 const SESSION_LIST_WIDTH_KEY = 'ui.chat.session_list_width_css_v2'
 const SESSION_LIST_WIDTH_KEY_CSS_V1 = 'ui.chat.session_list_width_css'
+
+// 模块级 SWR 会话缓存：切出聊天页再切回时 0ms 秒现列表，不再闪灰骨架屏，后台静默增量刷新
+const _sessionCacheByAccount = new Map()
+export const invalidateChatSessionsCache = (account = '') => {
+  const acc = String(account || '').trim()
+  if (acc) _sessionCacheByAccount.delete(acc)
+  else _sessionCacheByAccount.clear()
+}
 const SESSION_LIST_WIDTH_KEY_PHYSICAL = 'ui.chat.session_list_width_physical'
 const SESSION_LIST_WIDTH_KEY_LEGACY = 'ui.chat.session_list_width'
 const SESSION_LIST_WIDTH_DEFAULT = 264
@@ -274,6 +282,10 @@ export const useChatSessions = ({ chatAccounts, selectedAccount, realtimeEnabled
     })
 
     try {
+      const cachedSessions = _sessionCacheByAccount.get(requestAccount)
+      if (Array.isArray(cachedSessions) && cachedSessions.length > 0 && contacts.value.length === 0) {
+        contacts.value = cachedSessions
+      }
       trace.log('loadSessions:request:start', {
         source: DEFAULT_CHAT_SOURCE
       })
@@ -284,7 +296,9 @@ export const useChatSessions = ({ chatAccounts, selectedAccount, realtimeEnabled
         rawCount: Array.isArray(sessionsResp?.sessions) ? sessionsResp.sessions.length : 0
       })
       const sessions = Array.isArray(sessionsResp?.sessions) ? sessionsResp.sessions : []
-      contacts.value = mapSessions(sessions)
+      const mapped = mapSessions(sessions)
+      contacts.value = mapped
+      _sessionCacheByAccount.set(requestAccount, mapped)
       contactsError.value = ''
       trace.log('loadSessions:end', {
         contactCount: contacts.value.length

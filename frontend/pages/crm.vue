@@ -1092,15 +1092,15 @@
       </div>
     </div>
 
-    <!-- 弹窗：从微信联系人新建私域档案 -->
+    <!-- 弹窗：从微信联系人新建私域档案（加高显示更多联系人） -->
     <div v-if="addContactModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="addContactModalOpen = false">
-      <div class="w-full max-w-md rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3">
-        <div class="flex items-center justify-between">
+      <div class="w-full max-w-lg max-h-[84vh] rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between shrink-0">
           <h3 class="text-sm font-semibold">从微信联系人加入私域客户池</h3>
-          <button type="button" class="text-xs text-[var(--app-text-muted,#888)]" @click="addContactModalOpen = false">关闭</button>
+          <button type="button" class="text-xs text-[var(--app-text-muted,#888)] hover:text-[var(--app-text-primary,#111)]" @click="addContactModalOpen = false">关闭</button>
         </div>
-        <input v-model="contactModalKw" type="search" placeholder="搜索昵称 / 备注 / 微信号…" class="h-8 px-2.5 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
-        <div class="max-h-72 overflow-y-auto flex flex-col gap-1">
+        <input v-model="contactModalKw" type="search" placeholder="搜索昵称 / 备注 / 微信号…" class="h-9 px-3 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] shrink-0" />
+        <div class="flex-1 min-h-[420px] max-h-[64vh] overflow-y-auto flex flex-col gap-1 pr-1">
           <button v-for="c in contactModalCandidates" :key="c.username" type="button" class="w-full flex items-center gap-2.5 p-2 rounded-lg text-left hover:bg-[var(--app-hover,rgba(128,128,128,0.08))]" @click="addContactFromModal(c)">
             <div class="w-8 h-8 rounded-full overflow-hidden bg-gray-200 shrink-0 flex items-center justify-center text-xs">
               <img v-if="c.avatar" :src="c.avatar" alt="" class="w-full h-full object-cover" />
@@ -1153,20 +1153,19 @@
       </div>
     </div>
 
-    <!-- 弹窗：查看与编辑 AI 自动分层打标底层提示词 -->
+    <!-- 弹窗：查看与编辑 AI 自动分层打标底层提示词（宽度不变，加高自适应舒适比例） -->
     <div v-if="classifyPromptModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="classifyPromptModalOpen = false">
-      <div class="w-full max-w-2xl rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3">
-        <div class="flex items-center justify-between gap-2">
+      <div class="w-full max-w-2xl max-h-[86vh] rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-5 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2 shrink-0">
           <div>
             <h3 class="text-sm font-semibold">AI 自动分层打标 · 底层提示词</h3>
-            <p class="text-[11px] text-[var(--app-text-muted,#888)]">可用占位符：<code>{today}</code>（今天日期）、<code>{display_name}</code>（客户名称）。你可以按自己行业修改判断标准与标签约束。</p>
+            <p class="text-[11px] text-[var(--app-text-muted,#888)] mt-0.5">可用占位符：<code>{today}</code>（今天日期）、<code>{display_name}</code>（客户名称）。你可以按自己行业修改判断标准与标签约束。</p>
           </div>
-          <button type="button" class="text-xs text-[var(--app-text-muted,#888)]" @click="classifyPromptModalOpen = false">关闭</button>
+          <button type="button" class="text-xs text-[var(--app-text-muted,#888)] hover:text-[var(--app-text-primary,#111)]" @click="classifyPromptModalOpen = false">关闭</button>
         </div>
         <textarea
           v-model="classifyPromptDraft"
-          rows="11"
-          class="w-full p-3 text-xs leading-5 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] font-mono outline-none focus:border-[#07c160]"
+          class="w-full flex-1 h-[56vh] min-h-[380px] resize-y p-3.5 text-xs leading-6 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] font-mono outline-none focus:border-[#07c160]"
         />
         <div class="flex items-center justify-between gap-2">
           <button type="button" class="px-2.5 py-1 rounded text-xs border border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#555)] hover:border-amber-400" @click="resetClassifyPromptToDefault">
@@ -1226,6 +1225,7 @@ import { storeToRefs } from 'pinia'
 import EmbeddedChatWorkspace from '~/components/chat/EmbeddedChatWorkspace.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
+import { useCrmCacheStore } from '~/stores/crmCache'
 import { usePrivacyStore } from '~/stores/privacy'
 
 useHead({ title: '私域营销中心 - 微信数据分析工具' })
@@ -1233,6 +1233,7 @@ useHead({ title: '私域营销中心 - 微信数据分析工具' })
 const route = useRoute()
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
+const crmCache = useCrmCacheStore()
 const { selectedAccount } = storeToRefs(chatAccounts)
 const privacyStore = usePrivacyStore()
 const { privacyMode } = storeToRefs(privacyStore)
@@ -1721,6 +1722,18 @@ const loadWorkspace = async () => {
     if (!activeKbId.value && knowledgeBases.value.length) {
       activeKbId.value = knowledgeBases.value[0].id
     }
+    crmCache.patch(selectedAccount.value, {
+      customerPools: customerPools.value,
+      journeyStages: journeyStages.value,
+      rejectReasons: rejectReasons.value,
+      poolCounts: poolCounts.value,
+      stageCounts: stageCounts.value,
+      upcomingMilestones: upcomingMilestones.value,
+      crmContacts: crmContacts.value,
+      guardrailsDraft: { ...guardrailsDraft.value },
+      personaSubjects: personaSubjects.value,
+      knowledgeBases: knowledgeBases.value,
+    })
   } catch (e) {
     globalError.value = e?.message || '加载私域工作台失败'
   } finally {
@@ -1737,6 +1750,12 @@ const loadQueue = async () => {
     needReply.value = resp?.needReply || []
     needNudge.value = resp?.needNudge || []
     promises.value = resp?.promises || []
+    crmCache.patch(selectedAccount.value, {
+      queueSummary: queueSummary.value,
+      needReply: needReply.value,
+      needNudge: needNudge.value,
+      promises: promises.value,
+    })
   } catch (e) {
     globalError.value = e?.message || '扫描防漏跟进失败'
   } finally {
@@ -1761,10 +1780,11 @@ const loadSilentRadar = async () => {
 
 const loadTodayNba = async () => {
   if (!selectedAccount.value) return
-  loadingNba.value = true
+  if (!nbaCards.value.length) loadingNba.value = true
   try {
     const resp = await api.getCrmTodayNba(selectedAccount.value, 80)
     nbaCards.value = resp?.cards || []
+    crmCache.patch(selectedAccount.value, { nbaCards: nbaCards.value })
   } catch (e) {
     globalError.value = e?.message || '加载今日作战台失败'
   } finally {
@@ -1777,6 +1797,7 @@ const loadContentAssets = async () => {
   try {
     const resp = await api.listCrmContentAssets({ account: selectedAccount.value })
     contentAssets.value = resp?.assets || []
+    crmCache.patch(selectedAccount.value, { contentAssets: contentAssets.value })
   } catch {}
 }
 
@@ -1784,7 +1805,31 @@ const loadWeeklyReview = async () => {
   if (!selectedAccount.value) return
   try {
     weeklyReview.value = await api.getCrmWeeklyReview(selectedAccount.value, reviewDays.value)
+    crmCache.patch(selectedAccount.value, { weeklyReview: weeklyReview.value })
   } catch {}
+}
+
+const hydrateFromCache = (acc) => {
+  const cached = crmCache.get(acc)
+  if (!cached) return false
+  if (cached.customerPools) customerPools.value = cached.customerPools
+  if (cached.journeyStages) journeyStages.value = cached.journeyStages
+  if (cached.rejectReasons) rejectReasons.value = cached.rejectReasons
+  if (cached.poolCounts) poolCounts.value = cached.poolCounts
+  if (cached.stageCounts) stageCounts.value = cached.stageCounts
+  if (cached.upcomingMilestones) upcomingMilestones.value = cached.upcomingMilestones
+  if (cached.crmContacts) crmContacts.value = cached.crmContacts
+  if (cached.guardrailsDraft) guardrailsDraft.value = { ...cached.guardrailsDraft }
+  if (cached.personaSubjects) personaSubjects.value = cached.personaSubjects
+  if (cached.knowledgeBases) knowledgeBases.value = cached.knowledgeBases
+  if (cached.nbaCards) nbaCards.value = cached.nbaCards
+  if (cached.queueSummary) queueSummary.value = cached.queueSummary
+  if (cached.needReply) needReply.value = cached.needReply
+  if (cached.needNudge) needNudge.value = cached.needNudge
+  if (cached.promises) promises.value = cached.promises
+  if (cached.contentAssets) contentAssets.value = cached.contentAssets
+  if (cached.weeklyReview) weeklyReview.value = cached.weeklyReview
+  return true
 }
 
 const loadCustomerMemories = async (username) => {
@@ -2392,7 +2437,18 @@ watch(() => [route.query?.tab, route.query?.username], () => {
 
 onMounted(async () => {
   restoreLayout()
-  await refreshAll()
-  await applyRouteQuery()
+  await chatAccounts.ensureLoaded()
+  const hadCache = hydrateFromCache(selectedAccount.value)
+  if (hadCache) {
+    // 0ms 秒开已缓存数据，并在后台静默增量刷新
+    void applyRouteQuery()
+    const cached = crmCache.get(selectedAccount.value)
+    if (!cached?.updatedAt || Date.now() - cached.updatedAt > 25000) {
+      void refreshAll()
+    }
+  } else {
+    await refreshAll()
+    await applyRouteQuery()
+  }
 })
 </script>
