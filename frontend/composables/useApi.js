@@ -1455,6 +1455,57 @@ export const useApi = () => {
   const extractKnowledgeFromChats = async (baseId, payload = {}) => {
     return await request(`/knowledge/bases/${encodeURIComponent(baseId)}/extract-from-chats`, { method: 'POST', body: payload })
   }
+  const getCrmTodayNba = async (account = '', maxSessions = 80) => {
+    const p = new URLSearchParams({ max_sessions: String(maxSessions) })
+    if (account) p.set('account', account)
+    return await request(`/crm/today-nba?${p.toString()}`)
+  }
+  const snoozeCrmContact = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/snooze`, { method: 'POST', body: payload })
+  }
+  const listCrmMemories = async ({ account = '', username = '', status = '', category = '' } = {}) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (username) p.set('username', username)
+    if (status) p.set('status', status)
+    if (category) p.set('category', category)
+    const qs = p.toString()
+    return await request(`/crm/memories${qs ? `?${qs}` : ''}`)
+  }
+  const createCrmMemory = async (payload = {}) => {
+    return await request('/crm/memories', { method: 'POST', body: payload })
+  }
+  const updateCrmMemory = async (memoryId, payload = {}) => {
+    return await request(`/crm/memories/${encodeURIComponent(memoryId)}`, { method: 'PATCH', body: payload })
+  }
+  const deleteCrmMemory = async (memoryId) => {
+    return await request(`/crm/memories/${encodeURIComponent(memoryId)}`, { method: 'DELETE' })
+  }
+  const extractCrmMemories = async (username, payload = {}) => {
+    return await request(`/crm/memories/${encodeURIComponent(username)}/extract`, { method: 'POST', body: payload })
+  }
+  const listCrmContentAssets = async ({ account = '', channel = '', stage = '' } = {}) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (channel) p.set('channel', channel)
+    if (stage) p.set('stage', stage)
+    const qs = p.toString()
+    return await request(`/crm/content-assets${qs ? `?${qs}` : ''}`)
+  }
+  const createCrmContentAsset = async (payload = {}) => {
+    return await request('/crm/content-assets', { method: 'POST', body: payload })
+  }
+  const deleteCrmContentAsset = async (assetId) => {
+    return await request(`/crm/content-assets/${encodeURIComponent(assetId)}`, { method: 'DELETE' })
+  }
+  const recordCrmTouchLog = async (payload = {}) => {
+    return await request('/crm/touch-logs', { method: 'POST', body: payload })
+  }
+  const getCrmWeeklyReview = async (account = '', days = 7) => {
+    const p = new URLSearchParams({ days: String(days) })
+    if (account) p.set('account', account)
+    return await request(`/crm/weekly-review?${p.toString()}`)
+  }
 
 
   return {
@@ -1615,5 +1666,17 @@ export const useApi = () => {
     getCrmGuardrails,
     saveCrmGuardrails,
     extractKnowledgeFromChats,
+    getCrmTodayNba,
+    snoozeCrmContact,
+    listCrmMemories,
+    createCrmMemory,
+    updateCrmMemory,
+    deleteCrmMemory,
+    extractCrmMemories,
+    listCrmContentAssets,
+    createCrmContentAsset,
+    deleteCrmContentAsset,
+    recordCrmTouchLog,
+    getCrmWeeklyReview,
   }
 }

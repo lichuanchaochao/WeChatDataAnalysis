@@ -12,17 +12,34 @@ from ..ai.providers import ProviderFailure
 from ..ai.recent_messages import read_recent_messages_list
 from ..ai.service import get_ai_service
 from ..chat_helpers import _resolve_account_dir
+from ..copilot_store import list_promises
 from ..crm_store import (
     CUSTOMER_POOLS,
     JOURNEY_STAGES,
+    MEMORY_CATEGORIES,
+    REJECT_REASONS,
+    add_memory,
     batch_assign_pool,
     bucket_silent_days,
+    compute_weekly_review,
+    create_content_asset,
+    delete_content_asset,
+    delete_memory,
+    get_active_snooze_map,
     get_crm_contact,
     get_crm_contacts_map,
     get_guardrails,
+    get_recent_touch_counts,
+    list_content_assets,
     list_crm_contacts,
+    list_memories,
+    record_touch_log,
     save_guardrails,
+    score_nba_candidate,
+    set_contact_snooze,
     split_into_human_bubbles,
+    strip_forbidden_opening_phrases,
+    update_memory_status,
     upsert_crm_contact,
 )
 from ..persona_store import extract_json_object, list_subjects
@@ -51,6 +68,12 @@ class BatchPoolRequest(BaseModel):
     items: list[dict[str, str]]
 
 
+class SnoozeContactRequest(BaseModel):
+    account: Optional[str] = None
+    days: int = 7
+    reason: str = "稍后联系"
+
+
 class AiClassifyRequest(BaseModel):
     account: Optional[str] = None
     display_name: str = ""
@@ -74,6 +97,139 @@ class GuardrailsUpdateRequest(BaseModel):
     handoff_triggers: Optional[list[dict[str, Any]]] = None
 
 
+class CreateMemoryRequest(BaseModel):
+    account: Optional[str] = None
+    username: str
+    category: str = "fact"
+    content: str
+    quote: str = ""
+    anchor_id: str = ""
+    msg_time: int = 0
+    target_date: str = ""
+    confidence: str = "high"
+    status: str = "confirmed"
+
+
+class UpdateMemoryRequest(BaseModel):
+    status: Optional[str] = None
+    content: Optional[str] = None
+    target_date: Optional[str] = None
+
+
+class ExtractMemoriesRequest(BaseModel):
+    account: Optional[str] = None
+    display_name: str = ""
+    max_messages: int = 1000
+    profile_id: str = ""
+    model_id: str = ""
+
+
+class CreateContentAssetRequest(BaseModel):
+    account: Optional[str] = None
+    title: str
+    body: str
+    stance: str = "价值洞察"
+    stage: str = ""
+    pool: str = ""
+    channel: str = "1v1"
+
+
+class RecordTouchLogRequest(BaseModel):
+    account: Optional[str] = None
+    username: str
+    display_name: str = ""
+    channel: str = "1v1"
+    action_type: str = "nba"
+    content_snapshot: str = ""
+    asset_id: str = ""
+    outcome: str = "sent"
+    reject_reason: str = ""
+    redline_hit: bool = False
+
+
+def _scan_today_nba_sync(
+    account: str,
+    base_url: str,
+    request: Request | None,
+    *,
+    max_sessions: int = 80,
+) -> dict[str, Any]:
+    account_dir = _resolve_account_dir(account)
+    acc = account_dir.name
+    now_ts = int(time.time())
+    crm_map = get_crm_contacts_map(acc)
+    guardrails = get_guardrails(acc)
+    snooze_map = get_active_snooze_map(acc, now_ts=now_ts)
+    touch_counts = get_recent_touch_counts(acc, days=7, now_ts=now_ts)
+    all_promises = list_promises(acc)
+    promises_by_user: dict[str, list[dict[str, Any]]] = {}
+    for p in all_promises:
+        promises_by_user.setdefault(p["username"], []).append(p)
+
+    all_confirmed_memories = list_memories(acc, status="confirmed")
+    memories_by_user: dict[str, list[dict[str, Any]]] = {}
+    for m in all_confirmed_memories:
+        memories_by_user.setdefault(m["username"], []).append(m)
+
+    candidates = _list_recent_sessions_for_copilot(account_dir, acc, base_url, limit=max_sessions, request=request)
+    cards: list[dict[str, Any]] = []
+    isolated_count = 0
+    snoozed_count = 0
+
+    for c in candidates:
+        uname = str(c.get("username") or "").strip()
+        if not uname or bool(c.get("isGroup")) or uname.endswith("@chatroom"):
+            continue
+        crm = crm_map.get(uname)
+        if crm and crm.get("pool") in {"dnd", "acquaintance"}:
+            isolated_count += 1
+            continue
+        if uname in snooze_map:
+            snoozed_count += 1
+            continue
+        try:
+            recent = read_recent_messages_list(acc, uname, count=12)
+        except Exception:
+            recent = []
+        if not recent:
+            continue
+        card = score_nba_candidate(
+            username=uname,
+            display_name=(crm or {}).get("displayName") or str(c.get("displayName") or uname),
+            avatar=(crm or {}).get("avatar") or str(c.get("avatar") or ""),
+            crm_contact=crm,
+            recent_messages=recent,
+            confirmed_memories=memories_by_user.get(uname, []),
+            promises=promises_by_user.get(uname, []),
+            guardrails=guardrails,
+            snooze_info=snooze_map.get(uname),
+            touches_last_7d=touch_counts.get(uname, 0),
+            now_ts=now_ts,
+        )
+        if card is not None:
+            cards.append(card)
+
+    cards.sort(key=lambda x: (-int(x["score"]), -int((x.get("evidenceRef") or {}).get("msgTime") or 0)))
+    handoff_count = sum(1 for x in cards if x["category"] == "handoff")
+    anchor_count = sum(1 for x in cards if x["category"] == "time_anchor")
+    reply_count = sum(1 for x in cards if x["category"] == "need_reply")
+
+    return {
+        "status": "success",
+        "account": acc,
+        "summary": {
+            "totalCards": len(cards),
+            "handoffCount": handoff_count,
+            "needReplyCount": reply_count,
+            "timeAnchorCount": anchor_count,
+            "isolatedCount": isolated_count,
+            "snoozedCount": snoozed_count,
+        },
+        "rejectReasons": REJECT_REASONS,
+        "cards": cards[:40],
+    }
+
+
 def _scan_silent_radar_sync(
     account: str,
     base_url: str,
@@ -86,6 +242,7 @@ def _scan_silent_radar_sync(
     acc = account_dir.name
     now_ts = int(time.time())
     crm_map = get_crm_contacts_map(acc)
+    snooze_map = get_active_snooze_map(acc, now_ts=now_ts)
 
     candidates = _list_recent_sessions_for_copilot(account_dir, acc, base_url, limit=max_sessions, request=request)
     items: list[dict[str, Any]] = []
@@ -97,8 +254,7 @@ def _scan_silent_radar_sync(
             continue
         crm = crm_map.get(uname)
         pool = (crm or {}).get("pool", "nurture")
-        # 春阳铁律：熟人池与勿扰池不进入沉默营销激活
-        if pool in {"acquaintance", "dnd"}:
+        if pool in {"acquaintance", "dnd"} or uname in snooze_map:
             continue
 
         try:
@@ -143,6 +299,17 @@ def _scan_silent_radar_sync(
     }
 
 
+@router.get("/today-nba", summary="今日作战台：按机会窗口排序的下一步行动推荐卡（带证据/红线接管包/频控）")
+async def api_get_today_nba(
+    request: Request,
+    account: Optional[str] = None,
+    max_sessions: int = Query(80, ge=10, le=200),
+):
+    acc = _resolve_account_dir(account).name
+    base_url = str(request.base_url).rstrip("/")
+    return await asyncio.to_thread(_scan_today_nba_sync, acc, base_url, request, max_sessions=max_sessions)
+
+
 @router.get("/workspace", summary="获取私域工作台总览（7大客户池、旅途统计、临期日子、CRM档案）")
 def api_get_crm_workspace(account: Optional[str] = None):
     acc = _resolve_account_dir(account).name
@@ -164,6 +331,8 @@ def api_get_crm_workspace(account: Optional[str] = None):
         "account": acc,
         "pools": CUSTOMER_POOLS,
         "stages": JOURNEY_STAGES,
+        "memoryCategories": MEMORY_CATEGORIES,
+        "rejectReasons": REJECT_REASONS,
         "poolCounts": pool_counts,
         "stageCounts": stage_counts,
         "upcomingMilestones": upcoming_milestones[:20],
@@ -210,6 +379,13 @@ def api_upsert_crm_contact(username: str, req: UpsertCrmContactRequest):
     return {"status": "success", "contact": item}
 
 
+@router.post("/contacts/{username}/snooze", summary="设置联系人稍后提醒 / 不打扰冷却期")
+def api_snooze_contact(username: str, req: SnoozeContactRequest):
+    acc = _resolve_account_dir(req.account).name
+    res = set_contact_snooze(acc, username, days=req.days, reason=req.reason)
+    return {"status": "success", "snooze": res}
+
+
 @router.post("/contacts/batch-pool", summary="批量将联系人归入指定客户池（如一键归入熟人池屏蔽）")
 def api_batch_assign_pool(req: BatchPoolRequest):
     acc = _resolve_account_dir(req.account).name
@@ -220,10 +396,140 @@ def api_batch_assign_pool(req: BatchPoolRequest):
     return {"status": "success", "updated": updated}
 
 
-@router.post("/contacts/{username}/ai-classify", summary="AI 翻历史记录自动建议客户池、旅途阶段、标签与关键日子")
+# ==================== 五类结构化记忆库 API ====================
+
+@router.get("/memories", summary="获取客户五类结构化记忆列表（待确认/已确认）")
+def api_list_memories(
+    account: Optional[str] = None,
+    username: str = "",
+    status: str = "",
+    category: str = "",
+):
+    acc = _resolve_account_dir(account).name
+    return {
+        "status": "success",
+        "categories": MEMORY_CATEGORIES,
+        "memories": list_memories(acc, username=username, status=status, category=category),
+    }
+
+
+@router.post("/memories", summary="手动新增一条已确认客户记忆")
+def api_create_memory(req: CreateMemoryRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        mem = add_memory(
+            acc,
+            req.username,
+            category=req.category,
+            content=req.content,
+            quote=req.quote,
+            anchor_id=req.anchor_id,
+            msg_time=req.msg_time,
+            target_date=req.target_date,
+            confidence=req.confidence,
+            status=req.status,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "memory": mem}
+
+
+@router.patch("/memories/{memory_id}", summary="确认、修订或驳回候选记忆")
+def api_update_memory(memory_id: str, req: UpdateMemoryRequest):
+    updated = update_memory_status(memory_id, status=req.status, content=req.content, target_date=req.target_date)
+    if updated is None:
+        raise HTTPException(404, "记忆条目不存在。")
+    return {"status": "success", "memory": updated}
+
+
+@router.delete("/memories/{memory_id}", summary="删除单条客户记忆")
+def api_delete_memory(memory_id: str):
+    if not delete_memory(memory_id):
+        raise HTTPException(404, "记忆条目不存在。")
+    return {"status": "success", "deleted": True}
+
+
+@router.post("/memories/{username}/extract", summary="全量扫描历史消息（突破300条上限）抽取五类候选记忆进入待确认区")
+async def api_extract_memories(username: str, req: ExtractMemoriesRequest):
+    acc = _resolve_account_dir(req.account).name
+    scan_limit = max(200, min(1000, int(req.max_messages or 1000)))
+    msgs = await asyncio.to_thread(read_recent_messages_list, acc, username, scan_limit)
+    if not msgs:
+        raise HTTPException(400, "该联系人暂无可分析的聊天记录。")
+
+    # Preserve both earliest anchor messages AND recent messages so earliest promises/milestones are never truncated!
+    text_msgs = [m for m in msgs if str(m.get("text") or "").strip()]
+    if len(text_msgs) > 220:
+        sampled = text_msgs[:80] + text_msgs[-140:]
+    else:
+        sampled = text_msgs
+
+    lines = []
+    idx_map: dict[int, dict[str, Any]] = {}
+    for idx, m in enumerate(sampled, start=1):
+        t_str = datetime.fromtimestamp(int(m.get("time") or 0)).strftime("%Y-%m-%d") if m.get("time") else ""
+        who = "我" if m.get("is_self") else "对方"
+        lines.append(f"[M{idx}] ({t_str}) {who}: {str(m.get('text') or '').strip()[:200]}")
+        idx_map[idx] = m
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    prompt = (
+        f"你是严谨的私域记忆抽取助手。今天是 {today}。请从我与「{req.display_name or username}」的完整历史记录中，"
+        "抽取 5 类高价值记忆，每条必须引用真实原话编号 `msgRef`，严禁编造：\n"
+        "- `fact`（硬事实：身份/行业/户型/预算/家庭情况）\n"
+        "- `concern`（顾虑痛点：嫌贵/怕没效果/担心售后/卡点）\n"
+        "- `promise`（历史承诺：我方或对方答应过的事）\n"
+        "- `time_anchor`（时间锚：交房/婚期/开学/孕周/续约，尽量换算为 YYYY-MM-DD 填在 targetDate）\n"
+        "- `taboo`（否定偏好/禁忌：不喜欢长语音/别催/最怕甲醛等）\n"
+        '严格输出 JSON：{"memories":[{"category":"fact|concern|promise|time_anchor|taboo","content":"简明结论","msgRef":12,"quote":"原文简短摘录","targetDate":"YYYY-MM-DD或空","confidence":"high|medium"}]}\n\n'
+        "<历史聊天记录>\n" + "\n".join(lines) + "\n</历史聊天记录>"
+    )
+
+    ai_svc = get_ai_service()
+    try:
+        profile = ai_svc.models.resolve_turn(id=req.profile_id, model_id=req.model_id)
+        client = ai_svc.models.client(profile)
+        resp = await asyncio.to_thread(client.invoke, prompt)
+        parsed = extract_json_object(str(getattr(resp, "content", resp) or ""))
+    except ProviderFailure as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f"抽取五类记忆失败，请检查 AI 模型配置：{exc}") from exc
+
+    existing_contents = {m["content"] for m in list_memories(acc, username=username)}
+    created = []
+    for item in (parsed.get("memories") or [])[:20]:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content or content in existing_contents:
+            continue
+        ref = item.get("msgRef")
+        matched = idx_map.get(int(ref)) if isinstance(ref, int) else None
+        mem = add_memory(
+            acc,
+            username,
+            category=str(item.get("category") or "fact"),
+            content=content,
+            quote=str(item.get("quote") or (matched.get("text") if matched else "") or "")[:240],
+            anchor_id=str(matched.get("anchor") or "") if matched else "",
+            msg_time=int(matched.get("time") or 0) if matched else 0,
+            target_date=str(item.get("targetDate") or "").strip()[:10],
+            confidence=str(item.get("confidence") or "medium"),
+            status="pending_confirm",
+        )
+        existing_contents.add(content)
+        created.append(mem)
+
+    return {"status": "success", "scannedMessages": len(msgs), "extracted": created}
+
+
+# ==================== AI 分层与四零件记忆破冰 ====================
+
+@router.post("/contacts/{username}/ai-classify", summary="AI 翻历史记录给出带理由的客户池/旅途/标签建议（候选）")
 async def api_ai_classify_contact(username: str, req: AiClassifyRequest):
     acc = _resolve_account_dir(req.account).name
-    msgs = await asyncio.to_thread(read_recent_messages_list, acc, username, 180)
+    msgs = await asyncio.to_thread(read_recent_messages_list, acc, username, 240)
     if not msgs:
         raise HTTPException(400, "该联系人暂无可分析的聊天记录。")
 
@@ -239,7 +545,7 @@ async def api_ai_classify_contact(username: str, req: AiClassifyRequest):
     today = datetime.now().strftime("%Y-%m-%d")
     prompt = (
         f"你是私域 CRM 客户分层专家。今天是 {today}。请根据下方我与「{req.display_name or username}」的聊天记录，"
-        "判断其所属的私域客户池、客户旅途阶段、3~5个高价值标签，以及对方提过的关键时间节点（如交房日期、婚期、开学、项目上线等，没有就留空）。\n"
+        "判断其所属的私域客户池、客户旅途阶段、3~5个高价值标签，以及对方提过的关键时间节点。\n"
         "pool 可选值：nurture(培育池), activate(激活池), repurchase(复购池), care(关怀池), long_term(长期跟进池), dnd(勿扰池), acquaintance(熟人池)\n"
         "journeyStage 可选值：new_icebreak(新加破冰), diagnose(需求诊断), quoted(方案报价), closing(临门成交), won(已成交复购), dormant(沉默待激活)\n"
         '严格输出合法 JSON：{"pool":"nurture","journeyStage":"diagnose","tags":["标签1","标签2"],"milestoneText":"如10月底交房","milestoneDate":"YYYY-MM-DD或空","reason":"一句话分类依据"}\n\n'
@@ -271,14 +577,21 @@ async def api_ai_classify_contact(username: str, req: AiClassifyRequest):
     return {"status": "success", "contact": saved, "reason": str(parsed.get("reason") or "").strip()}
 
 
-@router.post("/contacts/{username}/icebreaker", summary="「先翻一年历史算日子」沉默客户记忆破冰开场白生成")
+@router.post("/contacts/{username}/icebreaker", summary="「四零件记忆破冰」生成器（带代码级禁句拦截与已确认记忆引用）")
 async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
     acc = _resolve_account_dir(req.account).name
-    msgs = await asyncio.to_thread(read_recent_messages_list, acc, username, 300)
+    msgs = await asyncio.to_thread(read_recent_messages_list, acc, username, 600)
     if not msgs:
         raise HTTPException(400, "该联系人暂无历史聊天记录，无法提取专属记忆。")
 
     crm = get_crm_contact(acc, username)
+    # 严格原则：对外话术只引用【已确认】的五类记忆，绝不把未确认推断直接塞进开场白
+    confirmed_mems = list_memories(acc, username=username, status="confirmed")
+    mem_block = "\n".join(
+        f"- [{m['category']}] {m['content']}" + (f" ({m['calcNote']})" if m.get("calcNote") else "")
+        for m in confirmed_mems[:12]
+    )
+
     persona_block = ""
     for subj in list_subjects(acc):
         if subj.get("username") == username:
@@ -286,23 +599,19 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
             parts = []
             if card.get("summary"):
                 parts.append(f"人物概述：{card['summary']}")
-            if card.get("keyEventsAndPromises"):
-                parts.append("历史事件与约定：" + "；".join(card["keyEventsAndPromises"][:5]))
-            if card.get("preferencesAndTaboos"):
-                parts.append("偏好与雷区：" + "；".join(card["preferencesAndTaboos"][:4]))
             if subj.get("notes"):
                 parts.append(f"补充备注：{subj['notes'][:240]}")
             persona_block = "\n".join(parts)
             break
 
+    # Keep earliest + latest so earliest anchors are preserved
+    text_msgs = [m for m in msgs if str(m.get("text") or "").strip()]
+    sampled = (text_msgs[:50] + text_msgs[-110:]) if len(text_msgs) > 160 else text_msgs
     lines = []
-    for m in msgs[-180:]:
-        txt = str(m.get("text") or "").strip()
-        if not txt:
-            continue
+    for m in sampled:
         t_str = datetime.fromtimestamp(int(m.get("time") or 0)).strftime("%Y-%m-%d") if m.get("time") else ""
         who = "我" if m.get("is_self") else "对方"
-        lines.append(f"({t_str}) {who}: {txt[:220]}")
+        lines.append(f"({t_str}) {who}: {str(m.get('text') or '').strip()[:200]}")
 
     today = datetime.now().strftime("%Y-%m-%d")
     last_ts = int(msgs[-1].get("time") or 0)
@@ -310,17 +619,21 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
 
     prompt = (
         f"你是顶级私域销冠。今天是 {today}，你已经大约 {silent_days} 天没有和「{req.display_name or username}」联系了。\n"
-        "请严格执行【私域沉默激活开场白定律】：\n"
-        "1. 绝对禁止出现「在吗」「忙吗」「考虑得怎么样了」「最近有优惠/活动」这四类零信息废话！\n"
-        "2. 必须先翻完下方历史记录，找出【只有你们俩知道的具体细节】（如孩子年龄、装修交房、婚期、上次顾虑或随口提过的小事），并结合今天日期帮对方「算日子」。\n"
-        "3. 不逼单、不推销、像真人老朋友顺口发微信一样，每套方案拆成 1~2 条简短自然的消息（单条尽量 ≤35 字）。\n"
+        "请严格按照【春阳破冰四零件公式】生成 2 套开场白，缺一不可：\n"
+        "① fact（只有你们俩知道的具体事实）\n"
+        "② calc（一次替他做的客观计算，如结合今天日期算还剩几天/节点倒推）\n"
+        "③ value（一个哪怕不买也有用的小东西/避坑清单/资料）\n"
+        "④ retreat（一句明确退让，如「现在不用急着定，先给您留个时间线」）\n\n"
+        "【硬禁令】：绝对禁止出现「在吗」「忙吗」「考虑得怎么样」「最近有活动/优惠/立减」等群发废话！\n"
+        "每套方案拆成 2~3 条自然微信短句（每条尽量 ≤34 字）。\n"
         f"已知关键节点：{(crm or {}).get('milestoneText') or '无'} {(crm or {}).get('milestoneDate') or ''}\n"
         f"用户补充要求：{req.custom_note.strip() or '无'}\n"
+        + (f"\n<已确认的五类客户记忆（最高可信度）>\n{mem_block}\n</已确认的五类客户记忆>\n" if mem_block else "")
         + (f"\n<人物画像>\n{persona_block}\n</人物画像>\n" if persona_block else "")
         + "\n<历史聊天记录>\n"
-        + "\n".join(lines[-140:])
+        + "\n".join(lines)
         + "\n</历史聊天记录>\n\n"
-        '请严格输出合法 JSON：{"memoryHook":"你从历史记录里翻出的核心记忆点与算出的时间线","options":[{"title":"温情算日子版","bubbles":["短句1","短句2"],"why":"为什么这样开口"},{"title":"干货轻价值版","bubbles":["短句1","短句2"],"why":"为什么这样开口"}]}'
+        '请严格输出合法 JSON：{"memoryHook":"翻出的核心记忆点与算出的时间线","options":[{"title":"温情算日子版","parts":{"fact":"...","calc":"...","value":"...","retreat":"..."},"bubbles":["短句1","短句2"],"why":"为什么这样开口"},{"title":"干货轻价值版","parts":{"fact":"...","calc":"...","value":"...","retreat":"..."},"bubbles":["短句1","短句2"],"why":"为什么这样开口"}]}'
     )
 
     ai_svc = get_ai_service()
@@ -335,6 +648,7 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
         raise HTTPException(400, f"生成破冰开场白失败，请检查 AI 模型配置：{exc}") from exc
 
     options = []
+    total_intercepted: list[str] = []
     for opt in parsed.get("options") or []:
         if not isinstance(opt, dict):
             continue
@@ -343,14 +657,24 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
             bubbles = [str(b).strip() for b in raw_bubbles if str(b).strip()][:3]
         else:
             bubbles = split_into_human_bubbles(str(opt.get("text") or ""))
-        if not bubbles:
+        cleaned_bubbles, intercepted = strip_forbidden_opening_phrases(bubbles)
+        total_intercepted.extend(intercepted)
+        if not cleaned_bubbles:
             continue
+        parts = opt.get("parts") if isinstance(opt.get("parts"), dict) else {}
         options.append(
             {
-                "title": str(opt.get("title") or "专属破冰"),
-                "bubbles": bubbles,
-                "text": "\n".join(bubbles),
+                "title": str(opt.get("title") or "四零件破冰"),
+                "parts": {
+                    "fact": str(parts.get("fact") or "").strip(),
+                    "calc": str(parts.get("calc") or "").strip(),
+                    "value": str(parts.get("value") or "").strip(),
+                    "retreat": str(parts.get("retreat") or "").strip(),
+                },
+                "bubbles": cleaned_bubbles,
+                "text": "\n".join(cleaned_bubbles),
                 "why": str(opt.get("why") or "").strip(),
+                "interceptedPhrases": intercepted,
             }
         )
 
@@ -358,8 +682,67 @@ async def api_generate_icebreaker(username: str, req: IcebreakerRequest):
         "status": "success",
         "silentDays": silent_days,
         "memoryHook": str(parsed.get("memoryHook") or "").strip(),
+        "interceptedPhrases": list(dict.fromkeys(total_intercepted)),
+        "usedConfirmedMemoriesCount": len(confirmed_mems),
         "options": options,
     }
+
+
+# ==================== 内容资产库、触达回填与周复盘 API ====================
+
+@router.get("/content-assets", summary="获取可复用私域内容资产库")
+def api_list_content_assets(account: Optional[str] = None, channel: str = "", stage: str = ""):
+    acc = _resolve_account_dir(account).name
+    return {"status": "success", "assets": list_content_assets(acc, channel=channel, stage=stage)}
+
+
+@router.post("/content-assets", summary="新增私域内容资产（1v1/朋友圈/社群）")
+def api_create_content_asset(req: CreateContentAssetRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        asset = create_content_asset(
+            acc,
+            title=req.title,
+            body=req.body,
+            stance=req.stance,
+            stage=req.stage,
+            pool=req.pool,
+            channel=req.channel,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "asset": asset}
+
+
+@router.delete("/content-assets/{asset_id}", summary="删除内容资产")
+def api_delete_content_asset(asset_id: str):
+    if not delete_content_asset(asset_id):
+        raise HTTPException(404, "内容资产不存在。")
+    return {"status": "success", "deleted": True}
+
+
+@router.post("/touch-logs", summary="触达回填：记录人工已发送、客户回复、阶段推进或驳回建议原因")
+def api_record_touch_log(req: RecordTouchLogRequest):
+    acc = _resolve_account_dir(req.account).name
+    log = record_touch_log(
+        acc,
+        req.username,
+        display_name=req.display_name,
+        channel=req.channel,
+        action_type=req.action_type,
+        content_snapshot=req.content_snapshot,
+        asset_id=req.asset_id,
+        outcome=req.outcome,
+        reject_reason=req.reject_reason,
+        redline_hit=req.redline_hit,
+    )
+    return {"status": "success", "log": log}
+
+
+@router.get("/weekly-review", summary="私域周复盘看板（诚实数据口径，标注未知项）")
+def api_get_weekly_review(account: Optional[str] = None, days: int = Query(7, ge=1, le=90)):
+    acc = _resolve_account_dir(account).name
+    return {"status": "success", "account": acc, **compute_weekly_review(acc, days=days)}
 
 
 @router.get("/guardrails", summary="获取当前账号的私域销冠红线与价格底线配置")

@@ -5,14 +5,27 @@ from pathlib import Path
 from wechat_decrypt_tool.crm_store import (
     CUSTOMER_POOLS,
     JOURNEY_STAGES,
+    add_memory,
     batch_assign_pool,
     bucket_silent_days,
+    build_handoff_pack,
+    compute_weekly_review,
+    create_content_asset,
     detect_redlines,
+    get_active_snooze_map,
     get_crm_contact,
     get_guardrails,
+    get_recent_touch_counts,
+    list_content_assets,
     list_crm_contacts,
+    list_memories,
+    record_touch_log,
     save_guardrails,
+    score_nba_candidate,
+    set_contact_snooze,
     split_into_human_bubbles,
+    strip_forbidden_opening_phrases,
+    update_memory_status,
     upsert_crm_contact,
 )
 
@@ -81,9 +94,158 @@ def test_crm_and_playbook_routes_registered() -> None:
 
     paths = {getattr(route, "path", "") for route in app.routes}
     assert "/api/crm/workspace" in paths
+    assert "/api/crm/today-nba" in paths
     assert "/api/crm/silent-radar" in paths
     assert "/api/crm/contacts/{username}" in paths
+    assert "/api/crm/contacts/{username}/snooze" in paths
     assert "/api/crm/contacts/{username}/ai-classify" in paths
     assert "/api/crm/contacts/{username}/icebreaker" in paths
+    assert "/api/crm/memories" in paths
+    assert "/api/crm/memories/{memory_id}" in paths
+    assert "/api/crm/memories/{username}/extract" in paths
+    assert "/api/crm/content-assets" in paths
+    assert "/api/crm/touch-logs" in paths
+    assert "/api/crm/weekly-review" in paths
     assert "/api/crm/guardrails" in paths
     assert "/api/knowledge/bases/{base_id}/extract-from-chats" in paths
+
+
+def test_p0_hard_isolation_snooze_and_freq_cap(tmp_path: Path) -> None:
+    now = 1800000000
+    g = get_guardrails("wxid_me", root=tmp_path)
+    msgs = [{"is_self": False, "text": "价格能再发我看看吗", "time": now - 3600, "anchor": "a1"}]
+
+    # 勿扰池与熟人池必须硬隔离（0 推荐）
+    for iso_pool in ("dnd", "acquaintance"):
+        c = upsert_crm_contact("wxid_me", f"u_{iso_pool}", display_name="亲友", pool=iso_pool, root=tmp_path)
+        assert (
+            score_nba_candidate(
+                username=c["username"],
+                display_name="亲友",
+                avatar="",
+                crm_contact=c,
+                recent_messages=msgs,
+                confirmed_memories=[],
+                promises=[],
+                guardrails=g,
+                snooze_info=None,
+                touches_last_7d=0,
+                now_ts=now,
+            )
+            is None
+        )
+
+    # 稍后提醒冷却期必须屏蔽推荐
+    c_normal = upsert_crm_contact("wxid_me", "u_normal", display_name="客户A", pool="nurture", root=tmp_path)
+    snz = set_contact_snooze("wxid_me", "u_normal", days=7, reason="下周再聊", now_ts=now, root=tmp_path)
+    assert "u_normal" in get_active_snooze_map("wxid_me", now_ts=now + 60, root=tmp_path)
+    assert (
+        score_nba_candidate(
+            username="u_normal",
+            display_name="客户A",
+            avatar="",
+            crm_contact=c_normal,
+            recent_messages=msgs,
+            confirmed_memories=[],
+            promises=[],
+            guardrails=g,
+            snooze_info=snz,
+            touches_last_7d=0,
+            now_ts=now + 60,
+        )
+        is None
+    )
+
+    # 频控安全阀：近 7 天已主动触达 >=2 次且最后是我方发，不再骚扰
+    self_msgs = [{"is_self": True, "text": "张姐发您参考下", "time": now - 20 * 86400, "anchor": "a2"}]
+    assert (
+        score_nba_candidate(
+            username="u_normal",
+            display_name="客户A",
+            avatar="",
+            crm_contact=c_normal,
+            recent_messages=self_msgs,
+            confirmed_memories=[],
+            promises=[],
+            guardrails=g,
+            snooze_info=None,
+            touches_last_7d=2,
+            now_ts=now,
+        )
+        is None
+    )
+
+
+def test_p0_five_memories_confirm_workflow_and_forbidden_intercept(tmp_path: Path) -> None:
+    m1 = add_memory(
+        "wxid_me",
+        "wxid_zhang",
+        category="time_anchor",
+        content="年底交房",
+        quote="我们12月底交房",
+        target_date="2026-12-25",
+        status="pending_confirm",
+        root=tmp_path,
+    )
+    assert m1["status"] == "pending_confirm"
+    assert m1["calcNote"]  # 动态算日子倒计时
+
+    assert len(list_memories("wxid_me", username="wxid_zhang", status="confirmed", root=tmp_path)) == 0
+    m1_ok = update_memory_status(m1["id"], status="confirmed", root=tmp_path)
+    assert m1_ok is not None and m1_ok["status"] == "confirmed"
+    assert len(list_memories("wxid_me", username="wxid_zhang", status="confirmed", root=tmp_path)) == 1
+
+    # 代码级禁句硬拦截
+    cleaned, intercepted = strip_forbidden_opening_phrases(
+        ["在吗，最近考虑得怎么样了？", "最近有优惠活动，我把避坑清单发您"]
+    )
+    assert "在吗" in intercepted
+    assert "考虑得怎么样" in intercepted
+    assert all("在吗" not in b for b in cleaned)
+
+
+def test_p0_handoff_pack_content_assets_and_honest_weekly_review(tmp_path: Path) -> None:
+    g = get_guardrails("wxid_me", root=tmp_path)
+    msgs = [{"is_self": False, "text": "你们上次说好的怎么还没弄好，我要投诉退款！", "time": 1800000000, "anchor": "a9"}]
+    redlines = detect_redlines(msgs, g)
+    pack = build_handoff_pack(
+        username="wxid_vip",
+        display_name="李总",
+        recent_messages=msgs,
+        redlines=redlines,
+        confirmed_memories=[{"category": "taboo", "content": "不喜欢发长语音"}],
+        active_promises=[{"status": "active", "content": "周五前发修改方案"}],
+    )
+    assert pack is not None
+    assert pack["required"] is True
+    assert "不喜欢发长语音" in pack["taboos"]
+    assert "周五前发修改方案" in pack["unfulfilledPromises"]
+    assert pack["suggestedHumanFirstLine"]
+
+    # 内容资产低命中淘汰（>=5次使用且回复率 <10%）+ 周复盘诚实口径
+    asset = create_content_asset("wxid_me", title="旧群发模板", body="发您一份资料", channel="1v1", root=tmp_path)
+    for i in range(5):
+        record_touch_log(
+            "wxid_me",
+            f"u_{i}",
+            display_name=f"客户{i}",
+            asset_id=asset["id"],
+            outcome="sent",
+            redline_hit=(i == 0),
+            root=tmp_path,
+        )
+    record_touch_log("wxid_me", "u_rej", display_name="客户R", outcome="rejected", reject_reason="wrong_timing", root=tmp_path)
+
+    assets = list_content_assets("wxid_me", root=tmp_path)
+    assert assets[0]["usedCount"] == 5
+    assert assets[0]["shouldRetire"] is True
+    assert get_recent_touch_counts("wxid_me", root=tmp_path)["u_0"] == 1
+
+    review = compute_weekly_review("wxid_me", days=7, root=tmp_path)
+    assert review["metrics"]["sentCount"] == 5
+    assert review["metrics"]["rejectedCount"] == 1
+    assert review["metrics"]["redlineInterceptCount"] == 1
+    assert "unknown" in review["metrics"]["deleteRate"]
+    assert "unknown" in review["metrics"]["closedRevenue"]
+    assert review["rejectBreakdown"].get("wrong_timing") == 1
+    assert len(review["lowHitAssets"]) == 1

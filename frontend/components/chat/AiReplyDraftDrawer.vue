@@ -81,14 +81,60 @@
       <div v-if="notice" class="text-xs px-2.5 py-2 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">{{ notice }}</div>
       <div v-if="errorMsg" class="text-xs px-2.5 py-2 rounded-lg bg-rose-50 text-rose-600 border border-rose-200">{{ errorMsg }}</div>
 
-      <!-- 春阳 5 大红线人工接管预警 -->
-      <div v-if="result?.redlineWarnings?.length" class="rounded-lg border border-rose-300 bg-rose-50 p-2.5 flex flex-col gap-1.5">
+      <!-- 春阳 5 大红线完整人工接管包（Handoff Pack） -->
+      <div v-if="result?.handoffPack" class="rounded-xl border border-rose-300 bg-rose-50/95 p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold text-rose-700">🚨 命中人工接管红线 · 完整交接包</span>
+          <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-medium">{{ result.handoffPack.sla || '15分钟内人工接管' }}</span>
+        </div>
+        <div v-for="w in (result.handoffPack.triggers || result.redlineWarnings || [])" :key="w.id" class="text-[11px] text-rose-700 leading-4">
+          <span class="font-semibold">{{ w.label }}</span>（命中：{{ w.matched }}）— {{ w.advice }}
+        </div>
+        <div v-if="result.handoffPack.lastCustomerQuote" class="text-[11px] px-2 py-1.5 rounded bg-white/80 border border-rose-200 text-rose-900">
+          <span class="font-medium">对方原话：</span>{{ result.handoffPack.lastCustomerQuote }}
+        </div>
+        <div v-if="result.handoffPack.keyFacts?.length" class="text-[11px] text-rose-900">
+          <span class="font-medium">已确认硬事实：</span>{{ result.handoffPack.keyFacts.join('；') }}
+        </div>
+        <div v-if="result.handoffPack.taboos?.length" class="text-[11px] text-rose-900">
+          <span class="font-medium">客户雷区/禁忌：</span>{{ result.handoffPack.taboos.join('；') }}
+        </div>
+        <div v-if="result.handoffPack.unfulfilledPromises?.length" class="text-[11px] text-rose-900">
+          <span class="font-medium">历史承诺：</span>{{ result.handoffPack.unfulfilledPromises.join('；') }}
+        </div>
+        <div v-if="result.handoffPack.suggestedHumanFirstLine" class="rounded-lg bg-white border border-rose-200 p-2 flex flex-col gap-1.5">
+          <div class="text-[10.5px] font-medium text-rose-700">建议人工第一句（安抚/接管）：</div>
+          <div class="text-xs text-[var(--app-text-primary,#111)] leading-5">{{ result.handoffPack.suggestedHumanFirstLine }}</div>
+          <div class="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] hover:brightness-95"
+              @click="copySingleBubble(result.handoffPack.suggestedHumanFirstLine, 'handoff-first')"
+            >
+              {{ copiedBubbleKey === 'handoff-first' ? '已复制 ✓' : '复制人工第一句' }}
+            </button>
+            <button
+              type="button"
+              class="px-2 py-1 rounded border border-rose-300 bg-white text-rose-700 text-[11px] hover:bg-rose-50"
+              @click="logTouchSent(result.handoffPack.suggestedHumanFirstLine, 'handoff', true)"
+            >
+              标记人工已发
+            </button>
+          </div>
+        </div>
+      </div>
+      <div v-else-if="result?.redlineWarnings?.length" class="rounded-lg border border-rose-300 bg-rose-50 p-2.5 flex flex-col gap-1.5">
         <div class="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
           <span>⚠️ 命中人工接管红线（建议亲自把关）</span>
         </div>
         <div v-for="w in result.redlineWarnings" :key="w.id" class="text-[11px] text-rose-700 leading-4">
           <span class="font-medium">{{ w.label }}</span>（{{ w.matched }}）：{{ w.advice }}
         </div>
+      </div>
+
+      <!-- 禁句代码级拦截提示 -->
+      <div v-if="result?.interceptedPhrases?.length" class="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200">
+        🛡️ 已自动代码级拦截群发禁句：{{ result.interceptedPhrases.join('、') }}
       </div>
 
       <!-- 过期提示 -->
@@ -154,7 +200,14 @@
             class="w-full text-xs leading-5 p-2 rounded-md border border-[var(--app-border,#eee)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[var(--app-accent,#07c160)]"
           />
 
-          <div class="flex items-center justify-end gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-[11px] text-[var(--app-text-secondary,#555)] hover:border-[var(--app-accent,#07c160)] hover:text-[var(--app-accent,#07c160)]"
+              @click="logTouchSent(d.text, 'copilot_draft', Boolean(result?.handoffPack))"
+            >
+              {{ loggedIdx === idx ? '已回填复盘 ✓' : '标记已发送' }}
+            </button>
             <button
               type="button"
               class="px-3 py-1 rounded-md bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95"
@@ -222,13 +275,17 @@ const api = useApi()
 
 const intentOptions = [
   { value: 'auto', label: '智能判断' },
+  { value: 'quote_5step', label: '报价5步' },
   { value: 'quote_diagnose', label: '先问后报' },
-  { value: 'handle_hesitation', label: '破考虑考虑' },
-  { value: 'silent_icebreak', label: '记忆破冰' },
+  { value: 'hesitation_budget', label: '嫌贵降阶' },
+  { value: 'hesitation_decider', label: '找人商量' },
+  { value: 'hesitation_compare', label: '比价避坑' },
+  { value: 'hesitation_risk', label: '怕没效果' },
+  { value: 'hesitation_delay', label: '拖延倒推' },
+  { value: 'silent_icebreak', label: '四零件破冰' },
   { value: 'confirm', label: '确认收到' },
   { value: 'schedule', label: '约时间' },
   { value: 'decline', label: '委婉拒绝' },
-  { value: 'later', label: '我稍后回' },
 ]
 
 const intent = ref('auto')
@@ -245,6 +302,28 @@ const errorMsg = ref('')
 const notice = ref('')
 const copiedIndex = ref(-1)
 const copiedBubbleKey = ref('')
+const loggedIdx = ref(-1)
+
+const logTouchSent = async (text, actionType = 'copilot_draft', redlineHit = false) => {
+  if (!props.account || !props.contact?.username) return
+  try {
+    await api.recordCrmTouchLog({
+      account: props.account,
+      username: props.contact.username,
+      display_name: props.contact.name || props.contact.username,
+      channel: '1v1',
+      action_type: actionType,
+      content_snapshot: String(text || '').slice(0, 240),
+      outcome: 'sent',
+      redline_hit: redlineHit,
+    })
+    const idx = (result.value?.drafts || []).findIndex((d) => d.text === text)
+    if (idx >= 0) loggedIdx.value = idx
+    notice.value = '已记录为「人工已发送」，将自动计入「私域营销 → 周复盘」转化统计'
+  } catch (e) {
+    errorMsg.value = e?.data?.detail || e?.message || '回填发送记录失败'
+  }
+}
 
 const copySingleBubble = async (text, key) => {
   const phs = findPlaceholders(text)

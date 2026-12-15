@@ -26,10 +26,13 @@ from ..copilot_store import (
     upsert_session_state,
 )
 from ..crm_store import (
+    build_handoff_pack,
     detect_redlines,
     get_crm_contact,
     get_guardrails,
+    list_memories,
     split_into_human_bubbles,
+    strip_forbidden_opening_phrases,
 )
 from ..knowledge_store import search_chunks
 from ..persona_store import extract_json_object, list_subjects
@@ -40,7 +43,13 @@ router = APIRouter(prefix="/api/copilot", dependencies=[Depends(local_only)])
 _INTENT_LABELS = {
     "auto": "自动判断意图",
     "confirm": "确认收到并安抚对方",
+    "quote_5step": "【报价五步】①先接住给大概区间 ②反问1-2个需求挤水分 ③拆成核心+可选积木让客户自己减配 ④不卖惨讲隐形代价 ⑤让步必须换承诺（未知金额用 [待填:价格]）",
     "quote_diagnose": "【先问后报】客户问价，绝不裸奔报价！先反问 1-2 个需求诊断问题，再给大概区间（未知金额用 [待填:价格]）",
+    "hesitation_budget": "【考虑考虑·01嫌贵】不打折不自证！先接住大决策压力，再给局部降阶方案保全面子",
+    "hesitation_decider": "【考虑考虑·02决策人】把复杂资料压成 150 字以内转发小抄（核心亮点+时间+保障），武装客户去说服另一半/合伙人",
+    "hesitation_compare": "【考虑考虑·03多家比价】不攻击同行！站到买家身边给一份中立避坑清单，哪怕不选我们也用得上",
+    "hesitation_risk": "【考虑考虑·04怕没效果】不打包票！讲同画像真实客户的推进过程细节",
+    "hesitation_delay": "【考虑考虑·05习惯拖延】不用假名额催单！用客观交付/排期日历倒推时间线",
     "handle_hesitation": "【破解我考虑考虑】用滑梯效应，绝不回「好的随时联系」，低摩擦埋下好奇心种子或约好下次具体动作",
     "silent_icebreak": "【沉默记忆破冰】严禁说「在吗/忙吗/有活动」，引用历史聊天里的专属细节自然开口",
     "quote": "回应报价/方案咨询（不确定金额用 [待填:价格] 占位）",
@@ -464,16 +473,34 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
             sources_used.append(f"本地知识库命中 {len(kb_hits)} 条资料")
 
     crm_block = ""
-    if crm_contact:
-        c_parts = [f"客户池：{crm_contact['pool']} / 旅途阶段：{crm_contact['journeyStage']}"]
-        if crm_contact.get("tags"):
-            c_parts.append("标签：" + "、".join(crm_contact["tags"][:8]))
-        if crm_contact.get("milestoneText"):
-            c_parts.append(f"关键节点：{crm_contact['milestoneText']} ({crm_contact.get('milestoneDate') or ''})")
+    confirmed_mems = list_memories(acc, username=uname, status="confirmed")
+    if crm_contact or confirmed_mems:
+        c_parts = []
+        if crm_contact:
+            c_parts.append(f"客户池：{crm_contact['pool']} / 旅途阶段：{crm_contact['journeyStage']}")
+            if crm_contact.get("tags"):
+                c_parts.append("标签：" + "、".join(crm_contact["tags"][:8]))
+            if crm_contact.get("milestoneText"):
+                c_parts.append(f"关键节点：{crm_contact['milestoneText']} ({crm_contact.get('milestoneDate') or ''})")
+        if confirmed_mems:
+            c_parts.append(
+                "已确认五类记忆："
+                + "；".join(f"[{m['category']}]{m['content']}" for m in confirmed_mems[:8])
+            )
         crm_block = "\n".join(c_parts)
-        sources_used.append("私域分层与标签")
+        sources_used.append(f"已确认私域记忆 {len(confirmed_mems)} 条" if confirmed_mems else "私域分层与标签")
 
     redline_warnings = detect_redlines(msgs, guardrails, knowledge_hit=kb_hit_flag)
+    user_promises = [p for p in list_promises(acc) if p.get("username") == uname]
+    handoff_pack = build_handoff_pack(
+        username=uname,
+        display_name=(crm_contact or {}).get("displayName") or uname,
+        recent_messages=msgs,
+        redlines=redline_warnings,
+        confirmed_memories=confirmed_mems,
+        active_promises=user_promises,
+        crm_contact=crm_contact,
+    )
 
     if not sources_used:
         sources_used.append("仅基于最近聊天记录生成")
@@ -540,6 +567,10 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
             continue
         if not bubbles:
             bubbles = split_into_human_bubbles(txt) if req.sales_champion_mode else [txt]
+        bubbles, _intercepted = strip_forbidden_opening_phrases(bubbles)
+        if not bubbles:
+            continue
+        txt = "\n".join(bubbles)
         st_name, st_tag = default_stances[idx] if idx < 3 else ("备选", "备选")
         drafts.append(
             {
@@ -570,6 +601,7 @@ async def api_generate_reply_drafts(req: ReplyDraftRequest):
         "redacted": bool(req.redact_sensitive),
         "salesChampionMode": bool(req.sales_champion_mode),
         "redlineWarnings": redline_warnings,
+        "handoffPack": handoff_pack,
         "lastMsgTime": last_msg_time,
         "stale": False,
         "model": str(profile.get("model") or ""),

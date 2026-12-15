@@ -27,7 +27,7 @@
 
       <div class="flex items-center gap-1.5 shrink-0">
         <button
-          v-if="activeTab !== 'knowledge'"
+          v-if="!isFullWidthTab"
           type="button"
           class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] text-xs hover:border-[var(--app-accent,#07c160)]"
           @click="toggleMiddlePane"
@@ -35,7 +35,7 @@
           {{ middlePaneOpen ? '隐藏档案' : '显示档案' }}
         </button>
         <button
-          v-if="activeTab !== 'knowledge'"
+          v-if="!isFullWidthTab"
           type="button"
           class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] text-xs hover:border-[var(--app-accent,#07c160)]"
           @click="toggleRightChat"
@@ -58,8 +58,182 @@
       {{ globalError || globalNotice }}
     </div>
 
+    <!-- 全宽视图 1：内容资产库（1v1 / 朋友圈 / 社群复用 + 命中率淘汰预警） -->
+    <div v-if="activeTab === 'assets'" class="flex-1 min-h-0 overflow-y-auto p-5">
+      <div class="max-w-5xl mx-auto flex flex-col gap-4">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h2 class="text-base font-semibold">私域内容资产库（1v1 / 朋友圈 / 社群可复用）</h2>
+            <p class="text-xs text-[var(--app-text-muted,#888)] mt-0.5">
+              把经过实战验证的好话术、避坑清单、朋友圈晒单文案沉淀成资产；使用 ≥5 次且回复率 &lt;10% 时自动亮「建议淘汰」黄灯。
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5 text-xs">
+            <button
+              v-for="ch in [{ id: '', label: '全部渠道' }, { id: '1v1', label: '1v1 私聊' }, { id: 'moments', label: '朋友圈' }, { id: 'group', label: '社群' }]"
+              :key="ch.id"
+              type="button"
+              class="px-2.5 py-1 rounded-md border"
+              :class="assetChannelFilter === ch.id ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-medium' : 'border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]'"
+              @click="assetChannelFilter = ch.id"
+            >
+              {{ ch.label }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 新增资产表单 -->
+        <form class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5" @submit.prevent="submitContentAsset">
+          <div class="text-xs font-semibold">新增可复用内容资产</div>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+            <input v-model="assetForm.title" type="text" placeholder="资产标题（如：嫌贵降阶对比模板）" class="sm:col-span-2 h-8 px-2.5 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <select v-model="assetForm.channel" class="h-8 px-2 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]">
+              <option value="1v1">渠道：1v1 私聊</option>
+              <option value="moments">渠道：朋友圈</option>
+              <option value="group">渠道：社群</option>
+            </select>
+            <select v-model="assetForm.stage" class="h-8 px-2 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]">
+              <option value="">适用阶段：全部</option>
+              <option v-for="s in journeyStages" :key="s.id" :value="s.id">{{ s.label }}</option>
+            </select>
+          </div>
+          <textarea v-model="assetForm.body" rows="3" placeholder="输入话术正文或轻价值清单内容…" class="w-full p-2.5 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" />
+          <div class="flex justify-end">
+            <button type="submit" class="px-4 py-1.5 rounded-md bg-[#07c160] text-white text-xs font-medium disabled:opacity-50" :disabled="!assetForm.title.trim() || !assetForm.body.trim()">
+              保存到资产库
+            </button>
+          </div>
+        </form>
+
+        <!-- 资产卡片列表 -->
+        <div v-if="!filteredAssets.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-12 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+          暂无内容资产，先在上方沉淀 1 条你最常用的高转化话术或避坑清单吧。
+        </div>
+        <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <article v-for="a in filteredAssets" :key="a.id" class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-3.5 flex flex-col gap-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-xs font-semibold flex items-center gap-1.5 flex-wrap">
+                  <span>{{ a.title }}</span>
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-gray-100 text-gray-600">{{ a.channel === 'moments' ? '朋友圈' : a.channel === 'group' ? '社群' : '1v1' }}</span>
+                  <span v-if="a.shouldRetire" class="px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800 font-medium">⚠️ 低命中建议淘汰</span>
+                </div>
+                <div class="text-[10.5px] text-[var(--app-text-muted,#888)] mt-0.5">
+                  已用 {{ a.usedCount || 0 }} 次 · 收到回复 {{ a.replyCount || 0 }} 次 · 命中率 {{ a.hitRate != null ? `${a.hitRate}%` : '待样本' }}
+                </div>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button type="button" class="px-2 py-1 rounded bg-[#07c160] text-white text-[10px]" @click="copyAsset(a)">
+                  {{ copiedKey === `asset-${a.id}` ? '已复制 ✓' : '复制' }}
+                </button>
+                <button type="button" class="px-1.5 py-1 rounded text-rose-500 text-[10px] hover:underline" @click="removeAsset(a.id)">删</button>
+              </div>
+            </div>
+            <pre class="text-xs whitespace-pre-wrap break-words leading-5 text-[var(--app-text-secondary,#333)] font-sans bg-[var(--app-surface-subtle,#f8fafc)] p-2.5 rounded-lg max-h-40 overflow-y-auto">{{ a.body }}</pre>
+          </article>
+        </div>
+      </div>
+    </div>
+
+    <!-- 全宽视图 2：周复盘看板（数据诚实口径，明确标注未知项） -->
+    <div v-else-if="activeTab === 'review'" class="flex-1 min-h-0 overflow-y-auto p-5">
+      <div class="max-w-5xl mx-auto flex flex-col gap-4">
+        <div class="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h2 class="text-base font-semibold">私域周复盘看板（诚实口径 · 只算真实回填）</h2>
+            <p class="text-xs text-[var(--app-text-muted,#888)] mt-0.5">
+              {{ weeklyReview?.dataSourceNotice || '基于本机人工回填的触达日志与红线拦截记录统计，绝不编造不可观测数据。' }}
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5 text-xs">
+            <button
+              v-for="d in [7, 14, 30]"
+              :key="d"
+              type="button"
+              class="px-2.5 py-1 rounded-md border"
+              :class="reviewDays === d ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-medium' : 'border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]'"
+              @click="changeReviewDays(d)"
+            >
+              近 {{ d }} 天
+            </button>
+          </div>
+        </div>
+
+        <!-- 核心可观测指标 -->
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <div class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">人工已发触达</div>
+            <div class="text-xl font-semibold mt-1 text-[#07c160]">{{ weeklyReview?.metrics?.sentCount ?? 0 }}</div>
+          </div>
+          <div class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">客户已回复</div>
+            <div class="text-xl font-semibold mt-1 text-blue-600">{{ weeklyReview?.metrics?.repliedCount ?? 0 }}</div>
+          </div>
+          <div class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">阶段推进</div>
+            <div class="text-xl font-semibold mt-1 text-emerald-700">{{ weeklyReview?.metrics?.progressedCount ?? 0 }}</div>
+          </div>
+          <div class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">建议采纳率</div>
+            <div class="text-xl font-semibold mt-1">{{ weeklyReview?.metrics?.adoptionRate != null ? `${weeklyReview.metrics.adoptionRate}%` : '—' }}</div>
+          </div>
+          <div class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">红线人工接管</div>
+            <div class="text-xl font-semibold mt-1 text-rose-600">{{ weeklyReview?.metrics?.redlineInterceptCount ?? 0 }}</div>
+          </div>
+          <div class="p-3 rounded-xl border border-dashed border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#f9fafb)]">
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">删好友率 / 线下成交</div>
+            <div class="text-xs font-medium mt-1.5 text-[var(--app-text-muted,#666)]">unknown（纯本地只读不可观测）</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- 驳回原因分布 -->
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+            <div class="text-xs font-semibold">AI 建议驳回原因分布（用于反向调优）</div>
+            <div v-if="!Object.keys(weeklyReview?.rejectBreakdown || {}).length" class="text-xs text-[var(--app-text-muted,#888)] py-4">暂无驳回记录</div>
+            <div v-for="(cnt, rKey) in (weeklyReview?.rejectBreakdown || {})" :key="rKey" class="flex items-center justify-between text-xs py-1 border-b border-[var(--app-border,#f1f5f9)]">
+              <span>{{ rejectReasonLabel(rKey) }}</span>
+              <span class="font-semibold tabular-nums">{{ cnt }} 次</span>
+            </div>
+          </section>
+
+          <!-- 低命中待淘汰内容资产 -->
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+            <div class="text-xs font-semibold">低命中待淘汰话术（使用 ≥5 次且回复率 &lt;10%）</div>
+            <div v-if="!(weeklyReview?.lowHitAssets || []).length" class="text-xs text-[var(--app-text-muted,#888)] py-4">当前暂无需要淘汰的低效话术</div>
+            <div v-for="a in (weeklyReview?.lowHitAssets || [])" :key="a.id" class="flex items-center justify-between text-xs py-1 border-b border-[var(--app-border,#f1f5f9)]">
+              <span class="truncate">{{ a.title }}</span>
+              <span class="text-amber-700 shrink-0">{{ a.replyCount }}/{{ a.usedCount }} ({{ a.hitRate ?? 0 }}%)</span>
+            </div>
+          </section>
+        </div>
+
+        <!-- 最近触达回填明细 -->
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+          <div class="text-xs font-semibold">最近人工触达与回填记录</div>
+          <div v-if="!(weeklyReview?.recentLogs || []).length" class="text-xs text-[var(--app-text-muted,#888)] py-6 text-center">
+            暂无回填记录。在「今日作战台」「破冰」或「帮我回」点击「标记已发送」后将自动出现在这里。
+          </div>
+          <div v-for="lg in (weeklyReview?.recentLogs || [])" :key="lg.id" class="flex items-center justify-between gap-2 text-xs py-1.5 border-b border-[var(--app-border,#f1f5f9)]">
+            <div class="min-w-0 flex-1">
+              <span class="font-medium mr-1.5" :class="{ 'privacy-blur': privacyMode }">{{ lg.displayName || lg.username }}</span>
+              <span class="px-1.5 py-0.2 rounded text-[10px] mr-1.5" :class="lg.outcome === 'rejected' ? 'bg-rose-50 text-rose-600' : lg.outcome === 'progressed' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'">
+                {{ outcomeLabel(lg.outcome) }}
+              </span>
+              <span class="text-[var(--app-text-muted,#666)] truncate">{{ lg.contentSnapshot || lg.rejectReason || lg.actionType }}</span>
+            </div>
+            <div v-if="lg.outcome === 'sent'" class="flex items-center gap-1 shrink-0">
+              <button type="button" class="px-2 py-0.5 rounded border border-blue-200 text-blue-600 text-[10px]" @click="quickLogOutcome(lg, 'replied')">标为已回</button>
+              <button type="button" class="px-2 py-0.5 rounded border border-emerald-200 text-emerald-700 text-[10px]" @click="quickLogOutcome(lg, 'progressed')">标为推进</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <!-- 主工作区：知识库与红线全宽双栏视图 -->
-    <div v-if="activeTab === 'knowledge'" class="flex-1 min-h-0 flex overflow-hidden">
+    <div v-else-if="activeTab === 'knowledge'" class="flex-1 min-h-0 flex overflow-hidden">
       <!-- 左侧：知识库列表 + 红线设置入口 -->
       <aside class="w-64 shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0">
         <div class="p-3 border-b border-[var(--app-border,#e5e7eb)] flex items-center justify-between gap-2">
@@ -184,8 +358,103 @@
         class="shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0"
         :style="{ width: `${leftWidth}px` }"
       >
-        <!-- 1. 今日防漏与承诺 -->
-        <template v-if="activeTab === 'followup'">
+        <!-- 1. 今日作战台（NBA 机会窗口推荐卡 + 防漏与承诺队列） -->
+        <template v-if="activeTab === 'nba'">
+          <div class="p-2 border-b border-[var(--app-border,#e5e7eb)] flex items-center gap-1 bg-[var(--app-surface-subtle,#f8fafc)]">
+            <button
+              type="button"
+              class="flex-1 py-1 rounded-md text-xs font-medium transition"
+              :class="nbaMode === 'cards' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+              @click="nbaMode = 'cards'"
+            >
+              🎯 作战推荐 ({{ nbaCards.length }})
+            </button>
+            <button
+              type="button"
+              class="flex-1 py-1 rounded-md text-xs font-medium transition"
+              :class="nbaMode === 'queue' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+              @click="nbaMode = 'queue'"
+            >
+              📋 防漏承诺 ({{ Number(queueSummary.needReplyCount || 0) }})
+            </button>
+          </div>
+
+          <!-- 模式 A：今日机会窗口推荐卡（NBA） -->
+          <template v-if="nbaMode === 'cards'">
+            <div class="px-2.5 py-1.5 border-b border-[var(--app-border,#eee)] text-[10.5px] text-[var(--app-text-muted,#888)] flex items-center justify-between">
+              <span>已自动屏蔽熟人/勿扰池及7天频控</span>
+              <span v-if="nbaRedlineCount > 0" class="text-rose-600 font-semibold">🚨 红线 {{ nbaRedlineCount }}</span>
+            </div>
+            <div class="flex-1 overflow-y-auto p-2 flex flex-col gap-2">
+              <div v-if="loadingNba" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在计算今日机会窗口…</div>
+              <div v-else-if="!nbaCards.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10 px-3">
+                今日暂无待跟进机会窗口，可切到「7大池 & 沉默雷达」发掘老客户。
+              </div>
+              <div
+                v-for="card in nbaCards"
+                :key="card.username"
+                class="p-2.5 rounded-xl border cursor-pointer transition-colors flex flex-col gap-1.5"
+                :class="activeCustomer?.username === card.username ? 'border-[#07c160] bg-[#07c160]/8' : (card.handoffPack ? 'border-rose-300 bg-rose-50/40 hover:border-rose-400' : 'border-[var(--app-border,#eee)] hover:border-gray-300')"
+                @click="selectCustomer(card)"
+              >
+                <div class="flex items-center gap-2">
+                  <div class="w-8 h-8 rounded-full overflow-hidden bg-gray-200 shrink-0 flex items-center justify-center text-xs font-semibold" :class="{ 'privacy-blur': privacyMode }">
+                    <img v-if="card.avatar" :src="card.avatar" alt="" class="w-full h-full object-cover" />
+                    <span v-else>{{ (card.displayName || card.username || '?').slice(0, 1) }}</span>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="text-xs font-semibold truncate" :class="{ 'privacy-blur': privacyMode }">{{ card.displayName }}</span>
+                      <span
+                        class="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                        :class="card.handoffPack ? 'bg-rose-600 text-white' : (card.priority === 'high' ? 'bg-rose-100 text-rose-700' : 'bg-amber-100 text-amber-800')"
+                      >
+                        {{ card.priorityTag || `得分 ${card.score}` }}
+                      </span>
+                    </div>
+                    <div class="text-[11px] text-[var(--app-text-secondary,#444)] leading-4 mt-0.5">{{ card.whyNow }}</div>
+                  </div>
+                </div>
+
+                <div v-if="card.evidenceRef?.quote" class="text-[10.5px] px-2 py-1 rounded bg-[var(--app-surface-subtle,#f8fafc)] text-[var(--app-text-muted,#666)] truncate" :class="{ 'privacy-blur': privacyMode }">
+                  原话：{{ card.evidenceRef.quote }}
+                </div>
+
+                <div v-if="card.forbiddenHints?.length" class="text-[10px] text-rose-600 truncate">
+                  🚫 禁忌：{{ card.forbiddenHints.join('；') }}
+                </div>
+
+                <div class="flex items-center justify-between gap-1 pt-0.5 flex-wrap" @click.stop>
+                  <div class="flex items-center gap-1">
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="markNbaSent(card)">标已发</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10px]" @click="snoozeCard(card, 7)">稍后7天</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10px] text-[var(--app-text-muted,#666)] hover:text-rose-600" @click="quickMoveToPool(card, 'dnd')">归勿扰</button>
+                  </div>
+                  <button type="button" class="px-1.5 py-0.5 rounded text-[10px] text-rose-500 hover:bg-rose-50" @click="openRejectPopover(card)">驳回</button>
+                </div>
+
+                <!-- 驳回原因快捷选择条 -->
+                <div v-if="rejectingUsername === card.username" class="mt-1 p-2 rounded-lg bg-rose-50 border border-rose-200 flex flex-col gap-1" @click.stop>
+                  <div class="text-[10px] font-medium text-rose-700">选择驳回原因（计入周复盘调优）：</div>
+                  <div class="flex flex-wrap gap-1">
+                    <button
+                      v-for="r in rejectReasons"
+                      :key="r.id"
+                      type="button"
+                      class="px-1.5 py-0.5 rounded bg-white border border-rose-200 text-[10px] text-rose-700 hover:bg-rose-100"
+                      @click="submitRejectNba(card, r.id)"
+                    >
+                      {{ r.label }}
+                    </button>
+                    <button type="button" class="px-1.5 py-0.5 rounded text-[10px] text-gray-500" @click="rejectingUsername = ''">取消</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <!-- 模式 B：防漏与承诺 4 宫格队列 -->
+          <template v-else>
           <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] grid grid-cols-2 gap-1.5 text-left">
             <button type="button" class="p-2 rounded-lg border text-xs transition" :class="followupSubTab === 'need_reply' ? 'border-rose-400 bg-rose-50/70' : 'border-[var(--app-border,#eee)]'" @click="followupSubTab = 'need_reply'">
               <div class="text-[10px] text-[var(--app-text-muted,#888)]">真漏 · 待我回复</div>
@@ -299,12 +568,33 @@
               </div>
             </template>
           </div>
+          </template>
         </template>
 
-        <!-- 2. 沉默激活雷达（15/30/60/90/180天） -->
-        <template v-else-if="activeTab === 'silent'">
+        <!-- 2. 7大客户池 & 沉默雷达（合并双子视图） -->
+        <template v-else-if="activeTab === 'pools'">
+          <div class="p-2 border-b border-[var(--app-border,#e5e7eb)] flex items-center gap-1 bg-[var(--app-surface-subtle,#f8fafc)]">
+            <button
+              type="button"
+              class="flex-1 py-1 rounded-md text-xs font-medium transition"
+              :class="poolsSubMode === 'pools' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+              @click="poolsSubMode = 'pools'"
+            >
+              7大池 ({{ mergedCustomers.length }})
+            </button>
+            <button
+              type="button"
+              class="flex-1 py-1 rounded-md text-xs font-medium transition"
+              :class="poolsSubMode === 'silent' ? 'bg-[var(--app-surface,#fff)] text-amber-600 shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+              @click="switchPoolsToSilent"
+            >
+              沉默雷达 ({{ silentItems.length }})
+            </button>
+          </div>
+
+          <template v-if="poolsSubMode === 'silent'">
           <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] flex flex-col gap-2">
-            <div class="text-[11px] text-[var(--app-text-muted,#888)]">纯本地零 Token 扫描（已自动屏蔽「熟人池」「勿扰池」与群聊）</div>
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">纯本地零 Token 扫描（已硬隔离「熟人池」「勿扰池」与群聊）</div>
             <div class="flex flex-wrap gap-1">
               <button
                 v-for="d in [15, 30, 60, 90, 180]"
@@ -342,10 +632,9 @@
               </div>
             </div>
           </div>
-        </template>
+          </template>
 
-        <!-- 3. 7大客户池 & 旅途 -->
-        <template v-else-if="activeTab === 'pools'">
+          <template v-else>
           <div class="p-2.5 border-b border-[var(--app-border,#e5e7eb)] flex flex-col gap-2">
             <div class="flex items-center gap-1.5">
               <input v-model="poolSearch" type="search" placeholder="搜索姓名/标签/微信号…" class="flex-1 h-7 px-2 text-xs rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[#07c160]" />
@@ -404,6 +693,7 @@
               </div>
             </button>
           </div>
+          </template>
         </template>
       </aside>
 
@@ -479,27 +769,117 @@
             </div>
           </div>
 
-          <!-- 「先翻一年历史算日子」沉默激活/破冰生成器 -->
+          <!-- 五类结构化记忆库 & 待确认卡（突破300条全量扫描，仅已确认注入对外话术） -->
+          <section class="rounded-xl border border-indigo-200 bg-indigo-50/35 p-3.5 flex flex-col gap-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 class="text-xs font-semibold text-indigo-950">🧠 五类客户记忆库（硬事实 / 顾虑 / 承诺 / 时间锚 / 禁忌）</h3>
+                <p class="text-[10.5px] text-indigo-900/75">
+                  全量扫描历史（突破 300 条上限），先进入「待确认」；<strong>只有人工点「确认入档」的记忆</strong>才会注入破冰和帮我回。
+                </p>
+              </div>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-md bg-indigo-600 text-white text-xs font-medium shrink-0 disabled:opacity-50"
+                :disabled="extractingMemories"
+                @click="runExtractMemories"
+              >
+                {{ extractingMemories ? '全量扫描中…' : '全量抽取五类记忆' }}
+              </button>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1 text-[11px]">
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border"
+                  :class="memoryFilterTab === 'pending_confirm' ? 'border-amber-500 bg-amber-50 text-amber-800 font-medium' : 'border-[var(--app-border,#e5e7eb)] bg-white'"
+                  @click="memoryFilterTab = 'pending_confirm'"
+                >
+                  待确认 ({{ pendingMemories.length }})
+                </button>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border"
+                  :class="memoryFilterTab === 'confirmed' ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-medium' : 'border-[var(--app-border,#e5e7eb)] bg-white'"
+                  @click="memoryFilterTab = 'confirmed'"
+                >
+                  已确认入档 ({{ confirmedMemories.length }})
+                </button>
+              </div>
+            </div>
+
+            <!-- 手动快录一条已确认记忆 -->
+            <form class="flex items-center gap-1.5 text-xs flex-wrap" @submit.prevent="submitManualMemory">
+              <select v-model="manualMemoryForm.category" class="h-7 px-1.5 rounded border border-[var(--app-border,#e5e7eb)] bg-white">
+                <option value="fact">硬事实</option>
+                <option value="concern">顾虑痛点</option>
+                <option value="promise">历史承诺</option>
+                <option value="time_anchor">时间锚</option>
+                <option value="taboo">否定偏好</option>
+              </select>
+              <input v-model="manualMemoryForm.content" type="text" placeholder="手动补充一条记忆（如：10月底交房 / 不喜欢长语音）" class="flex-1 min-w-[160px] h-7 px-2 rounded border border-[var(--app-border,#e5e7eb)] bg-white" />
+              <input v-if="manualMemoryForm.category === 'time_anchor'" v-model="manualMemoryForm.targetDate" type="date" class="h-7 px-1.5 rounded border border-[var(--app-border,#e5e7eb)] bg-white" />
+              <button type="submit" class="h-7 px-2.5 rounded bg-[#07c160] text-white text-[11px] disabled:opacity-50" :disabled="!manualMemoryForm.content.trim()">录入</button>
+            </form>
+
+            <div v-if="!visibleMemories.length" class="text-[11px] text-center text-[var(--app-text-muted,#888)] py-4 bg-white/80 rounded-lg border border-dashed border-indigo-200">
+              {{ memoryFilterTab === 'pending_confirm' ? '暂无待确认候选记忆，点右上「全量抽取五类记忆」开始挖掘' : '暂无已确认入档记忆，确认后将自动用于破冰算日子与帮我回' }}
+            </div>
+            <div v-else class="flex flex-col gap-1.5">
+              <div v-for="m in visibleMemories" :key="m.id" class="p-2 rounded-lg bg-white border border-[var(--app-border,#e5e7eb)] flex items-start justify-between gap-2 text-xs">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="px-1.5 py-0.2 rounded text-[10px] font-medium" :class="memoryCatBadge(m.category)">{{ memoryCatLabel(m.category) }}</span>
+                    <span class="font-medium" :class="{ 'privacy-blur': privacyMode }">{{ m.content }}</span>
+                    <span v-if="m.calcNote" class="px-1.5 py-0.2 rounded text-[10px] bg-blue-100 text-blue-700 font-medium">⏱️ {{ m.calcNote }}</span>
+                  </div>
+                  <div v-if="m.quote" class="text-[10.5px] text-[var(--app-text-muted,#777)] italic mt-0.5" :class="{ 'privacy-blur': privacyMode }">原话：“{{ m.quote }}”</div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button v-if="m.status === 'pending_confirm'" type="button" class="px-2 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="setMemoryStatus(m.id, 'confirmed')">确认入档</button>
+                  <button v-if="m.status === 'pending_confirm'" type="button" class="px-1.5 py-0.5 rounded border border-rose-200 text-rose-600 text-[10px]" @click="setMemoryStatus(m.id, 'rejected')">驳回</button>
+                  <button type="button" class="px-1 py-0.5 text-[10px] text-gray-400 hover:text-rose-500" @click="removeMemory(m.id)">删</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 「四零件记忆破冰」生成器（事实+算账+轻价值+退让，带代码级禁句拦截） -->
           <section class="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 flex flex-col gap-2.5">
             <div class="flex items-center justify-between gap-2">
               <div>
-                <h3 class="text-xs font-semibold text-amber-900">✨ 专属记忆破冰（禁用「在吗/忙吗/有活动」）</h3>
-                <p class="text-[11px] text-amber-800/80">先翻过去一年历史记录，帮对方算日子、提专属细节，生成自然不讨嫌的开场短句。</p>
+                <h3 class="text-xs font-semibold text-amber-900">✨ 四零件记忆破冰（硬拦截「在吗/忙吗/有优惠」）</h3>
+                <p class="text-[11px] text-amber-800/80">强制包含「①具体事实 + ②算账倒推 + ③轻价值资料 + ④明确退让」，仅引用已确认记忆。</p>
               </div>
               <button type="button" class="px-3 py-1 rounded-md bg-amber-500 text-white text-xs font-medium shrink-0 disabled:opacity-50" :disabled="generatingIcebreaker" @click="runIcebreaker">
-                {{ generatingIcebreaker ? '翻记录中…' : '生成记忆破冰' }}
+                {{ generatingIcebreaker ? '生成四零件中…' : '生成四零件破冰' }}
               </button>
             </div>
             <div v-if="icebreakerResult" class="flex flex-col gap-2">
+              <div v-if="icebreakerResult.interceptedPhrases?.length" class="text-[11px] px-2.5 py-1.5 rounded bg-rose-50 border border-rose-200 text-rose-700">
+                🛡️ 已代码级拦截并剔除禁句：{{ icebreakerResult.interceptedPhrases.join('、') }}
+              </div>
               <div v-if="icebreakerResult.memoryHook" class="text-[11px] px-2.5 py-1.5 rounded bg-white border border-amber-200 text-amber-900">
-                <span class="font-semibold">翻出的历史记忆点：</span>{{ icebreakerResult.memoryHook }}
+                <span class="font-semibold">翻出的历史记忆点（已引用 {{ icebreakerResult.usedConfirmedMemoriesCount || 0 }} 条已确认记忆）：</span>{{ icebreakerResult.memoryHook }}
               </div>
               <div v-for="(opt, oIdx) in (icebreakerResult.options || [])" :key="oIdx" class="rounded-lg bg-white border border-[var(--app-border,#e5e7eb)] p-2.5 flex flex-col gap-1.5">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-semibold">{{ opt.title }}</span>
-                  <button type="button" class="px-2 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="copyText(opt.text, `ice-${oIdx}`)">
-                    {{ copiedKey === `ice-${oIdx}` ? '已复制 ✓' : '复制全部' }}
-                  </button>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10px] hover:border-[#07c160]" @click="logIcebreakerSent(opt)">
+                      标记已发送
+                    </button>
+                    <button type="button" class="px-2 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="copyText(opt.text, `ice-${oIdx}`)">
+                      {{ copiedKey === `ice-${oIdx}` ? '已复制 ✓' : '复制全部' }}
+                    </button>
+                  </div>
+                </div>
+                <div v-if="opt.parts && (opt.parts.fact || opt.parts.calc || opt.parts.value || opt.parts.retreat)" class="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[10.5px] bg-amber-50/50 p-2 rounded border border-amber-100">
+                  <div v-if="opt.parts.fact"><span class="font-semibold text-amber-900">① 事实：</span>{{ opt.parts.fact }}</div>
+                  <div v-if="opt.parts.calc"><span class="font-semibold text-amber-900">② 算账：</span>{{ opt.parts.calc }}</div>
+                  <div v-if="opt.parts.value"><span class="font-semibold text-amber-900">③ 轻价值：</span>{{ opt.parts.value }}</div>
+                  <div v-if="opt.parts.retreat"><span class="font-semibold text-amber-900">④ 退让：</span>{{ opt.parts.retreat }}</div>
                 </div>
                 <div v-for="(b, bIdx) in (opt.bubbles || [])" :key="bIdx" class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#95ec69]/25 text-xs">
                   <span class="flex-1">{{ b }}</span>
@@ -768,16 +1148,53 @@ const resetRightWidth = () => {
 onBeforeUnmount(() => { if (dragCleanup) dragCleanup() })
 
 // 核心状态
-const activeTab = ref('followup')
+const activeTab = ref('nba')
+const nbaMode = ref('cards')
+const poolsSubMode = ref('pools')
 const followupSubTab = ref('need_reply')
+const isFullWidthTab = computed(() => ['knowledge', 'assets', 'review'].includes(activeTab.value))
 const globalNotice = ref('')
 const globalError = ref('')
 const copiedKey = ref('')
 
 const loadingQueue = ref(false)
+const loadingNba = ref(false)
 const loadingSilent = ref(false)
 const loadingWorkspace = ref(false)
-const loadingAny = computed(() => loadingQueue.value || loadingSilent.value || loadingWorkspace.value)
+const loadingAny = computed(() => loadingQueue.value || loadingNba.value || loadingSilent.value || loadingWorkspace.value)
+
+// 今日作战台 NBA
+const nbaCards = ref([])
+const nbaRedlineCount = computed(() => nbaCards.value.filter((c) => Boolean(c.handoffPack)).length)
+const rejectReasons = ref([
+  { id: 'wrong_person', label: '找错人/非客户' },
+  { id: 'wrong_timing', label: '时机不对' },
+  { id: 'too_pushy', label: '太硬广/推销感重' },
+  { id: 'already_handled', label: '线下已沟通过' },
+])
+const rejectingUsername = ref('')
+
+// 五类记忆库
+const customerMemories = ref([])
+const memoryFilterTab = ref('pending_confirm')
+const extractingMemories = ref(false)
+const manualMemoryForm = ref({ category: 'fact', content: '', targetDate: '' })
+const pendingMemories = computed(() => customerMemories.value.filter((m) => m.status === 'pending_confirm'))
+const confirmedMemories = computed(() => customerMemories.value.filter((m) => m.status === 'confirmed'))
+const visibleMemories = computed(() => (memoryFilterTab.value === 'pending_confirm' ? pendingMemories.value : confirmedMemories.value))
+
+// 内容资产库
+const contentAssets = ref([])
+const assetChannelFilter = ref('')
+const assetForm = ref({ title: '', body: '', channel: '1v1', stage: '' })
+const filteredAssets = computed(() => {
+  if (!assetChannelFilter.value) return contentAssets.value
+  return contentAssets.value.filter((a) => a.channel === assetChannelFilter.value)
+})
+
+// 周复盘
+const weeklyReview = ref(null)
+const reviewDays = ref(7)
 
 // 防漏数据
 const queueSummary = ref({ needReplyCount: 0, needNudgeCount: 0, pendingPromiseCount: 0, activePromiseCount: 0 })
@@ -837,10 +1254,11 @@ const extractSelectedUsernames = ref([])
 const extractingPlaybook = ref(false)
 
 const mainTabs = computed(() => [
-  { id: 'followup', label: '今日防漏', badge: Number(queueSummary.value.needReplyCount || 0) },
-  { id: 'silent', label: '沉默雷达', badge: silentItems.value.length, badgeClass: 'bg-amber-100 text-amber-800' },
-  { id: 'pools', label: '7大客户池 & 画像', badge: mergedCustomers.value.length, badgeClass: 'bg-emerald-100 text-emerald-700' },
+  { id: 'nba', label: '今日作战台', badge: nbaCards.value.length || Number(queueSummary.value.needReplyCount || 0) },
+  { id: 'pools', label: '7大池 & 沉默雷达', badge: mergedCustomers.value.length, badgeClass: 'bg-emerald-100 text-emerald-700' },
+  { id: 'assets', label: '内容资产库', badge: contentAssets.value.length, badgeClass: 'bg-blue-100 text-blue-700' },
   { id: 'knowledge', label: '知识库 & 红线', badge: knowledgeBases.value.length, badgeClass: 'bg-gray-200 text-gray-700' },
+  { id: 'review', label: '周复盘', badge: Number(weeklyReview.value?.metrics?.sentCount || 0), badgeClass: 'bg-indigo-100 text-indigo-700' },
 ])
 
 const mergedCustomers = computed(() => {
@@ -898,6 +1316,25 @@ const personaCardSections = computed(() => {
 const poolLabel = (id) => customerPools.value.find((p) => p.id === id)?.label || '培育池'
 const stageLabel = (id) => journeyStages.value.find((s) => s.id === id)?.label || '新加破冰'
 
+const memoryCatLabel = (cat) => ({
+  fact: '硬事实',
+  concern: '顾虑痛点',
+  promise: '历史承诺',
+  time_anchor: '时间锚',
+  taboo: '否定偏好',
+}[cat] || cat)
+
+const memoryCatBadge = (cat) => ({
+  fact: 'bg-emerald-100 text-emerald-800',
+  concern: 'bg-amber-100 text-amber-800',
+  promise: 'bg-indigo-100 text-indigo-800',
+  time_anchor: 'bg-blue-100 text-blue-800',
+  taboo: 'bg-rose-100 text-rose-700',
+}[cat] || 'bg-gray-100 text-gray-700')
+
+const rejectReasonLabel = (id) => rejectReasons.value.find((r) => r.id === id)?.label || id
+const outcomeLabel = (o) => ({ sent: '已发送', replied: '客户已回', progressed: '阶段推进', rejected: '已驳回' }[o] || o)
+
 const flashNotice = (msg) => {
   globalError.value = ''
   globalNotice.value = msg
@@ -924,6 +1361,7 @@ const loadWorkspace = async () => {
     ])
     customerPools.value = ws?.pools || []
     journeyStages.value = ws?.stages || []
+    if (Array.isArray(ws?.rejectReasons) && ws.rejectReasons.length) rejectReasons.value = ws.rejectReasons
     poolCounts.value = ws?.poolCounts || {}
     stageCounts.value = ws?.stageCounts || {}
     upcomingMilestones.value = ws?.upcomingMilestones || []
@@ -970,22 +1408,78 @@ const loadSilentRadar = async () => {
   }
 }
 
+const loadTodayNba = async () => {
+  if (!selectedAccount.value) return
+  loadingNba.value = true
+  try {
+    const resp = await api.getCrmTodayNba(selectedAccount.value, 80)
+    nbaCards.value = resp?.cards || []
+  } catch (e) {
+    globalError.value = e?.message || '加载今日作战台失败'
+  } finally {
+    loadingNba.value = false
+  }
+}
+
+const loadContentAssets = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.listCrmContentAssets({ account: selectedAccount.value })
+    contentAssets.value = resp?.assets || []
+  } catch {}
+}
+
+const loadWeeklyReview = async () => {
+  if (!selectedAccount.value) return
+  try {
+    weeklyReview.value = await api.getCrmWeeklyReview(selectedAccount.value, reviewDays.value)
+  } catch {}
+}
+
+const loadCustomerMemories = async (username) => {
+  if (!selectedAccount.value || !username) {
+    customerMemories.value = []
+    return
+  }
+  try {
+    const resp = await api.listCrmMemories({ account: selectedAccount.value, username })
+    customerMemories.value = resp?.memories || []
+    if (pendingMemories.value.length > 0) memoryFilterTab.value = 'pending_confirm'
+    else memoryFilterTab.value = 'confirmed'
+  } catch {
+    customerMemories.value = []
+  }
+}
+
 const changeSilentDays = (d) => {
   silentMinDays.value = d
   void loadSilentRadar()
 }
 
+const switchPoolsToSilent = () => {
+  poolsSubMode.value = 'silent'
+  if (!silentItems.value.length) void loadSilentRadar()
+}
+
+const changeReviewDays = (d) => {
+  reviewDays.value = d
+  void loadWeeklyReview()
+}
+
 const switchTab = (tabId) => {
   activeTab.value = tabId
-  if (tabId === 'silent' && !silentItems.value.length) void loadSilentRadar()
+  if (tabId === 'nba' && !nbaCards.value.length) void loadTodayNba()
+  if (tabId === 'pools' && poolsSubMode.value === 'silent' && !silentItems.value.length) void loadSilentRadar()
+  if (tabId === 'assets') void loadContentAssets()
+  if (tabId === 'review') void loadWeeklyReview()
   if (tabId === 'knowledge' && activeKbId.value && kbSubView.value === 'base') void loadKbChunks(activeKbId.value)
 }
 
 const refreshAll = async () => {
   globalError.value = ''
   await chatAccounts.ensureLoaded()
-  await Promise.all([loadWorkspace(), loadQueue()])
-  if (activeTab.value === 'silent') await loadSilentRadar()
+  await Promise.all([loadWorkspace(), loadTodayNba(), loadQueue(), loadContentAssets(), loadWeeklyReview()])
+  if (activeTab.value === 'pools' && poolsSubMode.value === 'silent') await loadSilentRadar()
 }
 
 // 选中客户并加载其 CRM 档案 + 人物画像
@@ -998,6 +1492,7 @@ const selectCustomer = async (item) => {
     avatar: String(item?.avatar || ''),
   }
   icebreakerResult.value = null
+  void loadCustomerMemories(u)
   const existingCrm = crmContacts.value.find((c) => c.username === u)
   crmForm.value = {
     pool: existingCrm?.pool || item?.pool || 'nurture',
@@ -1052,8 +1547,205 @@ const quickMoveToPool = async (item, pool) => {
       avatar: item.avatar || '',
       pool,
     })
-    await Promise.all([loadWorkspace(), loadSilentRadar()])
-    flashNotice(`已将「${item.displayName}」移入${poolLabel(pool)}`)
+    await Promise.all([loadWorkspace(), loadTodayNba(), loadSilentRadar()])
+    flashNotice(`已将「${item.displayName}」移入${poolLabel(pool)}（已自动屏蔽营销推荐）`)
+  } catch {}
+}
+
+// NBA 快捷动作：稍后 / 驳回 / 标记已发
+const snoozeCard = async (card, days = 7) => {
+  if (!selectedAccount.value) return
+  try {
+    await api.snoozeCrmContact(card.username, { account: selectedAccount.value, days, reason: `用户设置稍后${days}天提醒` })
+    await loadTodayNba()
+    flashNotice(`已将「${card.displayName}」静默 ${days} 天`)
+  } catch (e) {
+    globalError.value = e?.message || '设置冷却失败'
+  }
+}
+
+const openRejectPopover = (card) => {
+  rejectingUsername.value = rejectingUsername.value === card.username ? '' : card.username
+}
+
+const submitRejectNba = async (card, reasonId) => {
+  if (!selectedAccount.value) return
+  try {
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: card.username,
+      display_name: card.displayName,
+      channel: '1v1',
+      action_type: 'nba_recommend',
+      content_snapshot: card.whyNow || '',
+      outcome: 'rejected',
+      reject_reason: reasonId,
+      redline_hit: Boolean(card.handoffPack),
+    })
+    await api.snoozeCrmContact(card.username, { account: selectedAccount.value, days: 3, reason: `驳回:${reasonId}` })
+    rejectingUsername.value = ''
+    await Promise.all([loadTodayNba(), loadWeeklyReview()])
+    flashNotice(`已记录驳回原因「${rejectReasonLabel(reasonId)}」并计入周复盘`)
+  } catch (e) {
+    globalError.value = e?.message || '驳回失败'
+  }
+}
+
+const markNbaSent = async (card) => {
+  if (!selectedAccount.value) return
+  try {
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: card.username,
+      display_name: card.displayName,
+      channel: '1v1',
+      action_type: 'nba_touch',
+      content_snapshot: card.whyNow || '',
+      outcome: 'sent',
+      redline_hit: Boolean(card.handoffPack),
+    })
+    await Promise.all([loadTodayNba(), loadWeeklyReview()])
+    flashNotice(`已记录对「${card.displayName}」的人工发送，已更新 7 天频控与周复盘`)
+  } catch (e) {
+    globalError.value = e?.message || '记录发送失败'
+  }
+}
+
+// 五类记忆操作
+const runExtractMemories = async () => {
+  if (!activeCustomer.value || extractingMemories.value) return
+  extractingMemories.value = true
+  globalError.value = ''
+  try {
+    const resp = await api.extractCrmMemories(activeCustomer.value.username, {
+      account: selectedAccount.value,
+      display_name: activeCustomer.value.displayName,
+      max_messages: 1000,
+    })
+    await loadCustomerMemories(activeCustomer.value.username)
+    const cnt = (resp?.extracted || []).length
+    flashNotice(cnt > 0 ? `全量扫描 ${resp?.scannedMessages || 0} 条记录，抽出 ${cnt} 条候选记忆进入待确认区` : '未发现新的五类候选记忆')
+  } catch (e) {
+    globalError.value = e?.data?.detail || e?.message || '抽取五类记忆失败'
+  } finally {
+    extractingMemories.value = false
+  }
+}
+
+const submitManualMemory = async () => {
+  if (!activeCustomer.value || !manualMemoryForm.value.content.trim()) return
+  try {
+    await api.createCrmMemory({
+      account: selectedAccount.value,
+      username: activeCustomer.value.username,
+      category: manualMemoryForm.value.category,
+      content: manualMemoryForm.value.content.trim(),
+      target_date: manualMemoryForm.value.category === 'time_anchor' ? manualMemoryForm.value.targetDate : '',
+      status: 'confirmed',
+    })
+    manualMemoryForm.value.content = ''
+    manualMemoryForm.value.targetDate = ''
+    await loadCustomerMemories(activeCustomer.value.username)
+    memoryFilterTab.value = 'confirmed'
+    flashNotice('已直接录入已确认记忆库')
+  } catch (e) {
+    globalError.value = e?.message || '录入记忆失败'
+  }
+}
+
+const setMemoryStatus = async (memoryId, status) => {
+  try {
+    await api.updateCrmMemory(memoryId, { status })
+    if (activeCustomer.value) await loadCustomerMemories(activeCustomer.value.username)
+    flashNotice(status === 'confirmed' ? '已确认入档，后续破冰与帮我回将自动引用' : '已驳回该条候选记忆')
+  } catch {}
+}
+
+const removeMemory = async (memoryId) => {
+  try {
+    await api.deleteCrmMemory(memoryId)
+    if (activeCustomer.value) await loadCustomerMemories(activeCustomer.value.username)
+  } catch {}
+}
+
+const logIcebreakerSent = async (opt) => {
+  if (!activeCustomer.value || !selectedAccount.value) return
+  try {
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: activeCustomer.value.username,
+      display_name: activeCustomer.value.displayName,
+      channel: '1v1',
+      action_type: 'icebreaker',
+      content_snapshot: String(opt?.text || '').slice(0, 240),
+      outcome: 'sent',
+    })
+    await Promise.all([loadTodayNba(), loadWeeklyReview()])
+    flashNotice('已记录四零件破冰人工发送，并计入周复盘')
+  } catch {}
+}
+
+// 内容资产库 & 周复盘操作
+const submitContentAsset = async () => {
+  if (!selectedAccount.value || !assetForm.value.title.trim() || !assetForm.value.body.trim()) return
+  try {
+    await api.createCrmContentAsset({
+      account: selectedAccount.value,
+      title: assetForm.value.title.trim(),
+      body: assetForm.value.body.trim(),
+      channel: assetForm.value.channel,
+      stage: assetForm.value.stage,
+    })
+    assetForm.value.title = ''
+    assetForm.value.body = ''
+    await loadContentAssets()
+    flashNotice('内容资产已入库')
+  } catch (e) {
+    globalError.value = e?.message || '保存资产失败'
+  }
+}
+
+const copyAsset = async (asset) => {
+  await copyText(asset.body, `asset-${asset.id}`)
+  if (selectedAccount.value && activeCustomer.value?.username) {
+    try {
+      await api.recordCrmTouchLog({
+        account: selectedAccount.value,
+        username: activeCustomer.value.username,
+        display_name: activeCustomer.value.displayName,
+        channel: asset.channel || '1v1',
+        action_type: 'content_asset',
+        content_snapshot: asset.title,
+        asset_id: asset.id,
+        outcome: 'sent',
+      })
+      await Promise.all([loadContentAssets(), loadWeeklyReview()])
+    } catch {}
+  }
+}
+
+const removeAsset = async (assetId) => {
+  try {
+    await api.deleteCrmContentAsset(assetId)
+    await loadContentAssets()
+  } catch {}
+}
+
+const quickLogOutcome = async (lg, outcome) => {
+  if (!selectedAccount.value) return
+  try {
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: lg.username,
+      display_name: lg.displayName,
+      channel: lg.channel || '1v1',
+      action_type: lg.actionType || 'followup',
+      content_snapshot: lg.contentSnapshot || '',
+      asset_id: lg.assetId || '',
+      outcome,
+    })
+    await Promise.all([loadWeeklyReview(), loadContentAssets()])
+    flashNotice(`已回填「${lg.displayName || lg.username}」为${outcomeLabel(outcome)}`)
   } catch {}
 }
 
@@ -1303,8 +1995,15 @@ watch(contactModalKw, () => {
 
 const applyRouteQuery = async () => {
   const qTab = String(route.query?.tab || '').trim()
-  if (['followup', 'silent', 'pools', 'knowledge'].includes(qTab)) {
+  if (['nba', 'pools', 'assets', 'knowledge', 'review'].includes(qTab)) {
     activeTab.value = qTab
+  } else if (qTab === 'followup') {
+    activeTab.value = 'nba'
+    nbaMode.value = 'queue'
+  } else if (qTab === 'silent') {
+    activeTab.value = 'pools'
+    poolsSubMode.value = 'silent'
+    if (!silentItems.value.length) void loadSilentRadar()
   }
   const qUser = String(route.query?.username || '').trim()
   if (qUser && selectedAccount.value) {
@@ -1319,7 +2018,7 @@ const applyRouteQuery = async () => {
     }
     await selectCustomer({ username: qUser, displayName: qName, avatar: qAvatar })
   } else if (!activeCustomer.value) {
-    const first = needReply.value[0] || needNudge.value[0] || mergedCustomers.value[0]
+    const first = nbaCards.value[0] || needReply.value[0] || needNudge.value[0] || mergedCustomers.value[0]
     if (first) await selectCustomer(first)
   }
 }
