@@ -569,6 +569,27 @@ class DeepAgentRuntime(ParallelAnalysis):
                 raise ValueError('只能恢复最新未完成任务')
             if run['status'] in ('running', 'queued'):
                 return run
+            # 重试时同步当前选中的最新模型配置（若用户在底部或设置里更换了模型，重试立即使用新模型而非死磕旧失败模型）
+            try:
+                from .model_selection import selected_model
+                choice = selected_model(self.store)
+                if choice and choice.get('profile_id'):
+                    fresh_profile = self.ai.models.resolve_turn(
+                        choice['profile_id'],
+                        choice.get('model_id', ''),
+                        choice.get('reasoning_effort'),
+                        choice.get('thinking_mode'),
+                        choice.get('thinking_budget'),
+                    )
+                    fresh_vision = fresh_profile if fresh_profile.get('vision') else {}
+                    self.update(
+                        id,
+                        profile=public_profile(fresh_profile),
+                        vision=public_profile(fresh_vision) if fresh_vision else {},
+                        input_budget=input_limit(fresh_profile),
+                    )
+            except Exception:
+                pass
             if run.get('subtask_plan_version', 0) < REVISION:
                 # 旧批量任务主动继续时换执行版本；只复用原文，不重放旧委派和发现。
                 self.workspace.put(id, run['version'], 'query:next_filters', 'deep_query_snapshot',
