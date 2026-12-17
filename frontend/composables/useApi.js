@@ -1537,6 +1537,24 @@ export const useApi = () => {
     const q = account ? `?account=${encodeURIComponent(account)}` : ''
     return await request(`/chat/trash/${encodeURIComponent(username)}${q}`, { method: 'DELETE' })
   }
+  const getCrmJourneySops = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/crm/journey-sops${q}`)
+  }
+  const saveCrmJourneySops = async (payload = {}) => {
+    return await request('/crm/journey-sops', { method: 'PUT', body: payload })
+  }
+  const completeCrmJourneyStep = async (payload = {}) => {
+    return await request('/crm/journey-steps/complete', { method: 'POST', body: payload })
+  }
+  const getCrmCalendar = async (account = '', year = 0, month = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (year) p.set('year', String(year))
+    if (month) p.set('month', String(month))
+    const qs = p.toString()
+    return await request(`/crm/calendar${qs ? `?${qs}` : ''}`)
+  }
 
 
   return {
@@ -1717,5 +1735,9 @@ export const useApi = () => {
     trashChatSession,
     restoreChatTrash,
     purgeChatTrash,
+    getCrmJourneySops,
+    saveCrmJourneySops,
+    completeCrmJourneyStep,
+    getCrmCalendar,
   }
 }

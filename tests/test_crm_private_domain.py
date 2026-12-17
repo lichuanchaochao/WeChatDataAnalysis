@@ -332,3 +332,98 @@ def test_p0_opencode_session_header_and_chat_trash_lifecycle(tmp_path: Path) -> 
     assert purge_trash_item("wxid_me", "u_bye", root=tmp_path) is True
     assert len(list_trash_items("wxid_me", root=tmp_path)) == 0
     assert "u_bye" in get_hidden_session_usernames("wxid_me", root=tmp_path)
+
+
+def test_p0_journey_sops_due_tasks_and_operation_calendar(tmp_path: Path) -> None:
+    from datetime import datetime
+    from wechat_decrypt_tool.api import app
+    from wechat_decrypt_tool.crm_store import (
+        complete_journey_step,
+        compute_journey_due_tasks,
+        compute_operation_calendar,
+        get_journey_sops,
+        list_completed_journey_steps,
+        save_journey_sops,
+    )
+
+    paths = {getattr(r, "path", "") for r in app.routes}
+    assert "/api/crm/journey-sops" in paths
+    assert "/api/crm/journey-steps/complete" in paths
+    assert "/api/crm/calendar" in paths
+
+    # 1. 默认旅途 SOP 模板与自定义保存
+    default_sops = get_journey_sops("wxid_me", root=tmp_path)
+    assert "new_icebreak" in default_sops
+    assert len(default_sops["new_icebreak"]) >= 2
+
+    saved_sops = save_journey_sops(
+        "wxid_me",
+        {
+            "new_icebreak": [
+                {"id": "s0", "dayOffset": 0, "title": "首日问候", "content": "您好，发您一份资料"},
+                {"id": "s3", "dayOffset": 3, "title": "3天后案例", "content": "分享一个同户型案例"},
+            ]
+        },
+        root=tmp_path,
+    )
+    assert len(saved_sops["new_icebreak"]) == 2
+    assert saved_sops["new_icebreak"][0]["title"] == "首日问候"
+
+    # 2. 建档 2 个客户：一个培育池（应触发），一个勿扰池（必须硬隔离不触发）
+    base_ts = int(datetime(2026, 12, 10, 10, 0, 0).timestamp())
+    now_ts = int(datetime(2026, 12, 12, 10, 0, 0).timestamp())  # 进入阶段后第 2 天 -> s0(D+0) 到期，s3(D+3) 在 12-13 到期
+    c1 = upsert_crm_contact(
+        "wxid_me",
+        "wxid_cust1",
+        display_name="张姐",
+        pool="nurture",
+        journey_stage="new_icebreak",
+        milestone_text="交房验房",
+        milestone_date="2026-12-20",
+        root=tmp_path,
+    )
+    assert c1["stageEnteredAt"] > 0
+
+    upsert_crm_contact(
+        "wxid_me",
+        "wxid_dnd",
+        display_name="勿扰老王",
+        pool="dnd",
+        journey_stage="new_icebreak",
+        root=tmp_path,
+    )
+
+    # 调整 stage_entered_at 为 base_ts 以便确定性验证到期计算
+    from wechat_decrypt_tool.crm_store import _connect
+    with _connect(tmp_path) as conn:
+        conn.execute(
+            "UPDATE crm_contacts SET stage_entered_at = ? WHERE account = ? AND username IN (?, ?)",
+            (base_ts, "wxid_me", "wxid_cust1", "wxid_dnd"),
+        )
+        conn.commit()
+
+    due = compute_journey_due_tasks("wxid_me", now_ts=now_ts, root=tmp_path)
+    assert len(due) == 1
+    assert due[0]["username"] == "wxid_cust1"
+    assert due[0]["stepId"] == "s0"
+
+    # 3. 标记 s0 完成 -> s0 不再出现，已完列表包含 s0
+    complete_journey_step("wxid_me", "wxid_cust1", "new_icebreak", "s0", now_ts=now_ts, root=tmp_path)
+    done_keys = list_completed_journey_steps("wxid_me", root=tmp_path)
+    assert ("wxid_cust1", "new_icebreak", "s0") in done_keys
+    assert compute_journey_due_tasks("wxid_me", now_ts=now_ts, root=tmp_path) == []
+
+    # 4. 运营日历应聚合 2026-12-13 的 s3 旅途步骤 + 2026-12-20 的关键日子 + 承诺
+    cal = compute_operation_calendar(
+        "wxid_me",
+        year=2026,
+        month=12,
+        promises=[{"username": "wxid_cust1", "displayName": "张姐", "status": "active", "dueText": "2026-12-15", "content": "发报价单"}],
+        root=tmp_path,
+    )
+    assert cal["year"] == 2026 and cal["month"] == 12
+    ev_by_date = cal["eventsByDate"]
+    assert any(e["type"] == "journey_sop" and e["stepId"] == "s3" for e in ev_by_date.get("2026-12-13", []))
+    assert any(e["type"] == "milestone" and "交房验房" in e["title"] for e in ev_by_date.get("2026-12-20", []))
+    assert any(e["type"] == "promise" and "发报价单" in e["title"] for e in ev_by_date.get("2026-12-15", []))
+

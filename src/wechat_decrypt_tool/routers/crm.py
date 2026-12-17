@@ -23,6 +23,9 @@ from ..crm_store import (
     batch_assign_pool,
     batch_delete_crm_contacts,
     bucket_silent_days,
+    complete_journey_step,
+    compute_journey_due_tasks,
+    compute_operation_calendar,
     compute_weekly_review,
     create_content_asset,
     delete_content_asset,
@@ -32,14 +35,17 @@ from ..crm_store import (
     get_crm_contact,
     get_crm_contacts_map,
     get_guardrails,
+    get_journey_sops,
     get_recent_touch_counts,
     get_silent_rules,
     is_non_customer_account,
+    list_completed_journey_steps,
     list_content_assets,
     list_crm_contacts,
     list_memories,
     record_touch_log,
     save_guardrails,
+    save_journey_sops,
     save_silent_rules,
     score_nba_candidate,
     set_contact_snooze,
@@ -84,6 +90,18 @@ class SilentRulesUpdateRequest(BaseModel):
     account: Optional[str] = None
     master_enabled: bool = True
     rules: list[dict[str, Any]]
+
+
+class JourneySopsUpdateRequest(BaseModel):
+    account: Optional[str] = None
+    sops: dict[str, list[dict[str, Any]]]
+
+
+class CompleteJourneyStepRequest(BaseModel):
+    account: Optional[str] = None
+    username: str
+    stage: str
+    step_id: str
 
 
 class SnoozeContactRequest(BaseModel):
@@ -229,10 +247,42 @@ def _scan_today_nba_sync(
         if card is not None:
             cards.append(card)
 
+    # 合并今日到期的「客户旅途 SOP」任务（优先级 86，仅次于红线人工接管与真漏待回；若同一客户已有更高优卡片则附上 sopStep 提示）
+    due_sops = compute_journey_due_tasks(acc, now_ts=now_ts)
+    card_by_user = {c["username"]: c for c in cards}
+    for task in due_sops:
+        uname = task["username"]
+        existing_card = card_by_user.get(uname)
+        if existing_card is not None:
+            existing_card["sopStep"] = task
+            continue
+        overdue_txt = f"（已逾期 {task['overdueDays']} 天）" if task["overdueDays"] > 0 else "（今日到期）"
+        new_card = {
+            "username": uname,
+            "displayName": task["displayName"],
+            "avatar": task["avatar"],
+            "pool": task["pool"],
+            "journeyStage": task["journeyStage"],
+            "score": 86,
+            "category": "journey_sop",
+            "priorityTag": f"旅途 · {task['stepTitle'][:10]}",
+            "whyNow": f"旅途 SOP 到期{overdue_txt}：{task['stepTitle']}",
+            "suggestedAction": task["content"] or "点击右侧查看对话并发送本阶段跟进内容",
+            "evidenceRef": {"quote": task["content"][:160], "anchorId": "", "msgTime": now_ts},
+            "forbiddenHints": ["禁用「在吗/忙吗/考虑得怎么样/有优惠」"],
+            "handoffPack": None,
+            "sopStep": task,
+            "confidence": "high",
+            "aiNotice": "旅途 SOP 到期 · 建议人工确认后发送（未发送）",
+        }
+        cards.append(new_card)
+        card_by_user[uname] = new_card
+
     cards.sort(key=lambda x: (-int(x["score"]), -int((x.get("evidenceRef") or {}).get("msgTime") or 0)))
     handoff_count = sum(1 for x in cards if x["category"] == "handoff")
     anchor_count = sum(1 for x in cards if x["category"] == "time_anchor")
     reply_count = sum(1 for x in cards if x["category"] == "need_reply")
+    sop_count = sum(1 for x in cards if x["category"] == "journey_sop")
 
     return {
         "status": "success",
@@ -242,11 +292,12 @@ def _scan_today_nba_sync(
             "handoffCount": handoff_count,
             "needReplyCount": reply_count,
             "timeAnchorCount": anchor_count,
+            "journeySopCount": sop_count,
             "isolatedCount": isolated_count,
             "snoozedCount": snoozed_count,
         },
         "rejectReasons": REJECT_REASONS,
-        "cards": cards[:40],
+        "cards": cards[:50],
     }
 
 
@@ -397,6 +448,8 @@ def api_get_crm_workspace(account: Optional[str] = None):
         "stageCounts": stage_counts,
         "upcomingMilestones": upcoming_milestones[:20],
         "contacts": contacts,
+        "journeySops": get_journey_sops(acc),
+        "completedJourneySteps": [f"{u}|{st}|{sid}" for (u, st, sid) in list_completed_journey_steps(acc)],
         "guardrails": get_guardrails(acc),
     }
 
@@ -436,6 +489,7 @@ def api_upsert_crm_contact(username: str, req: UpsertCrmContactRequest):
         next_touch_at=req.next_touch_at,
         last_touch_at=req.last_touch_at,
     )
+    _invalidate_nba_cache(acc)
     return {"status": "success", "contact": item}
 
 
@@ -464,6 +518,7 @@ def api_delete_crm_contact(
 ):
     acc = _resolve_account_dir(account).name
     delete_crm_contact(acc, username, clear_memories=clear_memories)
+    _invalidate_nba_cache(acc)
     return {"status": "success", "deleted": True, "username": username}
 
 
@@ -485,6 +540,46 @@ def api_save_silent_rules(req: SilentRulesUpdateRequest):
     acc = _resolve_account_dir(req.account).name
     saved = save_silent_rules(acc, master_enabled=req.master_enabled, rules=req.rules)
     return {"status": "success", "config": saved}
+
+
+@router.get("/journey-sops", summary="获取各客户旅途阶段的自动化跟进 SOP 模板")
+def api_get_journey_sops(account: Optional[str] = None):
+    acc = _resolve_account_dir(account).name
+    return {"status": "success", "account": acc, "sops": get_journey_sops(acc)}
+
+
+@router.put("/journey-sops", summary="保存各客户旅途阶段的跟进 SOP 模板")
+def api_save_journey_sops(req: JourneySopsUpdateRequest):
+    acc = _resolve_account_dir(req.account).name
+    saved = save_journey_sops(acc, req.sops)
+    _invalidate_nba_cache(acc)
+    return {"status": "success", "account": acc, "sops": saved}
+
+
+@router.post("/journey-steps/complete", summary="标记客户某条旅途 SOP 步骤已完成，自动推进到下一步")
+def api_complete_journey_step(req: CompleteJourneyStepRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        done = complete_journey_step(acc, req.username, req.stage, req.step_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _invalidate_nba_cache(acc)
+    return {"status": "success", "completed": done}
+
+
+@router.get("/calendar", summary="私域运营日历（按自然月聚合旅途SOP到期、关键日子与承诺）")
+def api_get_operation_calendar(
+    account: Optional[str] = None,
+    year: int = Query(default=0),
+    month: int = Query(default=0),
+):
+    acc = _resolve_account_dir(account).name
+    now_dt = datetime.now()
+    y = year if 2020 <= year <= 2100 else now_dt.year
+    m = month if 1 <= month <= 12 else now_dt.month
+    promises = list_promises(acc)
+    data = compute_operation_calendar(acc, year=y, month=m, promises=promises)
+    return {"status": "success", "account": acc, **data}
 
 
 # ==================== 五类结构化记忆库 API ====================

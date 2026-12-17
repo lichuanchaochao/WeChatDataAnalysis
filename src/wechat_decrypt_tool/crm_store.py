@@ -208,12 +208,64 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             rules_json TEXT NOT NULL DEFAULT '[]',
             updated_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS crm_journey_sops (
+            account TEXT PRIMARY KEY,
+            sops_json TEXT NOT NULL DEFAULT '{}',
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS crm_journey_completions (
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            stage TEXT NOT NULL,
+            step_id TEXT NOT NULL,
+            completed_at INTEGER NOT NULL,
+            PRIMARY KEY (account, username, stage, step_id)
+        );
         """
     )
     # 增量迁移：为 crm_guardrails 补充自定义分层提示词字段
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(crm_guardrails)").fetchall()}
     if "classify_prompt" not in cols:
         conn.execute("ALTER TABLE crm_guardrails ADD COLUMN classify_prompt TEXT NOT NULL DEFAULT ''")
+    # 增量迁移：为 crm_contacts 补充 stage_entered_at（进入当前旅途阶段的时间戳，用于自动计算第 N 天 SOP）
+    c_cols = {r["name"] for r in conn.execute("PRAGMA table_info(crm_contacts)").fetchall()}
+    if "stage_entered_at" not in c_cols:
+        conn.execute("ALTER TABLE crm_contacts ADD COLUMN stage_entered_at INTEGER NOT NULL DEFAULT 0")
+
+
+DEFAULT_JOURNEY_SOPS: dict[str, list[dict[str, Any]]] = {
+    "new_icebreak": [
+        {"id": "ni_d0", "dayOffset": 0, "title": "D0 欢迎与轻破冰", "channel": "1v1", "content": "您好，刚通过好友先打个招呼，后续有需要随时找我，不打扰您。"},
+        {"id": "ni_d1", "dayOffset": 1, "title": "D1 送一份避坑清单", "channel": "1v1", "content": "顺手发您一份我们整理的常见避坑清单，哪怕暂时用不上留着参考也挺省心。"},
+        {"id": "ni_d3", "dayOffset": 3, "title": "D3 同类客户真实案例", "channel": "1v1", "content": "想起您之前关注的方向，刚好有个同情况的落地案例发您看下效果。"},
+        {"id": "ni_d7", "dayOffset": 7, "title": "D7 温和摸底需求", "channel": "1v1", "content": "您这边目前大概计划什么时间推进？我提前帮您留个时间线，不着急定。"},
+    ],
+    "diagnose": [
+        {"id": "dg_d1", "dayOffset": 1, "title": "D1 确认核心痛点", "channel": "1v1", "content": "把咱们上次聊的几个核心诉求帮您理了一下，您看还有没有漏掉的？"},
+        {"id": "dg_d3", "dayOffset": 3, "title": "D3 对应场景对比参考", "channel": "1v1", "content": "按您的情况挑了 2 套最稳妥的对比方案，先给您看个大概方向。"},
+        {"id": "dg_d7", "dayOffset": 7, "title": "D7 邀约详细方案/测算", "channel": "1v1", "content": "如果您方便的话，我这周帮您把具体方案和预算明细列出来？"},
+    ],
+    "quoted": [
+        {"id": "qt_d1", "dayOffset": 1, "title": "D1 报价拆解与答疑", "channel": "1v1", "content": "昨天的报价单您看有没有哪项不太清楚，我可以一项项帮您拆开讲。"},
+        {"id": "qt_d3", "dayOffset": 3, "title": "D3 化解顾虑/备选降阶", "channel": "1v1", "content": "如果预算或周期有顾虑，我们也可以先做轻量版把最关键的部分跑起来。"},
+        {"id": "qt_d7", "dayOffset": 7, "title": "D7 轻推进确认时间线", "channel": "1v1", "content": "不催您定，只是帮您看下排期节点，您大概打算这月还是下月启动？"},
+    ],
+    "closing": [
+        {"id": "cl_d1", "dayOffset": 1, "title": "D1 确认交付时间线", "channel": "1v1", "content": "把启动后的每一步交付节点发您确认下，确保咱们预期完全对齐。"},
+        {"id": "cl_d3", "dayOffset": 3, "title": "D3 敲定细节与签约", "channel": "1v1", "content": "合同和售后保障条款我都核对好了，您看什么时候方便最终确认下？"},
+    ],
+    "won": [
+        {"id": "wn_d7", "dayOffset": 7, "title": "D7 交付使用回访", "channel": "1v1", "content": "这周用下来体验怎么样？有任何不顺手的地方随时跟我说，我第一时间帮您处理。"},
+        {"id": "wn_d30", "dayOffset": 30, "title": "D30 满月效果关怀", "channel": "1v1", "content": "转眼满一个月啦，顺口问下目前效果还满意吗？有新需求随时喊我。"},
+        {"id": "wn_d90", "dayOffset": 90, "title": "D90 老客复购/转介绍", "channel": "1v1", "content": "最近刚好上了老客专属升级权益，顺便问下身边有朋友需要的话也可以帮着引荐下。"},
+    ],
+    "dormant": [
+        {"id": "dm_d1", "dayOffset": 1, "title": "D1 四零件记忆破冰", "channel": "1v1", "content": "（建议点中栏「生成四零件破冰」，结合历史细节+算日子+轻价值+退让句发送）"},
+        {"id": "dm_d7", "dayOffset": 7, "title": "D7 轻价值资料二次触达", "channel": "1v1", "content": "整理了一份最新行业参考资料发您留存，不用回复，需要时随时找我。"},
+    ],
+}
 
 
 DEFAULT_CLASSIFY_PROMPT = (
@@ -315,6 +367,7 @@ def _row_to_contact(row: sqlite3.Row, now_ts: int | None = None) -> dict[str, An
         "milestoneDaysLeft": _compute_milestone_days(m_date, now_ts=now_ts),
         "nextTouchAt": int(row["next_touch_at"] or 0),
         "lastTouchAt": int(row["last_touch_at"] or 0),
+        "stageEnteredAt": int(row["stage_entered_at"] or row["updated_at"] or 0) if "stage_entered_at" in row.keys() else int(row["updated_at"] or 0),
         "updatedAt": int(row["updated_at"] or 0),
     }
 
@@ -489,14 +542,17 @@ def upsert_crm_contact(
         next_m_date = str(milestone_date).strip()[:10] if milestone_date is not None else cur_dict.get("milestoneDate", "")
         next_nt = int(next_touch_at) if next_touch_at is not None else int(cur_dict.get("nextTouchAt", 0))
         next_lt = int(last_touch_at) if last_touch_at is not None else int(cur_dict.get("lastTouchAt", 0))
+        prev_stage = cur_dict.get("journeyStage")
+        prev_entered = int(cur_dict.get("stageEnteredAt") or 0)
+        next_entered = now if (not cur or prev_stage != next_stage or prev_entered <= 0) else prev_entered
 
         conn.execute(
             """
             INSERT INTO crm_contacts (
                 account, username, display_name, avatar, pool, journey_stage,
-                tags_json, milestone_text, milestone_date, next_touch_at, last_touch_at, updated_at
+                tags_json, milestone_text, milestone_date, next_touch_at, last_touch_at, stage_entered_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account, username) DO UPDATE SET
                 display_name=excluded.display_name,
                 avatar=excluded.avatar,
@@ -507,6 +563,7 @@ def upsert_crm_contact(
                 milestone_date=excluded.milestone_date,
                 next_touch_at=excluded.next_touch_at,
                 last_touch_at=excluded.last_touch_at,
+                stage_entered_at=excluded.stage_entered_at,
                 updated_at=excluded.updated_at
             """,
             (
@@ -521,6 +578,7 @@ def upsert_crm_contact(
                 next_m_date,
                 next_nt,
                 next_lt,
+                next_entered,
                 now,
             ),
         )
@@ -1419,3 +1477,273 @@ def split_into_human_bubbles(text: str, max_len: int = 34) -> list[str]:
     if len(bubbles) > 3:
         bubbles = bubbles[:2] + ["".join(bubbles[2:])]
     return bubbles
+
+
+# ==================== 客户旅途 SOP 引擎 & 私域运营日历 ====================
+
+def get_journey_sops(account: str, root: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    with _connect(root) as conn:
+        row = conn.execute("SELECT sops_json FROM crm_journey_sops WHERE account=?", (account,)).fetchone()
+    if not row:
+        return {k: [dict(s) for s in v] for k, v in DEFAULT_JOURNEY_SOPS.items()}
+    try:
+        parsed = json.loads(row["sops_json"] or "{}")
+        if not isinstance(parsed, dict):
+            parsed = {}
+    except Exception:
+        parsed = {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for st in JOURNEY_STAGES:
+        sid = st["id"]
+        raw_steps = parsed.get(sid)
+        if isinstance(raw_steps, list):
+            out[sid] = [dict(s) for s in raw_steps if isinstance(s, dict)]
+        else:
+            out[sid] = [dict(s) for s in DEFAULT_JOURNEY_SOPS.get(sid, [])]
+    return out
+
+
+def save_journey_sops(account: str, sops: dict[str, list[dict[str, Any]]], root: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+    now = int(time.time())
+    clean: dict[str, list[dict[str, Any]]] = {}
+    for st in JOURNEY_STAGES:
+        sid = st["id"]
+        raw = sops.get(sid) if isinstance(sops, dict) else None
+        if not isinstance(raw, list):
+            raw = DEFAULT_JOURNEY_SOPS.get(sid, [])
+        steps: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title:
+                continue
+            steps.append(
+                {
+                    "id": str(item.get("id") or f"{sid}_{idx}_{uuid.uuid4().hex[:6]}").strip()[:40],
+                    "dayOffset": max(0, int(item.get("dayOffset") or 0)),
+                    "title": title[:80],
+                    "channel": str(item.get("channel") or "1v1").strip() if str(item.get("channel") or "1v1") in {"1v1", "moments", "group"} else "1v1",
+                    "content": str(item.get("content") or "").strip()[:600],
+                }
+            )
+        steps.sort(key=lambda x: x["dayOffset"])
+        clean[sid] = steps
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO crm_journey_sops (account, sops_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(account) DO UPDATE SET sops_json=excluded.sops_json, updated_at=excluded.updated_at
+            """,
+            (account, json.dumps(clean, ensure_ascii=False), now),
+        )
+        conn.commit()
+    return get_journey_sops(account, root=root)
+
+
+def list_completed_journey_steps(account: str, *, username: str = "", root: Path | None = None) -> set[tuple[str, str, str]]:
+    with _connect(root) as conn:
+        if username:
+            rows = conn.execute(
+                "SELECT username, stage, step_id FROM crm_journey_completions WHERE account=? AND username=?",
+                (account, username),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT username, stage, step_id FROM crm_journey_completions WHERE account=?",
+                (account,),
+            ).fetchall()
+    return {(str(r["username"]), str(r["stage"]), str(r["step_id"])) for r in rows}
+
+
+def complete_journey_step(
+    account: str,
+    username: str,
+    stage: str,
+    step_id: str,
+    *,
+    now_ts: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    now = int(now_ts or time.time())
+    u = str(username or "").strip()
+    st = str(stage or "").strip()
+    sid = str(step_id or "").strip()
+    if not u or not st or not sid:
+        raise ValueError("缺少必填参数")
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO crm_journey_completions (account, username, stage, step_id, completed_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (account, u, st, sid, now),
+        )
+        conn.execute(
+            "UPDATE crm_contacts SET last_touch_at=?, updated_at=? WHERE account=? AND username=?",
+            (now, now, account, u),
+        )
+        conn.commit()
+    return {"username": u, "stage": st, "stepId": sid, "completedAt": now}
+
+
+def compute_journey_due_tasks(account: str, *, now_ts: int | None = None, root: Path | None = None) -> list[dict[str, Any]]:
+    """Compute today's due/overdue Journey SOP tasks for all active CRM contacts (hard-isolating dnd/acquaintance/snoozed)."""
+    now = int(now_ts or time.time())
+    today_start = int(datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+    sops = get_journey_sops(account, root=root)
+    completed = list_completed_journey_steps(account, root=root)
+    snooze_map = get_active_snooze_map(account, now_ts=now, root=root)
+    contacts = list_crm_contacts(account, root=root)
+    due_tasks: list[dict[str, Any]] = []
+
+    for c in contacts:
+        uname = c["username"]
+        if c["pool"] in HARD_ISOLATED_POOLS or uname in snooze_map or is_non_customer_account(uname, c["displayName"]):
+            continue
+        stage = c["journeyStage"]
+        steps = sops.get(stage) or []
+        if not steps:
+            continue
+        entered_ts = int(c.get("stageEnteredAt") or c.get("updatedAt") or now)
+        entered_day_start = int(datetime.fromtimestamp(entered_ts).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+        # 找到该客户当前阶段第一个未完成且已到期（due_ts <= today_start）的 SOP 节点
+        for st_item in steps:
+            step_id = str(st_item.get("id") or "")
+            if (uname, stage, step_id) in completed:
+                continue
+            day_offset = max(0, int(st_item.get("dayOffset") or 0))
+            due_day_start = entered_day_start + day_offset * 86400
+            if due_day_start <= today_start:
+                overdue_days = max(0, int((today_start - due_day_start) // 86400))
+                due_date_str = datetime.fromtimestamp(due_day_start).strftime("%Y-%m-%d")
+                due_tasks.append(
+                    {
+                        "username": uname,
+                        "displayName": c["displayName"],
+                        "avatar": c["avatar"],
+                        "pool": c["pool"],
+                        "journeyStage": stage,
+                        "stepId": step_id,
+                        "stepTitle": st_item.get("title") or f"D{day_offset} 跟进",
+                        "dayOffset": day_offset,
+                        "channel": st_item.get("channel") or "1v1",
+                        "content": st_item.get("content") or "",
+                        "dueDate": due_date_str,
+                        "overdueDays": overdue_days,
+                    }
+                )
+            # 同一客户只取当前最早一条待办，防止多条撞车轰炸
+            break
+    due_tasks.sort(key=lambda x: (-x["overdueDays"], x["dayOffset"]))
+    return due_tasks
+
+
+def compute_operation_calendar(
+    account: str,
+    *,
+    year: int,
+    month: int,
+    promises: list[dict[str, Any]] | None = None,
+    now_ts: int | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Build a monthly Private-Domain Operation Calendar aggregating Journey SOP dates, milestones, and promises."""
+    import calendar as _cal
+
+    y = max(2020, min(2100, int(year)))
+    m = max(1, min(12, int(month)))
+    _, days_in_month = _cal.monthrange(y, m)
+    month_prefix = f"{y:04d}-{m:02d}-"
+    now = int(now_ts or time.time())
+
+    sops = get_journey_sops(account, root=root)
+    completed = list_completed_journey_steps(account, root=root)
+    snooze_map = get_active_snooze_map(account, now_ts=now, root=root)
+    contacts = list_crm_contacts(account, root=root)
+
+    events_by_date: dict[str, list[dict[str, Any]]] = {}
+
+    def _push(date_str: str, ev: dict[str, Any]) -> None:
+        if not date_str.startswith(month_prefix):
+            return
+        events_by_date.setdefault(date_str, []).append(ev)
+
+    for c in contacts:
+        uname = c["username"]
+        if c["pool"] in HARD_ISOLATED_POOLS or uname in snooze_map or is_non_customer_account(uname, c["displayName"]):
+            continue
+        # 1. 关键日子（交房/婚期/开学/续约）
+        m_date = str(c.get("milestoneDate") or "").strip()[:10]
+        if m_date and c.get("milestoneText"):
+            _push(
+                m_date,
+                {
+                    "type": "milestone",
+                    "badge": "关键日子",
+                    "username": uname,
+                    "displayName": c["displayName"],
+                    "avatar": c["avatar"],
+                    "pool": c["pool"],
+                    "journeyStage": c["journeyStage"],
+                    "title": f"📅 {c['milestoneText']}",
+                    "content": f"客户关键节点：{c['milestoneText']}（{m_date}），建议用四零件记忆破冰提前算日子关怀。",
+                },
+            )
+        # 2. 该客户当前旅途阶段的未完成 SOP 排期
+        stage = c["journeyStage"]
+        steps = sops.get(stage) or []
+        entered_ts = int(c.get("stageEnteredAt") or c.get("updatedAt") or now)
+        entered_day = datetime.fromtimestamp(entered_ts).replace(hour=0, minute=0, second=0, microsecond=0)
+        for st_item in steps:
+            sid = str(st_item.get("id") or "")
+            if (uname, stage, sid) in completed:
+                continue
+            day_offset = max(0, int(st_item.get("dayOffset") or 0))
+            due_dt = datetime.fromtimestamp(int(entered_day.timestamp()) + day_offset * 86400)
+            due_str = due_dt.strftime("%Y-%m-%d")
+            _push(
+                due_str,
+                {
+                    "type": "journey_sop",
+                    "badge": "旅途SOP",
+                    "username": uname,
+                    "displayName": c["displayName"],
+                    "avatar": c["avatar"],
+                    "pool": c["pool"],
+                    "journeyStage": stage,
+                    "stepId": sid,
+                    "title": str(st_item.get("title") or f"D{day_offset} 跟进"),
+                    "content": str(st_item.get("content") or ""),
+                },
+            )
+
+    # 3. 带截止日期的未兑现承诺
+    for p in promises or []:
+        if p.get("status") not in {"active", "pending_confirm"}:
+            continue
+        due_txt = str(p.get("dueText") or p.get("dueDate") or "").strip()
+        if len(due_txt) >= 10 and due_txt[:10].startswith(month_prefix):
+            _push(
+                due_txt[:10],
+                {
+                    "type": "promise",
+                    "badge": "承诺到期",
+                    "username": str(p.get("username") or ""),
+                    "displayName": str(p.get("displayName") or p.get("username") or ""),
+                    "avatar": "",
+                    "pool": "nurture",
+                    "journeyStage": "diagnose",
+                    "title": f"📌 {str(p.get('content') or '')[:50]}",
+                    "content": str(p.get("content") or ""),
+                },
+            )
+
+    return {
+        "year": y,
+        "month": m,
+        "daysInMonth": days_in_month,
+        "eventsByDate": events_by_date,
+        "totalEvents": sum(len(v) for v in events_by_date.values()),
+    }

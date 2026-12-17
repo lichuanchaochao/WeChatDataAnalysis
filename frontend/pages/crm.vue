@@ -58,8 +58,157 @@
       {{ globalError || globalNotice }}
     </div>
 
-    <!-- 全宽视图 1：内容资产库（1v1 / 朋友圈 / 社群复用 + 命中率淘汰预警） -->
-    <div v-if="activeTab === 'assets'" class="flex-1 min-h-0 overflow-y-auto p-5">
+    <!-- 主区 2 子导航栏：客户旅途看板 / 运营日历 / 7大池列表 -->
+    <div v-if="activeTab === 'journey'" class="px-4 py-2 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex items-center justify-between gap-2 shrink-0">
+      <div class="flex items-center gap-1 bg-[var(--app-surface-subtle,#f3f4f6)] p-0.5 rounded-lg text-xs">
+        <button
+          type="button"
+          class="px-3 py-1 rounded-md transition"
+          :class="journeySubView === 'kanban' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] font-semibold shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+          @click="journeySubView = 'kanban'"
+        >
+          🗂️ 旅途看板
+        </button>
+        <button
+          type="button"
+          class="px-3 py-1 rounded-md transition"
+          :class="journeySubView === 'calendar' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] font-semibold shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+          @click="switchToCalendarView"
+        >
+          📅 运营日历
+        </button>
+        <button
+          type="button"
+          class="px-3 py-1 rounded-md transition"
+          :class="journeySubView === 'list' ? 'bg-[var(--app-surface,#fff)] text-[#07c160] font-semibold shadow-xs' : 'text-[var(--app-text-secondary,#666)]'"
+          @click="journeySubView = 'list'"
+        >
+          👥 7大池列表 ({{ mergedCustomers.length }})
+        </button>
+      </div>
+      <div class="text-[11px] text-[var(--app-text-muted,#888)] hidden sm:block">
+        看板拖拽换阶段自动切换 SOP · 日历按自然日汇流跟进任务
+      </div>
+    </div>
+
+    <!-- 旅途看板（全宽） -->
+    <div v-if="activeTab === 'journey' && journeySubView === 'kanban'" class="flex-1 min-h-0 overflow-hidden">
+      <JourneyKanbanBoard
+        :stages="journeyStages"
+        :pools="customerPools"
+        :customers="mergedCustomers"
+        :journey-sops="journeySops"
+        :completed-steps="completedJourneySteps"
+        :privacy-mode="privacyMode"
+        @move-stage="onKanbanMoveStage"
+        @open-customer="openCustomerFromJourneyView"
+        @add-contact="openAddContactModal"
+      />
+    </div>
+
+    <!-- 私域运营日历（全宽） -->
+    <div v-else-if="activeTab === 'journey' && journeySubView === 'calendar'" class="flex-1 min-h-0 overflow-hidden">
+      <OperationCalendarView
+        :year="calendarYear"
+        :month="calendarMonth"
+        :events-by-date="calendarEventsByDate"
+        :privacy-mode="privacyMode"
+        @change-month="onCalendarChangeMonth"
+        @open-customer="openCustomerFromJourneyView"
+        @complete-step="onCompleteCalendarStep"
+      />
+    </div>
+
+    <!-- 主区 3：规则与素材后台（左侧二级导航 + 右侧配置区） -->
+    <div v-else-if="activeTab === 'rules'" class="flex-1 min-h-0 flex overflow-hidden">
+      <aside class="w-48 shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-2.5 flex flex-col gap-1 text-xs">
+        <div class="px-2 py-1 text-[10.5px] font-semibold text-[var(--app-text-muted,#888)]">配一次 · 自动派活</div>
+        <button
+          v-for="rm in rulesSubMenus"
+          :key="rm.id"
+          type="button"
+          class="w-full px-2.5 py-2 rounded-lg text-left transition flex items-center justify-between gap-1"
+          :class="rulesSubView === rm.id ? 'bg-[#07c160]/12 text-[#07c160] font-semibold' : 'text-[var(--app-text-secondary,#555)] hover:bg-[var(--app-hover,rgba(128,128,128,0.08))]'"
+          @click="switchRulesSubView(rm.id)"
+        >
+          <span>{{ rm.label }}</span>
+        </button>
+      </aside>
+
+      <div class="flex-1 min-w-0 flex overflow-hidden">
+        <!-- 3.1 旅途 SOP 模板编辑器 -->
+        <div v-if="rulesSubView === 'sops'" class="flex-1 min-h-0 overflow-y-auto p-5">
+          <JourneySopEditor
+            :stages="journeyStages"
+            :sops="journeySops"
+            :saving="savingSops"
+            @save="saveJourneySopsNow"
+          />
+        </div>
+
+        <!-- 3.2 沉默激活阶梯（春阳同款卡片） -->
+        <div v-else-if="rulesSubView === 'silent'" class="flex-1 min-h-0 overflow-y-auto p-5">
+          <div class="max-w-3xl mx-auto flex flex-col gap-3">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h2 class="text-base font-semibold">沉默激活阶梯 · 先给你过目</h2>
+                <p class="text-xs text-[var(--app-text-muted,#888)]">从最后一条消息算起；已成交/熟人/勿扰池不触发，命中后仅进「今日待办」等你确认发送。</p>
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input v-model="silentConfig.masterEnabled" type="checkbox" class="accent-[#07c160]" @change="persistSilentConfig" />
+                  <span>总开关</span>
+                </label>
+                <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#d1d5db)] bg-white hover:border-[#07c160]" @click="openAddSilentRuleModal">
+                  + 自定义时间
+                </button>
+              </div>
+            </div>
+            <div v-if="loadingSilent" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在按阶梯扫描沉默客户…</div>
+            <div
+              v-for="rule in silentConfig.rules"
+              :key="rule.id"
+              class="rounded-xl border bg-[var(--app-surface,#fff)] transition"
+              :class="rule.enabled && silentConfig.masterEnabled ? 'border-gray-300' : 'border-[var(--app-border,#eee)] opacity-75'"
+            >
+              <div class="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer" @click="toggleExpandSilentRule(rule.id)">
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold">{{ rule.label }}</span>
+                    <span v-if="(silentTierHits[rule.id] || []).length > 0" class="px-1.5 py-0.2 rounded-full text-[10px] font-medium bg-amber-100 text-amber-800">
+                      命中 {{ (silentTierHits[rule.id] || []).length }} 人
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-[var(--app-text-muted,#888)] mt-0.5">
+                    {{ rule.enabled && silentConfig.masterEnabled ? (rule.strategy || '开着 · 命中后进今日待办') : '关着' }}
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0" @click.stop>
+                  <button type="button" class="px-2.5 py-1 rounded border border-[var(--app-border,#e5e7eb)] text-xs hover:border-[#07c160]" @click="openEditSilentRule(rule)">编辑</button>
+                  <input v-model="rule.enabled" type="checkbox" class="w-4 h-4 accent-[#07c160] cursor-pointer" @change="persistSilentConfig" />
+                </div>
+              </div>
+              <div v-if="expandedSilentRuleId === rule.id" class="border-t border-[var(--app-border,#f1f5f9)] p-3 flex flex-col gap-1.5 bg-[var(--app-surface-subtle,#fafafa)] rounded-b-xl">
+                <div v-if="!(silentTierHits[rule.id] || []).length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-3">当前档位暂无命中客户</div>
+                <div
+                  v-for="item in (silentTierHits[rule.id] || [])"
+                  :key="item.username"
+                  class="p-2.5 rounded-lg border border-[var(--app-border,#eee)] bg-white flex items-center justify-between gap-2 cursor-pointer hover:border-[#07c160]"
+                  @click="openCustomerFromJourneyView(item)"
+                >
+                  <div class="min-w-0">
+                    <div class="text-xs font-medium truncate">{{ item.displayName }} · <span class="text-amber-700">{{ formatSilentDuration(item.silentMinutes) }}</span></div>
+                    <div class="text-[11px] text-[var(--app-text-muted,#777)] truncate">{{ item.lastMsgText || '无文本预览' }}</div>
+                  </div>
+                  <span class="text-[11px] text-[#07c160] shrink-0">查看对话 →</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3.3 内容资产库 -->
+        <div v-else-if="rulesSubView === 'assets'" class="flex-1 min-h-0 overflow-y-auto p-5">
       <div class="max-w-5xl mx-auto flex flex-col gap-4">
         <div class="flex items-center justify-between gap-3 flex-wrap">
           <div>
@@ -135,8 +284,8 @@
       </div>
     </div>
 
-    <!-- 全宽视图 2：周复盘看板（数据诚实口径，明确标注未知项） -->
-    <div v-else-if="activeTab === 'review'" class="flex-1 min-h-0 overflow-y-auto p-5">
+        <!-- 3.4 周复盘看板 -->
+        <div v-else-if="rulesSubView === 'review'" class="flex-1 min-h-0 overflow-y-auto p-5">
       <div class="max-w-5xl mx-auto flex flex-col gap-4">
         <div class="flex items-center justify-between gap-3 flex-wrap">
           <div>
@@ -232,8 +381,8 @@
       </div>
     </div>
 
-    <!-- 主工作区：知识库与红线全宽双栏视图 -->
-    <div v-else-if="activeTab === 'knowledge'" class="flex-1 min-h-0 flex overflow-hidden">
+        <!-- 3.5 知识库与红线 -->
+        <div v-else-if="rulesSubView === 'knowledge'" class="flex-1 min-h-0 flex overflow-hidden">
       <!-- 左侧：知识库列表 + 红线设置入口 -->
       <aside class="w-64 shrink-0 border-r border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex flex-col min-h-0">
         <div class="p-3 border-b border-[var(--app-border,#e5e7eb)] flex items-center justify-between gap-2">
@@ -349,6 +498,8 @@
           </div>
         </div>
       </main>
+        </div>
+      </div>
     </div>
 
     <!-- 主工作区：左（筛人列表）｜中（统一客户档案/画像/破冰）｜右（完整微信对话界面）三栏可拖拽记忆 -->
@@ -379,19 +530,27 @@
             </button>
           </div>
 
-          <!-- 模式 A：今日机会窗口推荐卡（NBA） -->
+          <!-- 模式 A：今日机会窗口推荐卡（NBA + 旅途 SOP 到期统一汇流） -->
           <template v-if="nbaMode === 'cards'">
-            <div class="px-2.5 py-1.5 border-b border-[var(--app-border,#eee)] text-[10.5px] text-[var(--app-text-muted,#888)] flex items-center justify-between">
-              <span>已自动屏蔽熟人/勿扰池及7天频控</span>
-              <span v-if="nbaRedlineCount > 0" class="text-rose-600 font-semibold">🚨 红线 {{ nbaRedlineCount }}</span>
+            <div class="px-2 py-1.5 border-b border-[var(--app-border,#eee)] flex flex-wrap gap-1">
+              <button
+                v-for="pill in nbaFilterPills"
+                :key="pill.id"
+                type="button"
+                class="px-2 py-0.5 rounded-full text-[10.5px] border transition"
+                :class="nbaFilter === pill.id ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-semibold' : 'border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#666)]'"
+                @click="nbaFilter = pill.id"
+              >
+                {{ pill.label }} {{ pill.count }}
+              </button>
             </div>
             <div class="flex-1 overflow-y-auto p-2 flex flex-col gap-2">
-              <div v-if="loadingNba" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在计算今日机会窗口…</div>
-              <div v-else-if="!nbaCards.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10 px-3">
-                今日暂无待跟进机会窗口，可切到「7大池 & 沉默雷达」发掘老客户。
+              <div v-if="loadingNba" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10">正在计算今日待办…</div>
+              <div v-else-if="!filteredNbaCards.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-10 px-3">
+                该分类下暂无待办！可切到「客户旅途 & 日历」拖拽推进客户，或到「规则与素材」配置旅途 SOP。
               </div>
               <div
-                v-for="card in nbaCards"
+                v-for="card in filteredNbaCards"
                 :key="card.username"
                 class="p-2.5 rounded-xl border cursor-pointer transition-colors flex flex-col gap-1.5"
                 :class="activeCustomer?.username === card.username ? 'border-[#07c160] bg-[#07c160]/8' : (card.handoffPack ? 'border-rose-300 bg-rose-50/40 hover:border-rose-400' : 'border-[var(--app-border,#eee)] hover:border-gray-300')"
@@ -571,8 +730,8 @@
           </template>
         </template>
 
-        <!-- 2. 7大客户池 & 沉默雷达（合并双子视图） -->
-        <template v-else-if="activeTab === 'pools'">
+        <!-- 2. 7大客户池列表（当切到 客户旅途&日历 → 7大池列表 时显示） -->
+        <template v-else-if="activeTab === 'journey' && journeySubView === 'list'">
           <div class="p-2 border-b border-[var(--app-border,#e5e7eb)] flex items-center gap-1 bg-[var(--app-surface-subtle,#f8fafc)]">
             <button
               type="button"
@@ -878,13 +1037,53 @@
               <label class="block text-[10px] text-[var(--app-text-muted,#888)] mb-0.5">客户标签（逗号分隔，失焦自动保存）</label>
               <input v-model="crmTagsInput" type="text" placeholder="如：89平刚需, 怕甲醛, 高客单意向" class="w-full h-7 px-2 text-xs rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" @blur="saveCrmForm" />
             </div>
+
+            <!-- 当前阶段旅途 SOP 进度条（把死下拉框盘活：一眼看到下一步发什么） -->
+            <div v-if="activeCustomerSopSteps.length" class="pt-2 border-t border-[var(--app-border,#f1f5f9)] flex flex-col gap-1.5">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-semibold text-[var(--app-text-primary,#111)]">🛣️ 当前阶段「{{ stageLabel(crmForm.journeyStage) }}」跟进 SOP</span>
+                <button type="button" class="text-[10.5px] text-[#07c160] hover:underline" @click="activeTab = 'rules'; rulesSubView = 'sops'">编辑模板</button>
+              </div>
+              <div class="flex flex-col gap-1">
+                <div
+                  v-for="st in activeCustomerSopSteps"
+                  :key="st.id"
+                  class="px-2.5 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2"
+                  :class="st.done ? 'border-emerald-200 bg-emerald-50/40 opacity-70' : 'border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]'"
+                >
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span>{{ st.done ? '✅' : '⏰' }}</span>
+                      <span class="font-medium truncate" :class="{ 'line-through': st.done }">{{ st.title }}</span>
+                      <span class="text-[10px] text-[var(--app-text-muted,#888)] shrink-0">D+{{ st.dayOffset }}</span>
+                    </div>
+                    <div v-if="st.content && !st.done" class="text-[10.5px] text-[var(--app-text-muted,#666)] truncate mt-0.5">{{ st.content }}</div>
+                  </div>
+                  <div v-if="!st.done" class="flex items-center gap-1 shrink-0">
+                    <button v-if="st.content" type="button" class="px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] bg-white text-[10px]" @click="copyText(st.content, `sop-${st.id}`)">
+                      {{ copiedKey === `sop-${st.id}` ? '已复制 ✓' : '复制' }}
+                    </button>
+                    <button type="button" class="px-1.5 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="completeActiveSopStep(st)">标完成</button>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <!-- 五类结构化记忆库 & 待确认卡（突破300条全量扫描，仅已确认注入对外话术） -->
-          <section class="rounded-xl border border-indigo-200 bg-indigo-50/35 p-3.5 flex flex-col gap-2.5">
+          <!-- 五类结构化记忆库（默认折叠降噪，有待确认时自动提示） -->
+          <details class="rounded-xl border border-indigo-200 bg-indigo-50/35 p-3.5 group" :open="pendingMemories.length > 0">
+            <summary class="list-none cursor-pointer flex items-center justify-between gap-2 select-none">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs font-semibold text-indigo-950">🧠 五类客户记忆库</span>
+                <span v-if="pendingMemories.length" class="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-100 text-amber-800 font-medium">待确认 {{ pendingMemories.length }}</span>
+                <span class="px-1.5 py-0.2 rounded-full text-[10px] bg-indigo-100 text-indigo-700">已入档 {{ confirmedMemories.length }}</span>
+              </div>
+              <span class="text-[11px] text-indigo-700 group-open:hidden">展开查看 ▾</span>
+              <span class="text-[11px] text-indigo-700 hidden group-open:inline">收起 ▴</span>
+            </summary>
+            <div class="flex flex-col gap-2.5 mt-3">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <h3 class="text-xs font-semibold text-indigo-950">🧠 五类客户记忆库（硬事实 / 顾虑 / 承诺 / 时间锚 / 禁忌）</h3>
                 <p class="text-[10.5px] text-indigo-900/75">
                   全量扫描历史（突破 300 条上限），先进入「待确认」；<strong>只有人工点「确认入档」的记忆</strong>才会注入破冰和帮我回。
                 </p>
@@ -954,7 +1153,8 @@
                 </div>
               </div>
             </div>
-          </section>
+            </div>
+          </details>
 
           <!-- 「四零件记忆破冰」生成器（事实+算账+轻价值+退让，带代码级禁句拦截） -->
           <section class="rounded-xl border border-amber-200 bg-amber-50/40 p-3.5 flex flex-col gap-2.5">
@@ -1003,8 +1203,17 @@
             </div>
           </section>
 
-          <!-- 零 Token 互动统计 + 补充备注 + AI 人物画像 -->
-          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-3.5 flex flex-col gap-3">
+          <!-- 零 Token 互动统计 + 补充备注 + AI 人物画像（可折叠降噪） -->
+          <details class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-3.5 group">
+            <summary class="list-none cursor-pointer flex items-center justify-between gap-2 select-none">
+              <div class="flex items-center gap-2 text-xs">
+                <span class="font-semibold">👤 互动统计与 AI 人物画像</span>
+                <span class="text-[11px] text-[var(--app-text-muted,#888)]">{{ activePersona?.stats?.totalMessages || 0 }} 条消息 · {{ activePersona?.stats?.activeDays || 0 }} 天活跃</span>
+              </div>
+              <span class="text-[11px] text-[var(--app-text-muted,#888)] group-open:hidden">展开详情 ▾</span>
+              <span class="text-[11px] text-[var(--app-text-muted,#888)] hidden group-open:inline">收起 ▴</span>
+            </summary>
+            <div class="flex flex-col gap-3 mt-3">
             <div class="grid grid-cols-4 gap-2 text-center">
               <div class="p-2 rounded-lg bg-[var(--app-surface-subtle,#f8fafc)]">
                 <div class="text-[10px] text-[var(--app-text-muted,#888)]">消息总数</div>
@@ -1058,7 +1267,8 @@
                 <button type="button" class="text-[10px] text-rose-500 shrink-0" @click="removePersonaFact(f.id)">删</button>
               </div>
             </div>
-          </section>
+            </div>
+          </details>
         </div>
       </main>
 
@@ -1223,6 +1433,9 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import EmbeddedChatWorkspace from '~/components/chat/EmbeddedChatWorkspace.vue'
+import JourneyKanbanBoard from '~/components/crm/JourneyKanbanBoard.vue'
+import JourneySopEditor from '~/components/crm/JourneySopEditor.vue'
+import OperationCalendarView from '~/components/crm/OperationCalendarView.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { useCrmCacheStore } from '~/stores/crmCache'
@@ -1324,15 +1537,34 @@ const resetRightWidth = () => {
 }
 onBeforeUnmount(() => { if (dragCleanup) dragCleanup() })
 
-// 核心状态
+// 核心状态（3 主区：今日待办 / 客户旅途 & 日历 / 规则与素材）
 const activeTab = ref('nba')
 const nbaMode = ref('cards')
+const journeySubView = ref('kanban')
+const rulesSubView = ref('sops')
 const poolsSubMode = ref('pools')
 const followupSubTab = ref('need_reply')
-const isFullWidthTab = computed(() => ['knowledge', 'assets', 'review'].includes(activeTab.value))
+const isFullWidthTab = computed(() => activeTab.value === 'rules' || (activeTab.value === 'journey' && journeySubView.value !== 'list'))
 const globalNotice = ref('')
 const globalError = ref('')
 const copiedKey = ref('')
+
+const rulesSubMenus = [
+  { id: 'sops', label: '🛣️ 旅途 SOP 模板' },
+  { id: 'silent', label: '🧊 沉默激活阶梯' },
+  { id: 'assets', label: '📚 话术素材库' },
+  { id: 'knowledge', label: '🛡️ 知识库 & 红线' },
+  { id: 'review', label: '📊 周复盘' },
+]
+
+// 旅途 SOP 模板 & 已完成步骤 & 运营日历
+const journeySops = ref({})
+const completedJourneySteps = ref([])
+const savingSops = ref(false)
+const nowDate = new Date()
+const calendarYear = ref(nowDate.getFullYear())
+const calendarMonth = ref(nowDate.getMonth() + 1)
+const calendarEventsByDate = ref({})
 
 const loadingQueue = ref(false)
 const loadingNba = ref(false)
@@ -1340,9 +1572,25 @@ const loadingSilent = ref(false)
 const loadingWorkspace = ref(false)
 const loadingAny = computed(() => loadingQueue.value || loadingNba.value || loadingSilent.value || loadingWorkspace.value)
 
-// 今日作战台 NBA
+// 今日作战台 NBA（统一汇流：红线/未回复/旅途SOP/时间锚/承诺/沉默激活）
 const nbaCards = ref([])
+const nbaFilter = ref('all')
 const nbaRedlineCount = computed(() => nbaCards.value.filter((c) => Boolean(c.handoffPack)).length)
+const matchNbaFilter = (card, f) => {
+  if (f === 'all') return true
+  const cat = String(card?.category || '')
+  if (f === 'urgent') return Boolean(card?.handoffPack) || cat === 'handoff' || cat === 'need_reply'
+  if (f === 'journey') return cat === 'journey_sop' || cat === 'time_anchor' || cat === 'promise_due'
+  if (f === 'silent') return cat === 'silent_window'
+  return true
+}
+const nbaFilterPills = computed(() => [
+  { id: 'all', label: '全部', count: nbaCards.value.length },
+  { id: 'urgent', label: '🚨 必回&红线', count: nbaCards.value.filter((c) => matchNbaFilter(c, 'urgent')).length },
+  { id: 'journey', label: '📅 旅途&日子', count: nbaCards.value.filter((c) => matchNbaFilter(c, 'journey')).length },
+  { id: 'silent', label: '🧊 沉默激活', count: nbaCards.value.filter((c) => matchNbaFilter(c, 'silent')).length },
+])
+const filteredNbaCards = computed(() => nbaCards.value.filter((c) => matchNbaFilter(c, nbaFilter.value)))
 const rejectReasons = ref([
   { id: 'wrong_person', label: '找错人/非客户' },
   { id: 'wrong_timing', label: '时机不对' },
@@ -1442,12 +1690,21 @@ const extractSelectedUsernames = ref([])
 const extractingPlaybook = ref(false)
 
 const mainTabs = computed(() => [
-  { id: 'nba', label: '今日作战台', badge: nbaCards.value.length || Number(queueSummary.value.needReplyCount || 0) },
-  { id: 'pools', label: '7大池 & 沉默雷达', badge: mergedCustomers.value.length, badgeClass: 'bg-emerald-100 text-emerald-700' },
-  { id: 'assets', label: '内容资产库', badge: contentAssets.value.length, badgeClass: 'bg-blue-100 text-blue-700' },
-  { id: 'knowledge', label: '知识库 & 红线', badge: knowledgeBases.value.length, badgeClass: 'bg-gray-200 text-gray-700' },
-  { id: 'review', label: '周复盘', badge: Number(weeklyReview.value?.metrics?.sentCount || 0), badgeClass: 'bg-indigo-100 text-indigo-700' },
+  { id: 'nba', label: '今日待办', badge: nbaCards.value.length || Number(queueSummary.value.needReplyCount || 0) },
+  { id: 'journey', label: '客户旅途 & 日历', badge: mergedCustomers.value.length, badgeClass: 'bg-emerald-100 text-emerald-700' },
+  { id: 'rules', label: '规则与素材', badge: 0, badgeClass: 'bg-gray-200 text-gray-700' },
 ])
+
+const activeCustomerSopSteps = computed(() => {
+  if (!activeCustomer.value?.username) return []
+  const stage = crmForm.value.journeyStage || 'new_icebreak'
+  const steps = journeySops.value?.[stage] || []
+  const doneSet = new Set(completedJourneySteps.value || [])
+  return steps.map((st) => ({
+    ...st,
+    done: doneSet.has(`${activeCustomer.value.username}|${stage}|${st.id}`),
+  }))
+})
 
 const mergedCustomers = computed(() => {
   const byU = new Map()
@@ -1717,6 +1974,8 @@ const loadWorkspace = async () => {
     upcomingMilestones.value = ws?.upcomingMilestones || []
     crmContacts.value = ws?.contacts || []
     if (ws?.guardrails) guardrailsDraft.value = { ...ws.guardrails }
+    if (ws?.journeySops) journeySops.value = ws.journeySops
+    if (Array.isArray(ws?.completedJourneySteps)) completedJourneySteps.value = ws.completedJourneySteps
     personaSubjects.value = pRes?.subjects || []
     knowledgeBases.value = kbRes?.bases || []
     if (!activeKbId.value && knowledgeBases.value.length) {
@@ -1731,6 +1990,8 @@ const loadWorkspace = async () => {
       upcomingMilestones: upcomingMilestones.value,
       crmContacts: crmContacts.value,
       guardrailsDraft: { ...guardrailsDraft.value },
+      journeySops: journeySops.value,
+      completedJourneySteps: completedJourneySteps.value,
       personaSubjects: personaSubjects.value,
       knowledgeBases: knowledgeBases.value,
     })
@@ -1820,6 +2081,8 @@ const hydrateFromCache = (acc) => {
   if (cached.upcomingMilestones) upcomingMilestones.value = cached.upcomingMilestones
   if (cached.crmContacts) crmContacts.value = cached.crmContacts
   if (cached.guardrailsDraft) guardrailsDraft.value = { ...cached.guardrailsDraft }
+  if (cached.journeySops) journeySops.value = cached.journeySops
+  if (cached.completedJourneySteps) completedJourneySteps.value = cached.completedJourneySteps
   if (cached.personaSubjects) personaSubjects.value = cached.personaSubjects
   if (cached.knowledgeBases) knowledgeBases.value = cached.knowledgeBases
   if (cached.nbaCards) nbaCards.value = cached.nbaCards
@@ -1862,20 +2125,146 @@ const changeReviewDays = (d) => {
   void loadWeeklyReview()
 }
 
+const loadCalendar = async (y = calendarYear.value, m = calendarMonth.value) => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.getCrmCalendar(selectedAccount.value, y, m)
+    calendarYear.value = Number(resp?.year || y)
+    calendarMonth.value = Number(resp?.month || m)
+    calendarEventsByDate.value = resp?.eventsByDate || {}
+  } catch (e) {
+    globalError.value = e?.message || '加载运营日历失败'
+  }
+}
+
+const switchToCalendarView = () => {
+  journeySubView.value = 'calendar'
+  void loadCalendar(calendarYear.value, calendarMonth.value)
+}
+
+const onCalendarChangeMonth = ({ year, month }) => {
+  calendarYear.value = year
+  calendarMonth.value = month
+  void loadCalendar(year, month)
+}
+
+const switchRulesSubView = (id) => {
+  rulesSubView.value = id
+  if (id === 'silent' && !silentConfig.value.rules?.length) void loadSilentRadar()
+  if (id === 'assets') void loadContentAssets()
+  if (id === 'review') void loadWeeklyReview()
+  if (id === 'knowledge' && activeKbId.value && kbSubView.value === 'base') void loadKbChunks(activeKbId.value)
+}
+
+const onKanbanMoveStage = async ({ customer, stage }) => {
+  if (!selectedAccount.value || !customer?.username || !stage) return
+  try {
+    await api.upsertCrmContact(customer.username, {
+      account: selectedAccount.value,
+      display_name: customer.displayName,
+      avatar: customer.avatar || '',
+      journey_stage: stage,
+    })
+    if (activeCustomer.value?.username === customer.username) {
+      crmForm.value.journeyStage = stage
+    }
+    await Promise.all([loadWorkspace(), loadTodayNba()])
+    if (journeySubView.value === 'calendar') await loadCalendar()
+    flashNotice(`已将「${customer.displayName}」移至「${stageLabel(stage)}」，已自动切换该阶段 SOP`)
+  } catch (e) {
+    globalError.value = e?.message || '切换阶段失败'
+  }
+}
+
+const openCustomerFromJourneyView = async (c) => {
+  activeTab.value = 'journey'
+  journeySubView.value = 'list'
+  poolsSubMode.value = 'pools'
+  await selectCustomer(c)
+}
+
+const saveJourneySopsNow = async (sops) => {
+  if (!selectedAccount.value || savingSops.value) return
+  savingSops.value = true
+  try {
+    const resp = await api.saveCrmJourneySops({ account: selectedAccount.value, sops })
+    if (resp?.sops) journeySops.value = resp.sops
+    await Promise.all([loadWorkspace(), loadTodayNba()])
+    if (journeySubView.value === 'calendar') await loadCalendar()
+    flashNotice('旅途 SOP 模板已保存，所有对应阶段客户将自动按新节奏提醒')
+  } catch (e) {
+    globalError.value = e?.message || '保存旅途 SOP 失败'
+  } finally {
+    savingSops.value = false
+  }
+}
+
+const completeActiveSopStep = async (st) => {
+  if (!selectedAccount.value || !activeCustomer.value?.username || !st?.id) return
+  try {
+    await api.completeCrmJourneyStep({
+      account: selectedAccount.value,
+      username: activeCustomer.value.username,
+      stage: crmForm.value.journeyStage || 'new_icebreak',
+      step_id: st.id,
+    })
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: activeCustomer.value.username,
+      display_name: activeCustomer.value.displayName,
+      channel: '1v1',
+      action_type: 'journey_sop',
+      content_snapshot: st.title || '',
+      outcome: 'sent',
+    })
+    await Promise.all([loadWorkspace(), loadTodayNba(), loadWeeklyReview()])
+    if (journeySubView.value === 'calendar') await loadCalendar()
+    flashNotice(`已完成旅途步骤「${st.title}」`)
+  } catch (e) {
+    globalError.value = e?.message || '标记完成失败'
+  }
+}
+
+const onCompleteCalendarStep = async (ev) => {
+  if (!selectedAccount.value || !ev?.username || !ev?.stepId) return
+  try {
+    await api.completeCrmJourneyStep({
+      account: selectedAccount.value,
+      username: ev.username,
+      stage: ev.stage || 'new_icebreak',
+      step_id: ev.stepId,
+    })
+    await api.recordCrmTouchLog({
+      account: selectedAccount.value,
+      username: ev.username,
+      display_name: ev.displayName || ev.username,
+      channel: '1v1',
+      action_type: 'journey_sop',
+      content_snapshot: ev.title || '',
+      outcome: 'sent',
+    })
+    await Promise.all([loadWorkspace(), loadTodayNba(), loadCalendar(), loadWeeklyReview()])
+    flashNotice(`已完成「${ev.displayName}」的旅途任务「${ev.title}」`)
+  } catch (e) {
+    globalError.value = e?.message || '标记完成失败'
+  }
+}
+
 const switchTab = (tabId) => {
   activeTab.value = tabId
   if (tabId === 'nba' && !nbaCards.value.length) void loadTodayNba()
-  if (tabId === 'pools' && poolsSubMode.value === 'silent' && !silentItems.value.length) void loadSilentRadar()
-  if (tabId === 'assets') void loadContentAssets()
-  if (tabId === 'review') void loadWeeklyReview()
-  if (tabId === 'knowledge' && activeKbId.value && kbSubView.value === 'base') void loadKbChunks(activeKbId.value)
+  if (tabId === 'journey' && journeySubView.value === 'calendar') void loadCalendar()
+  if (tabId === 'rules') switchRulesSubView(rulesSubView.value)
 }
 
 const refreshAll = async () => {
   globalError.value = ''
   await chatAccounts.ensureLoaded()
   await Promise.all([loadWorkspace(), loadTodayNba(), loadQueue(), loadContentAssets(), loadWeeklyReview()])
-  if (activeTab.value === 'pools' && poolsSubMode.value === 'silent') await loadSilentRadar()
+  if (activeTab.value === 'journey' && journeySubView.value === 'calendar') await loadCalendar()
+  if ((activeTab.value === 'rules' && rulesSubView.value === 'silent') || (activeTab.value === 'journey' && journeySubView.value === 'list' && poolsSubMode.value === 'silent')) {
+    await loadSilentRadar()
+  }
 }
 
 // 选中客户并加载其 CRM 档案 + 人物画像
@@ -1990,18 +2379,27 @@ const submitRejectNba = async (card, reasonId) => {
 const markNbaSent = async (card) => {
   if (!selectedAccount.value) return
   try {
+    if (card?.sopStep?.stepId) {
+      await api.completeCrmJourneyStep({
+        account: selectedAccount.value,
+        username: card.username,
+        stage: card.sopStep.stage || card.journeyStage || 'new_icebreak',
+        step_id: card.sopStep.stepId,
+      })
+    }
     await api.recordCrmTouchLog({
       account: selectedAccount.value,
       username: card.username,
       display_name: card.displayName,
       channel: '1v1',
-      action_type: 'nba_touch',
+      action_type: card?.sopStep ? 'journey_sop' : 'nba_touch',
       content_snapshot: card.whyNow || '',
       outcome: 'sent',
       redline_hit: Boolean(card.handoffPack),
     })
-    await Promise.all([loadTodayNba(), loadWeeklyReview()])
-    flashNotice(`已记录对「${card.displayName}」的人工发送，已更新 7 天频控与周复盘`)
+    await Promise.all([loadWorkspace(), loadTodayNba(), loadWeeklyReview()])
+    if (journeySubView.value === 'calendar') await loadCalendar()
+    flashNotice(`已记录对「${card.displayName}」的人工发送，已更新旅途进度与周复盘`)
   } catch (e) {
     globalError.value = e?.message || '记录发送失败'
   }
@@ -2396,15 +2794,26 @@ watch(contactModalKw, () => {
 
 const applyRouteQuery = async () => {
   const qTab = String(route.query?.tab || '').trim()
-  if (['nba', 'pools', 'assets', 'knowledge', 'review'].includes(qTab)) {
-    activeTab.value = qTab
+  if (qTab === 'nba') {
+    activeTab.value = 'nba'
+  } else if (qTab === 'journey' || qTab === 'kanban') {
+    activeTab.value = 'journey'
+    journeySubView.value = 'kanban'
+  } else if (qTab === 'calendar') {
+    activeTab.value = 'journey'
+    switchToCalendarView()
+  } else if (qTab === 'pools') {
+    activeTab.value = 'journey'
+    journeySubView.value = 'list'
+    poolsSubMode.value = 'pools'
   } else if (qTab === 'followup') {
     activeTab.value = 'nba'
     nbaMode.value = 'queue'
-  } else if (qTab === 'silent') {
-    activeTab.value = 'pools'
-    poolsSubMode.value = 'silent'
-    if (!silentItems.value.length) void loadSilentRadar()
+  } else if (['sops', 'silent', 'assets', 'knowledge', 'review'].includes(qTab)) {
+    activeTab.value = 'rules'
+    switchRulesSubView(qTab)
+  } else if (qTab === 'rules') {
+    activeTab.value = 'rules'
   }
   const qUser = String(route.query?.username || '').trim()
   if (qUser && selectedAccount.value) {
@@ -2416,6 +2825,9 @@ const applyRouteQuery = async () => {
         await api.createPersonaSubject({ account: selectedAccount.value, username: qUser, display_name: qName, avatar: qAvatar })
         await loadWorkspace()
       } catch {}
+    }
+    if (activeTab.value === 'journey' && journeySubView.value !== 'list') {
+      journeySubView.value = 'list'
     }
     await selectCustomer({ username: qUser, displayName: qName, avatar: qAvatar })
   } else if (!activeCustomer.value) {
