@@ -1,55 +1,55 @@
 <template>
   <div class="h-full flex flex-col min-h-0">
     <!-- 看板顶栏：搜索 + 客户池过滤 + 建档 -->
-    <div class="px-4 py-2.5 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex items-center justify-between gap-2 flex-wrap shrink-0">
+    <div class="px-4 py-2 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex items-center justify-between gap-2 flex-wrap shrink-0">
       <div class="flex items-center gap-2 flex-wrap">
         <input
           v-model="kw"
           type="search"
-          placeholder="搜索客户姓名 / 标签 / 关键日子…"
-          class="h-8 w-56 px-2.5 text-xs rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[#07c160]"
+          placeholder="搜索姓名 / 标签…"
+          class="h-7 w-48 px-2.5 text-xs rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[#07c160]"
         />
         <select
           v-model="poolFilter"
-          class="h-8 px-2 text-xs rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]"
+          class="h-7 px-2 text-xs rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)]"
         >
           <option value="">全部客户池</option>
           <option v-for="p in pools" :key="p.id" :value="p.id">{{ p.label }}</option>
         </select>
-        <span class="text-[11px] text-[var(--app-text-muted,#888)]">
-          直接拖拽客户卡片跨列换阶段，系统自动切换对应阶段的跟进 SOP
+        <span class="text-[11px] text-[var(--app-text-muted,#888)] hidden md:inline">
+          拖拽卡片跨列即可换阶段
         </span>
       </div>
       <button
         type="button"
-        class="h-8 px-3 rounded-lg bg-[#07c160] text-white text-xs font-medium hover:brightness-95"
+        class="h-7 px-3 rounded-lg bg-[#07c160] text-white text-xs font-medium hover:brightness-95"
         @click="emit('add-contact')"
       >
-        + 从微信联系人建档
+        + 建档
       </button>
     </div>
 
-    <!-- 6 阶段横向拖拽看板 -->
-    <div class="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-4">
-      <div class="h-full flex gap-3 min-w-max">
+    <!-- 6 阶段横向拖拽看板（自适应 6 列防遮挡，窄屏可横向滚动） -->
+    <div class="flex-1 min-h-0 overflow-x-auto overflow-y-hidden p-3">
+      <div class="h-full grid grid-cols-6 gap-2.5 min-w-[1040px]">
         <section
           v-for="stage in stages"
           :key="stage.id"
-          class="w-[272px] h-full flex flex-col rounded-xl border transition-colors bg-[var(--app-surface-subtle,#f8fafc)]"
+          class="min-w-0 h-full flex flex-col rounded-xl border transition-colors bg-[var(--app-surface-subtle,#f8fafc)]"
           :class="dragOverStage === stage.id ? 'border-[#07c160] ring-2 ring-[#07c160]/25 bg-[#07c160]/5' : 'border-[var(--app-border,#e5e7eb)]'"
           @dragover.prevent="dragOverStage = stage.id"
           @dragleave="onColumnDragLeave(stage.id)"
           @drop.prevent="onDropToStage(stage.id)"
         >
           <!-- 列头 -->
-          <header class="px-3 py-2.5 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] rounded-t-xl flex items-center justify-between gap-2 shrink-0">
+          <header class="px-2.5 py-2 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] rounded-t-xl flex items-center justify-between gap-1 shrink-0">
             <div class="flex items-center gap-1.5 min-w-0">
               <span class="w-2 h-2 rounded-full shrink-0" :class="stageDotClass(stage.id)" />
               <span class="text-xs font-semibold truncate">{{ stage.label }}</span>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <span class="text-[10px] text-[var(--app-text-muted,#888)]">{{ (journeySops[stage.id] || []).length }} 步SOP</span>
-              <span class="px-1.5 py-0.2 rounded-full text-[10.5px] font-medium bg-gray-100 text-gray-700 tabular-nums">
+            <div class="flex items-center gap-1 shrink-0">
+              <span class="text-[10px] text-[var(--app-text-muted,#888)] hidden xl:inline">{{ (journeySops[stage.id] || []).length }}步</span>
+              <span class="px-1.5 py-0.2 rounded-full text-[10px] font-medium bg-gray-100 text-gray-700 tabular-nums">
                 {{ customersByStage(stage.id).length }}
               </span>
             </div>
@@ -87,13 +87,13 @@
                 </div>
               </div>
 
-              <div v-if="(c.tags || []).length" class="flex flex-wrap gap-1">
-                <span v-for="t in (c.tags || []).slice(0, 3)" :key="t" class="text-[10px] px-1.5 py-0.2 rounded bg-blue-50 text-blue-600">#{{ t }}</span>
+              <div v-if="(c.tags || []).length" class="flex flex-wrap gap-1 overflow-hidden">
+                <span v-for="t in (c.tags || []).slice(0, 3)" :key="t" class="text-[10px] px-1.5 py-0.2 rounded bg-blue-50 text-blue-600 max-w-full truncate">#{{ t }}</span>
               </div>
 
-              <div class="flex items-center justify-between text-[10px] text-[var(--app-text-muted,#888)] pt-1 border-t border-[var(--app-border,#f1f5f9)]">
-                <span>{{ nextSopHint(c) }}</span>
-                <span class="text-[#07c160] font-medium">查看对话 →</span>
+              <div class="flex items-center justify-between gap-1 text-[10px] text-[var(--app-text-muted,#888)] pt-1 border-t border-[var(--app-border,#f1f5f9)]">
+                <span class="truncate min-w-0 flex-1">{{ nextSopHint(c) }}</span>
+                <span class="text-[#07c160] font-medium shrink-0">对话 →</span>
               </div>
             </article>
           </div>

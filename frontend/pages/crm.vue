@@ -3,10 +3,7 @@
     <!-- 顶栏：私域营销中心导航与视图控制 -->
     <header class="px-4 py-2.5 border-b border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] flex items-center justify-between gap-3 flex-wrap shrink-0">
       <div class="flex items-center gap-3 flex-wrap">
-        <div class="flex items-center gap-2">
-          <h1 class="text-base font-semibold">私域营销中心</h1>
-          <span class="px-2 py-0.5 rounded-full text-[10px] bg-[#07c160]/12 text-[#07c160] font-medium">纯本地只读 · 半自动副驾驶</span>
-        </div>
+        <h1 class="text-base font-semibold">私域营销</h1>
 
         <nav class="flex items-center gap-1 bg-[var(--app-surface-subtle,#f3f4f6)] p-0.5 rounded-lg text-xs">
           <button
@@ -85,9 +82,6 @@
         >
           👥 7大池列表 ({{ mergedCustomers.length }})
         </button>
-      </div>
-      <div class="text-[11px] text-[var(--app-text-muted,#888)] hidden sm:block">
-        看板拖拽换阶段自动切换 SOP · 日历按自然日汇流跟进任务
       </div>
     </div>
 
@@ -364,17 +358,21 @@
           <div v-if="!(weeklyReview?.recentLogs || []).length" class="text-xs text-[var(--app-text-muted,#888)] py-6 text-center">
             暂无回填记录。在「今日作战台」「破冰」或「帮我回」点击「标记已发送」后将自动出现在这里。
           </div>
-          <div v-for="lg in (weeklyReview?.recentLogs || [])" :key="lg.id" class="flex items-center justify-between gap-2 text-xs py-1.5 border-b border-[var(--app-border,#f1f5f9)]">
-            <div class="min-w-0 flex-1">
-              <span class="font-medium mr-1.5" :class="{ 'privacy-blur': privacyMode }">{{ lg.displayName || lg.username }}</span>
-              <span class="px-1.5 py-0.2 rounded text-[10px] mr-1.5" :class="lg.outcome === 'rejected' ? 'bg-rose-50 text-rose-600' : lg.outcome === 'progressed' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'">
-                {{ outcomeLabel(lg.outcome) }}
-              </span>
-              <span class="text-[var(--app-text-muted,#666)] truncate">{{ lg.contentSnapshot || lg.rejectReason || lg.actionType }}</span>
+          <div v-for="lg in (weeklyReview?.recentLogs || [])" :key="lg.id" class="flex items-center justify-between gap-3 text-xs py-2 border-b border-[var(--app-border,#f1f5f9)]">
+            <div class="min-w-0 flex-1 overflow-hidden">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-medium truncate max-w-[180px]" :class="{ 'privacy-blur': privacyMode }">{{ lg.displayName || lg.username }}</span>
+                <span class="px-1.5 py-0.2 rounded text-[10px] shrink-0" :class="lg.outcome === 'rejected' ? 'bg-rose-50 text-rose-600' : lg.outcome === 'progressed' ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'">
+                  {{ outcomeLabel(lg.outcome) }}
+                </span>
+              </div>
+              <div class="text-[var(--app-text-muted,#666)] truncate mt-0.5" :title="lg.contentSnapshot || lg.rejectReason || lg.actionType">
+                {{ lg.contentSnapshot || lg.rejectReason || lg.actionType }}
+              </div>
             </div>
-            <div v-if="lg.outcome === 'sent'" class="flex items-center gap-1 shrink-0">
-              <button type="button" class="px-2 py-0.5 rounded border border-blue-200 text-blue-600 text-[10px]" @click="quickLogOutcome(lg, 'replied')">标为已回</button>
-              <button type="button" class="px-2 py-0.5 rounded border border-emerald-200 text-emerald-700 text-[10px]" @click="quickLogOutcome(lg, 'progressed')">标为推进</button>
+            <div v-if="lg.outcome === 'sent'" class="flex items-center gap-1.5 shrink-0">
+              <button type="button" class="px-2 py-0.5 rounded border border-blue-200 bg-white text-blue-600 text-[10.5px] hover:bg-blue-50 whitespace-nowrap" @click="quickLogOutcome(lg, 'replied')">标为已回</button>
+              <button type="button" class="px-2 py-0.5 rounded border border-emerald-200 bg-white text-emerald-700 text-[10.5px] hover:bg-emerald-50 whitespace-nowrap" @click="quickLogOutcome(lg, 'progressed')">标为推进</button>
             </div>
           </div>
         </section>
@@ -1564,6 +1562,7 @@ const savingSops = ref(false)
 const nowDate = new Date()
 const calendarYear = ref(nowDate.getFullYear())
 const calendarMonth = ref(nowDate.getMonth() + 1)
+const calendarSpanMonths = ref(1)
 const calendarEventsByDate = ref({})
 
 const loadingQueue = ref(false)
@@ -2125,12 +2124,13 @@ const changeReviewDays = (d) => {
   void loadWeeklyReview()
 }
 
-const loadCalendar = async (y = calendarYear.value, m = calendarMonth.value) => {
+const loadCalendar = async (y = calendarYear.value, m = calendarMonth.value, spanMonths = calendarSpanMonths.value) => {
   if (!selectedAccount.value) return
   try {
-    const resp = await api.getCrmCalendar(selectedAccount.value, y, m)
+    const resp = await api.getCrmCalendar(selectedAccount.value, y, m, spanMonths)
     calendarYear.value = Number(resp?.year || y)
     calendarMonth.value = Number(resp?.month || m)
+    calendarSpanMonths.value = Number(resp?.spanMonths || spanMonths || 1)
     calendarEventsByDate.value = resp?.eventsByDate || {}
   } catch (e) {
     globalError.value = e?.message || '加载运营日历失败'
@@ -2139,13 +2139,21 @@ const loadCalendar = async (y = calendarYear.value, m = calendarMonth.value) => 
 
 const switchToCalendarView = () => {
   journeySubView.value = 'calendar'
-  void loadCalendar(calendarYear.value, calendarMonth.value)
+  let savedSpan = calendarSpanMonths.value
+  if (process.client && typeof window !== 'undefined') {
+    try {
+      if (window.localStorage.getItem('wda_crm_cal_mode_v1') === '180d') savedSpan = 6
+    } catch {}
+  }
+  calendarSpanMonths.value = savedSpan
+  void loadCalendar(calendarYear.value, calendarMonth.value, savedSpan)
 }
 
-const onCalendarChangeMonth = ({ year, month }) => {
+const onCalendarChangeMonth = ({ year, month, spanMonths }) => {
   calendarYear.value = year
   calendarMonth.value = month
-  void loadCalendar(year, month)
+  if (spanMonths) calendarSpanMonths.value = spanMonths
+  void loadCalendar(year, month, calendarSpanMonths.value)
 }
 
 const switchRulesSubView = (id) => {

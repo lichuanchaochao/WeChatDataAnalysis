@@ -427,3 +427,16 @@ def test_p0_journey_sops_due_tasks_and_operation_calendar(tmp_path: Path) -> Non
     assert any(e["type"] == "milestone" and "交房验房" in e["title"] for e in ev_by_date.get("2026-12-20", []))
     assert any(e["type"] == "promise" and "发报价单" in e["title"] for e in ev_by_date.get("2026-12-15", []))
 
+    # 5. 180天（6个月）运营日历应跨年聚合未来 6 个月事件
+    cal180 = compute_operation_calendar(
+        "wxid_me",
+        year=2026,
+        month=12,
+        span_months=6,
+        promises=[{"username": "wxid_cust1", "displayName": "张姐", "status": "active", "dueText": "2027-03-10", "content": "春季复购回访"}],
+        root=tmp_path,
+    )
+    assert cal180["spanMonths"] == 6
+    assert len(cal180["months"]) == 6
+    assert any(e["type"] == "promise" and "春季复购回访" in e["title"] for e in cal180["eventsByDate"].get("2027-03-10", []))
+

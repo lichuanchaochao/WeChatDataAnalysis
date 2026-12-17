@@ -1547,11 +1547,12 @@ export const useApi = () => {
   const completeCrmJourneyStep = async (payload = {}) => {
     return await request('/crm/journey-steps/complete', { method: 'POST', body: payload })
   }
-  const getCrmCalendar = async (account = '', year = 0, month = 0) => {
+  const getCrmCalendar = async (account = '', year = 0, month = 0, spanMonths = 1) => {
     const p = new URLSearchParams()
     if (account) p.set('account', account)
     if (year) p.set('year', String(year))
     if (month) p.set('month', String(month))
+    if (spanMonths && Number(spanMonths) > 1) p.set('span_months', String(spanMonths))
     const qs = p.toString()
     return await request(`/crm/calendar${qs ? `?${qs}` : ''}`)
   }

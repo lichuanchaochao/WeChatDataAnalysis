@@ -567,18 +567,19 @@ def api_complete_journey_step(req: CompleteJourneyStepRequest):
     return {"status": "success", "completed": done}
 
 
-@router.get("/calendar", summary="私域运营日历（按自然月聚合旅途SOP到期、关键日子与承诺）")
+@router.get("/calendar", summary="私域运营日历（支持单月或 180 天 6 个月总览）")
 def api_get_operation_calendar(
     account: Optional[str] = None,
     year: int = Query(default=0),
     month: int = Query(default=0),
+    span_months: int = Query(default=1, ge=1, le=12),
 ):
     acc = _resolve_account_dir(account).name
     now_dt = datetime.now()
     y = year if 2020 <= year <= 2100 else now_dt.year
     m = month if 1 <= month <= 12 else now_dt.month
     promises = list_promises(acc)
-    data = compute_operation_calendar(acc, year=y, month=m, promises=promises)
+    data = compute_operation_calendar(acc, year=y, month=m, span_months=span_months, promises=promises)
     return {"status": "success", "account": acc, **data}
 
 

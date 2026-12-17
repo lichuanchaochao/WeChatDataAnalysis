@@ -1645,17 +1645,29 @@ def compute_operation_calendar(
     *,
     year: int,
     month: int,
+    span_months: int = 1,
     promises: list[dict[str, Any]] | None = None,
     now_ts: int | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """Build a monthly Private-Domain Operation Calendar aggregating Journey SOP dates, milestones, and promises."""
+    """Build a monthly or 180-day (6-month) Private-Domain Operation Calendar aggregating Journey SOP dates, milestones, and promises."""
     import calendar as _cal
 
     y = max(2020, min(2100, int(year)))
     m = max(1, min(12, int(month)))
+    span = max(1, min(12, int(span_months or 1)))
     _, days_in_month = _cal.monthrange(y, m)
-    month_prefix = f"{y:04d}-{m:02d}-"
+    months_meta: list[dict[str, int]] = []
+    valid_prefixes: set[str] = set()
+    cy, cm = y, m
+    for _ in range(span):
+        _, dim = _cal.monthrange(cy, cm)
+        months_meta.append({"year": cy, "month": cm, "daysInMonth": dim})
+        valid_prefixes.add(f"{cy:04d}-{cm:02d}-")
+        cm += 1
+        if cm > 12:
+            cm = 1
+            cy += 1
     now = int(now_ts or time.time())
 
     sops = get_journey_sops(account, root=root)
@@ -1666,9 +1678,9 @@ def compute_operation_calendar(
     events_by_date: dict[str, list[dict[str, Any]]] = {}
 
     def _push(date_str: str, ev: dict[str, Any]) -> None:
-        if not date_str.startswith(month_prefix):
+        if len(date_str) < 10 or date_str[:8] not in valid_prefixes:
             return
-        events_by_date.setdefault(date_str, []).append(ev)
+        events_by_date.setdefault(date_str[:10], []).append(ev)
 
     for c in contacts:
         uname = c["username"]
@@ -1724,7 +1736,7 @@ def compute_operation_calendar(
         if p.get("status") not in {"active", "pending_confirm"}:
             continue
         due_txt = str(p.get("dueText") or p.get("dueDate") or "").strip()
-        if len(due_txt) >= 10 and due_txt[:10].startswith(month_prefix):
+        if len(due_txt) >= 10 and due_txt[:8] in valid_prefixes:
             _push(
                 due_txt[:10],
                 {
@@ -1743,6 +1755,8 @@ def compute_operation_calendar(
     return {
         "year": y,
         "month": m,
+        "spanMonths": span,
+        "months": months_meta,
         "daysInMonth": days_in_month,
         "eventsByDate": events_by_date,
         "totalEvents": sum(len(v) for v in events_by_date.values()),
