@@ -1557,6 +1557,46 @@ export const useApi = () => {
     return await request(`/crm/calendar${qs ? `?${qs}` : ''}`)
   }
 
+  // ==================== Phase 1 自动化动作网关 / 防风控总控 / 联系人变化 ====================
+  const getAutomationSettings = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/automation/settings${q}`)
+  }
+  const saveAutomationSettings = async (payload = {}) => {
+    return await request('/automation/settings', { method: 'PUT', body: payload })
+  }
+  const listWeixinAutomationWindows = async () => {
+    return await request('/automation/windows')
+  }
+  const calibrateAutomationOcr = async (payload = {}) => {
+    return await request('/automation/ocr-calibrate', { method: 'POST', body: payload })
+  }
+  const resetAutomationCircuit = async (account = '') => {
+    return await request('/automation/circuit/reset', { method: 'POST', body: { account } })
+  }
+  const sendViaAutomation = async (payload = {}) => {
+    return await request('/automation/send', { method: 'POST', body: payload })
+  }
+  const getAutomationOutbox = async (account = '', limit = 80, offset = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (limit) p.set('limit', String(limit))
+    if (offset) p.set('offset', String(offset))
+    const qs = p.toString()
+    return await request(`/automation/outbox${qs ? `?${qs}` : ''}`)
+  }
+  const getContactInsights = async (account = '', limit = 80, offset = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (limit) p.set('limit', String(limit))
+    if (offset) p.set('offset', String(offset))
+    const qs = p.toString()
+    return await request(`/contacts/insights${qs ? `?${qs}` : ''}`)
+  }
+  const refreshContactInsights = async (account = '') => {
+    return await request('/contacts/insights/refresh', { method: 'POST', body: { account } })
+  }
+
 
   return {
     pickSystemDirectory,
@@ -1740,5 +1780,14 @@ export const useApi = () => {
     saveCrmJourneySops,
     completeCrmJourneyStep,
     getCrmCalendar,
+    getAutomationSettings,
+    saveAutomationSettings,
+    listWeixinAutomationWindows,
+    calibrateAutomationOcr,
+    resetAutomationCircuit,
+    sendViaAutomation,
+    getAutomationOutbox,
+    getContactInsights,
+    refreshContactInsights,
   }
 }

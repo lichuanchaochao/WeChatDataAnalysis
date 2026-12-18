@@ -61,6 +61,16 @@
           <button
             type="button"
             class="header-btn-icon"
+            :disabled="!selectedContact"
+            aria-label="真实发送"
+            title="真实发送到电脑端微信（免UIA+OCR防发错+本地库回读）"
+            @click="openDirectSend"
+          >
+            <span class="text-[11px] font-medium px-0.5">直发</span>
+          </button>
+          <button
+            type="button"
+            class="header-btn-icon"
             :disabled="isLoadingMessages || isJumpingToFirst"
             :aria-busy="isJumpingToFirst"
             aria-label="从第一条消息开始阅读"
@@ -208,12 +218,50 @@
         :class="{ 'privacy-blur': privacyMode }"
       >{{ groupAnnouncement }}</p>
     </GuideDialog>
+
+    <!-- 真实发送弹窗（免UIA + OCR标题校验 + 本地实时库回读） -->
+    <div v-if="directSendOpen" class="fixed inset-0 z-[9999] bg-black/40 flex items-center justify-center p-4" @click.self="closeDirectSend">
+      <div class="w-full max-w-md rounded-2xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-2xl p-4 flex flex-col gap-3 text-[var(--app-text-primary,#111)]">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <div class="text-sm font-semibold">真实发送到电脑端微信</div>
+            <div class="text-[11px] text-[var(--app-text-muted,#888)]">目标：{{ selectedContact?.name }}（将经顶栏 OCR 核对名称后发送）</div>
+          </div>
+          <button type="button" class="px-2 py-0.5 rounded text-xs text-[var(--app-text-muted,#666)] hover:bg-gray-100" @click="closeDirectSend">关闭</button>
+        </div>
+        <textarea
+          v-model="directSendText"
+          rows="4"
+          placeholder="输入要真实发送到微信的文字内容…"
+          class="w-full p-2.5 text-xs rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y"
+        />
+        <div v-if="directSendError" class="text-[11px] text-rose-600">{{ directSendError }}</div>
+        <div v-if="directSendResult" class="text-[11px] px-2.5 py-2 rounded-lg border" :class="directSendResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-900'">
+          {{ directSendResult.message || directSendResult.status }}
+        </div>
+        <div class="flex items-center justify-between gap-2 pt-1">
+          <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">结果未知时绝不自动重发，请先在微信核对</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs" @click="closeDirectSend">取消</button>
+            <button
+              type="button"
+              class="px-3.5 py-1 rounded-md bg-[#07c160] text-white text-xs font-medium disabled:opacity-50"
+              :disabled="directSending || !directSendText.trim()"
+              @click="runDirectSend"
+            >
+              {{ directSending ? '发送中…' : '确认真实发送' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script>
-import { defineComponent } from 'vue'
+import { defineComponent, ref } from 'vue'
 import MessageList from '~/components/chat/MessageList.vue'
+import { useApi } from '~/composables/useApi'
 
 export default defineComponent({
   name: 'ConversationPane',
@@ -222,6 +270,53 @@ export default defineComponent({
     state: { type: Object, required: true }
   },
   setup(props) {
+    const api = useApi()
+    const directSendOpen = ref(false)
+    const directSendText = ref('')
+    const directSending = ref(false)
+    const directSendResult = ref(null)
+    const directSendError = ref('')
+
+    const openDirectSend = () => {
+      directSendText.value = ''
+      directSendResult.value = null
+      directSendError.value = ''
+      directSendOpen.value = true
+    }
+    const closeDirectSend = () => {
+      if (directSending.value) return
+      directSendOpen.value = false
+    }
+    const runDirectSend = async () => {
+      const c = props.state?.selectedContact?.value
+      if (!c || directSending.value) return
+      const text = String(directSendText.value || '').trim()
+      if (!text) return
+      directSending.value = true
+      directSendError.value = ''
+      directSendResult.value = null
+      try {
+        const account = props.state?.selectedAccount?.value || ''
+        const resp = await api.sendViaAutomation({
+          account,
+          target_username: String(c.username || c.id || '').trim(),
+          search_key: String(c.name || c.displayName || '').trim(),
+          expect_title: String(c.name || c.displayName || '').trim(),
+          text,
+          manual: true,
+        })
+        directSendResult.value = resp
+        if (resp?.ok) {
+          directSendText.value = ''
+          setTimeout(() => { void props.state?.refreshSelectedMessages?.() }, 1200)
+        }
+      } catch (e) {
+        directSendError.value = e?.message || '真实发送失败'
+      } finally {
+        directSending.value = false
+      }
+    }
+
     const handleReturnToLatest = async () => {
       if (typeof props.state?.returnToLatestMessages === 'function') {
         await props.state.returnToLatestMessages()
@@ -251,7 +346,15 @@ export default defineComponent({
     return {
       ...props.state,
       handleReturnToLatest,
-      openCurrentPersona
+      openCurrentPersona,
+      directSendOpen,
+      directSendText,
+      directSending,
+      directSendResult,
+      directSendError,
+      openDirectSend,
+      closeDirectSend,
+      runDirectSend,
     }
   }
 })

@@ -1,0 +1,1100 @@
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+from .automation_governor import check_governor, compute_args_digest, record_send_outcome
+from .automation_store import (
+    DEFAULT_GOVERNOR_CONFIG,
+    DEFAULT_TITLE_REGION,
+    OutboxConflictError,
+    create_or_get_outbox,
+    get_governor_config,
+    get_outbox_item,
+    update_outbox_state,
+)
+
+IS_WINDOWS = sys.platform == "win32"
+
+CF_UNICODETEXT = 13
+CF_HDROP = 15
+GMEM_MOVEABLE = 0x0002
+GMEM_ZEROINIT = 0x0040
+SW_RESTORE = 9
+SW_SHOW = 5
+VK_CONTROL = 0x11
+VK_RETURN = 0x0D
+VK_ESCAPE = 0x1B
+VK_F = 0x46
+VK_V = 0x56
+VK_A = 0x41
+KEYEVENTF_KEYUP = 0x0002
+INPUT_KEYBOARD = 1
+MAPVK_VK_TO_VSC = 0
+
+
+if IS_WINDOWS:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+    kernel32.GlobalAlloc.argtypes = [wt.UINT, ctypes.c_size_t]
+    kernel32.GlobalAlloc.restype = wt.HGLOBAL
+    kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wt.BOOL
+    user32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+    user32.SetClipboardData.restype = wt.HANDLE
+else:
+    user32 = None  # type: ignore[assignment]
+    kernel32 = None  # type: ignore[assignment]
+
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("_pad", ctypes.c_byte * 32)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _INPUT_UNION)]
+
+
+@dataclass
+class WeixinWindow:
+    pid: int
+    hwnd: int
+    visible: bool
+    class_name: str
+    title: str
+    left: int
+    top: int
+    width: int
+    height: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "hwnd": self.hwnd,
+            "visible": self.visible,
+            "className": self.class_name,
+            "title": self.title,
+            "rect": [self.left, self.top, self.width, self.height],
+        }
+
+
+# ---------------------------------------------------------------------------
+# Win32 helpers
+# ---------------------------------------------------------------------------
+
+
+def get_idle_seconds() -> float:
+    if not IS_WINDOWS:
+        return 0.0
+    lii = LASTINPUTINFO()
+    lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not user32.GetLastInputInfo(ctypes.byref(lii)):
+        return 0.0
+    tick = kernel32.GetTickCount()
+    return ((tick - lii.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+def wait_for_idle(min_idle_seconds: float, max_wait_seconds: float = 15.0) -> bool:
+    if min_idle_seconds <= 0:
+        return True
+    deadline = time.time() + max_wait_seconds
+    while time.time() < deadline:
+        if get_idle_seconds() >= min_idle_seconds:
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def list_weixin_main_windows() -> list[WeixinWindow]:
+    if not IS_WINDOWS:
+        return []
+    try:
+        import psutil
+    except Exception:
+        return []
+    pids = {
+        p.pid
+        for p in psutil.process_iter(["pid", "name"])
+        if (p.info.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+    }
+    found: list[WeixinWindow] = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in pids:
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        txt_buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, txt_buf, 256)
+        cls = cls_buf.value
+        txt = txt_buf.value
+        rect = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        w = rect.right - rect.left
+        h = rect.bottom - rect.top
+        is_main = (
+            ("QWindowIcon" in cls and txt in {"微信", "Weixin", "WeChat"} and w >= 500 and h >= 400)
+            or cls == "WeChatMainWndForPC"
+        )
+        if is_main:
+            found.append(
+                WeixinWindow(
+                    pid=pid.value,
+                    hwnd=int(hwnd),
+                    visible=bool(user32.IsWindowVisible(hwnd)),
+                    class_name=cls,
+                    title=txt,
+                    left=rect.left,
+                    top=rect.top,
+                    width=w,
+                    height=h,
+                )
+            )
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    found.sort(key=lambda x: (not x.visible, -(x.width * x.height)))
+    return found
+
+
+def pick_target_window(bound_hwnd: int = 0, bound_pid: int = 0) -> WeixinWindow | None:
+    wins = list_weixin_main_windows()
+    if not wins:
+        return None
+    if bound_hwnd:
+        for w in wins:
+            if w.hwnd == bound_hwnd:
+                return w
+    if bound_pid:
+        for w in wins:
+            if w.pid == bound_pid:
+                return w
+    return wins[0]
+
+
+def activate_window(hwnd: int) -> tuple[int, int, int, int]:
+    if not IS_WINDOWS:
+        raise RuntimeError("Win32 window activation requires Windows")
+    if not user32.IsWindowVisible(hwnd):
+        user32.ShowWindow(hwnd, SW_SHOW)
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    else:
+        user32.ShowWindow(hwnd, SW_SHOW)
+
+    fg = user32.GetForegroundWindow()
+    cur_tid = kernel32.GetCurrentThreadId()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+    attached_fg = False
+    attached_tgt = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if tgt_tid and tgt_tid != cur_tid:
+            attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        user32.SetFocus(hwnd)
+    finally:
+        if attached_tgt:
+            user32.AttachThreadInput(cur_tid, tgt_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+    time.sleep(0.35)
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def _send_vk(vk: int, key_up: bool = False) -> None:
+    if not IS_WINDOWS:
+        return
+    scan = user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC)
+    flags = KEYEVENTF_KEYUP if key_up else 0
+    inp = INPUT(type=INPUT_KEYBOARD)
+    inp.u.ki = KEYBDINPUT(wVk=vk, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=0)
+    user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def send_hotkey(*vks: int, hold: float = 0.04) -> None:
+    for vk in vks:
+        _send_vk(vk, False)
+        time.sleep(hold)
+    for vk in reversed(vks):
+        _send_vk(vk, True)
+        time.sleep(hold)
+
+
+def click_screen_point(x: int, y: int) -> None:
+    if not IS_WINDOWS:
+        return
+    orig = wt.POINT()
+    user32.GetCursorPos(ctypes.byref(orig))
+    user32.SetCursorPos(int(x), int(y))
+    time.sleep(0.05)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)
+    time.sleep(0.04)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)
+    time.sleep(0.08)
+    user32.SetCursorPos(orig.x, orig.y)
+
+
+def set_clipboard_text(text: str) -> None:
+    if not IS_WINDOWS:
+        raise RuntimeError("Windows clipboard requires Windows")
+    data = (str(text) + "\x00").encode("utf-16-le")
+    for _ in range(5):
+        if user32.OpenClipboard(0):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("Failed to open Windows clipboard")
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len(data))
+        if not hmem:
+            raise RuntimeError("GlobalAlloc failed")
+        ptr = kernel32.GlobalLock(hmem)
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_UNICODETEXT, hmem):
+            raise RuntimeError("SetClipboardData(CF_UNICODETEXT) failed")
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_files(paths: list[str]) -> None:
+    if not IS_WINDOWS:
+        raise RuntimeError("Windows clipboard requires Windows")
+    abs_paths = [str(Path(p).resolve()) for p in paths]
+    if not abs_paths:
+        raise ValueError("paths is empty")
+    files_blob = ("\x00".join(abs_paths) + "\x00\x00").encode("utf-16-le")
+    header = struct.pack("<IiiII", 20, 0, 0, 0, 1)
+    payload = header + files_blob
+    for _ in range(5):
+        if user32.OpenClipboard(0):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("Failed to open Windows clipboard for CF_HDROP")
+    try:
+        user32.EmptyClipboard()
+        hmem = kernel32.GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len(payload))
+        if not hmem:
+            raise RuntimeError("GlobalAlloc failed for CF_HDROP")
+        ptr = kernel32.GlobalLock(hmem)
+        ctypes.memmove(ptr, payload, len(payload))
+        kernel32.GlobalUnlock(hmem)
+        if not user32.SetClipboardData(CF_HDROP, hmem):
+            raise RuntimeError("SetClipboardData(CF_HDROP) failed")
+    finally:
+        user32.CloseClipboard()
+
+
+# ---------------------------------------------------------------------------
+# WinRT OCR & Title Verification
+# ---------------------------------------------------------------------------
+
+
+def normalize_ocr(s: str) -> str:
+    return "".join((s or "").split()).lower()
+
+
+def run_winrt_ocr_lines(image_path: Path, lang: str = "zh-Hans-CN") -> list[dict[str, Any]]:
+    img_escaped = str(image_path.resolve()).replace("'", "''")
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+
+function Await-WinRT($op, $resultType) {{
+    $t = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+    $t.Wait(-1) | Out-Null
+    return $t.Result
+}}
+
+$file = Await-WinRT ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{img_escaped}')) ([Windows.Storage.StorageFile])
+$stream = Await-WinRT ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('{lang}'))
+if (-not $engine) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }}
+$res = Await-WinRT ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$out = @()
+foreach ($line in $res.Lines) {{
+    $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+    foreach ($w in $line.Words) {{
+        $r = $w.BoundingRect
+        if ($r.X -lt $minX) {{ $minX = $r.X }}
+        if ($r.Y -lt $minY) {{ $minY = $r.Y }}
+        if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
+        if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+    }}
+    $out += [PSCustomObject]@{{
+        text = $line.Text
+        x = [math]::Round($minX)
+        y = [math]::Round($minY)
+        w = [math]::Round($maxX - $minX)
+        h = [math]::Round($maxY - $minY)
+    }}
+}}
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+ConvertTo-Json -InputObject $out -Compress
+"""
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"WinRT OCR failed: {proc.stderr.strip()}")
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        return []
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, list) else [parsed]
+
+
+def _grab_bbox(x1: int, y1: int, x2: int, y2: int, save_path: Path, scale: float = 1.0):
+    from PIL import Image, ImageGrab
+
+    img = ImageGrab.grab(bbox=(x1, y1, x2, y2), all_screens=True)
+    if scale and abs(scale - 1.0) > 0.01:
+        img = img.resize(
+            (max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+            Image.Resampling.BICUBIC,
+        )
+    save_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(save_path)
+    return save_path
+
+
+def capture_title_strip(
+    rect: tuple[int, int, int, int],
+    title_region: dict[str, float] | None = None,
+    save_path: Path | None = None,
+) -> Path:
+    region = dict(DEFAULT_TITLE_REGION)
+    if isinstance(title_region, dict):
+        for k in region:
+            try:
+                region[k] = max(0.0, min(1.0, float(title_region.get(k, region[k]))))
+            except (TypeError, ValueError):
+                pass
+    left, top, width, height = rect
+    x1 = left + int(width * region["x_start_ratio"])
+    y1 = top + int(height * region["y_start_ratio"])
+    x2 = left + int(width * region["x_end_ratio"])
+    y2 = top + int(height * region["y_end_ratio"])
+    out = save_path or Path(tempfile.gettempdir()) / f"wda_title_{uuid.uuid4().hex[:8]}.png"
+    return _grab_bbox(x1, y1, x2, y2, out, scale=2.0)
+
+
+def locate_and_click_search_result(
+    rect: tuple[int, int, int, int],
+    target: str,
+    expect_title: str,
+    *,
+    drop_path: Path | None = None,
+) -> dict[str, Any]:
+    left, top, width, height = rect
+    x1 = left + int(width * 0.06)
+    y1 = top + int(height * 0.08)
+    x2 = left + int(width * 0.34)
+    y2 = top + int(height * 0.68)
+    tmp_path = drop_path or (Path(tempfile.gettempdir()) / f"wda_dropdown_{uuid.uuid4().hex[:8]}.png")
+    _grab_bbox(x1, y1, x2, y2, tmp_path, scale=1.0)
+
+    lines = run_winrt_ocr_lines(tmp_path)
+    lines.sort(key=lambda item: int(item.get("y") or 0))
+
+    section = "unknown"
+    valid_sections = {"联系人", "最常使用", "群聊", "功能"}
+    stop_sections = {"聊天记录", "公众号", "视频号", "小程序"}
+    needles = [normalize_ocr(expect_title), normalize_ocr(target)]
+    needles = [n for n in needles if n]
+
+    picked = None
+    for ln in lines:
+        norm = normalize_ocr(str(ln.get("text") or ""))
+        if not norm:
+            continue
+        if "搜索网络" in norm or "网络结果" in norm:
+            section = "network"
+            continue
+        if any(norm == s or norm.startswith(s) for s in valid_sections):
+            section = norm
+            continue
+        if any(norm == s or norm.startswith(s) for s in stop_sections):
+            section = "stop"
+            continue
+        if section in {"network", "stop"}:
+            continue
+        if any(n in norm for n in needles):
+            picked = ln
+            break
+
+    if not picked:
+        return {"clicked": False, "lines": [l.get("text") for l in lines]}
+
+    click_x = x1 + int(picked["x"]) + max(20, int(picked["w"]) // 2)
+    click_y = y1 + int(picked["y"]) + max(8, int(picked["h"]) // 2)
+    click_screen_point(click_x, click_y)
+    return {"clicked": True, "picked": picked, "clickPoint": [click_x, click_y]}
+
+
+# ---------------------------------------------------------------------------
+# Local WCDB_REALTIME readback
+# ---------------------------------------------------------------------------
+
+
+def _decode_live_content(raw: Any) -> str:
+    if isinstance(raw, (bytes, bytearray)):
+        b = bytes(raw)
+        if b[:4] == b"\x28\xb5\x2f\xfd":
+            try:
+                import zstandard as zstd
+
+                return zstd.ZstdDecompressor().decompress(b).decode("utf-8", errors="ignore")
+            except Exception:
+                return ""
+        return b.decode("utf-8", errors="ignore")
+    return str(raw or "")
+
+
+def poll_local_readback(
+    account_dir: Path | None,
+    target_username: str,
+    needle_text: str,
+    since_ts: int,
+    *,
+    has_files: bool = False,
+    timeout_sec: float = 6.0,
+) -> dict[str, Any]:
+    if not account_dir or not Path(account_dir).exists():
+        return {"verified": False, "reason": "account_dir_not_found"}
+    try:
+        from . import wcdb_realtime as wr
+    except Exception as exc:
+        return {"verified": False, "reason": f"wcdb_realtime_import_error:{exc}"}
+
+    deadline = time.time() + max(0.5, timeout_sec)
+    last_err = ""
+    while time.time() < deadline:
+        try:
+            conn = wr.WCDB_REALTIME.ensure_connected(Path(account_dir))
+            rows = wr.get_messages(conn.handle, target_username, limit=6, offset=0)
+            for r in rows or []:
+                ctime = int(r.get("create_time") or 0)
+                if ctime < since_ts - 15:
+                    continue
+                txt = _decode_live_content(r.get("message_content"))
+                if not txt and r.get("compress_content"):
+                    txt = _decode_live_content(r.get("compress_content"))
+                if needle_text and needle_text in txt:
+                    return {
+                        "verified": True,
+                        "verifiedBy": "text",
+                        "source": "wcdb_realtime",
+                        "username": target_username,
+                        "localId": r.get("local_id"),
+                        "serverId": r.get("server_id"),
+                        "createTime": ctime,
+                        "localType": r.get("local_type"),
+                    }
+                if has_files and not needle_text and ctime >= since_ts - 5:
+                    return {
+                        "verified": True,
+                        "verifiedBy": "new_message",
+                        "source": "wcdb_realtime",
+                        "username": target_username,
+                        "localId": r.get("local_id"),
+                        "serverId": r.get("server_id"),
+                        "createTime": ctime,
+                        "localType": r.get("local_type"),
+                    }
+        except Exception as exc:
+            last_err = str(exc)
+        time.sleep(0.8)
+    return {
+        "verified": False,
+        "reason": last_err or "not_found_in_realtime_db_within_timeout",
+        "username": target_username,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Adapters
+# ---------------------------------------------------------------------------
+
+
+def _adapter_clipboard_only(
+    *,
+    text: str = "",
+    files: list[str] | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    files = files or []
+    if text and not files:
+        set_clipboard_text(text)
+    elif files:
+        set_clipboard_files(files)
+    else:
+        return {"adapter": "clipboard_only", "state": "not_attempted", "reason": "empty_content"}
+    return {
+        "adapter": "clipboard_only",
+        "state": "clipboard_ready",
+        "attempted": False,
+        "verified": False,
+        "message": "内容已复制到系统剪贴板（仅复制模式，未触碰微信窗口）",
+    }
+
+
+def _adapter_win_direct_ocr(
+    *,
+    account: str = "",
+    account_dir: Path | None = None,
+    target_username: str = "",
+    search_key: str = "",
+    expect_title: str = "",
+    text: str = "",
+    files: list[str] | None = None,
+    cfg: dict[str, Any] | None = None,
+    wait_idle: bool = True,
+    **_: Any,
+) -> dict[str, Any]:
+    if not IS_WINDOWS:
+        return {"adapter": "win_direct_ocr", "state": "not_attempted", "reason": "windows_required"}
+    files = [str(Path(f).resolve()) for f in (files or []) if str(f or "").strip()]
+    if not text and not files:
+        return {"adapter": "win_direct_ocr", "state": "not_attempted", "reason": "empty_content"}
+    for f in files:
+        if not Path(f).is_file():
+            return {
+                "adapter": "win_direct_ocr",
+                "state": "not_attempted",
+                "reason": f"file_not_found:{f}",
+            }
+
+    merged = dict(DEFAULT_GOVERNOR_CONFIG)
+    if isinstance(cfg, dict):
+        merged.update(cfg)
+
+    if wait_idle and merged.get("idle_yield_enabled", True):
+        idle_sec = float(merged.get("idle_seconds") or 0.0)
+        if idle_sec > 0 and not wait_for_idle(idle_sec, max_wait_seconds=max(5.0, idle_sec + 5.0)):
+            return {
+                "adapter": "win_direct_ocr",
+                "state": "not_attempted",
+                "attempted": False,
+                "verified": False,
+                "reason": "user_active_idle_timeout",
+            }
+
+    win = pick_target_window(
+        int(merged.get("bound_hwnd") or 0), int(merged.get("bound_pid") or 0)
+    )
+    if not win:
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "not_attempted",
+            "attempted": False,
+            "verified": False,
+            "reason": "no_weixin_main_window_found",
+        }
+
+    search_str = str(search_key or "").strip() or str(expect_title or "").strip()
+    if not search_str:
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "not_attempted",
+            "attempted": False,
+            "verified": False,
+            "reason": "missing_search_key",
+        }
+    expect = str(expect_title or "").strip() or search_str
+
+    rect = activate_window(win.hwnd)
+    fg = int(user32.GetForegroundWindow() or 0)
+    if fg != win.hwnd:
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "not_attempted",
+            "attempted": False,
+            "verified": False,
+            "reason": "activate_window_failed",
+            "window": win.to_dict(),
+        }
+
+    # Ctrl+F -> paste unique key -> OCR-click local result (skip 搜一搜)
+    send_hotkey(VK_CONTROL, VK_F)
+    time.sleep(0.35)
+    set_clipboard_text(search_str)
+    send_hotkey(VK_CONTROL, VK_A)
+    time.sleep(0.08)
+    send_hotkey(VK_CONTROL, VK_V)
+    time.sleep(0.95)
+    pick_info = locate_and_click_search_result(rect, search_str, expect)
+    if not pick_info.get("clicked"):
+        send_hotkey(VK_ESCAPE)
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "target_mismatch",
+            "attempted": False,
+            "verified": False,
+            "reason": "search_result_not_found_in_dropdown",
+            "pickInfo": pick_info,
+            "window": win.to_dict(),
+        }
+    time.sleep(0.65)
+
+    # Title strip OCR verification (hard guard against sending to wrong person)
+    crop_path = capture_title_strip(rect, merged.get("title_region"))
+    try:
+        lines = run_winrt_ocr_lines(crop_path)
+        ocr_text = "\n".join(str(x.get("text") or "") for x in lines).strip()
+    finally:
+        try:
+            crop_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    if normalize_ocr(expect) not in normalize_ocr(ocr_text):
+        send_hotkey(VK_ESCAPE)
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "target_mismatch",
+            "attempted": False,
+            "verified": False,
+            "reason": "title_mismatch_aborted",
+            "ocrRaw": ocr_text,
+            "expectTitle": expect,
+            "window": win.to_dict(),
+        }
+
+    # Focus chat input explicitly
+    left, top, width, height = rect
+    click_screen_point(left + int(width * 0.62), top + int(height * 0.86))
+    time.sleep(0.2)
+
+    sent_ts = int(time.time())
+    send_results: list[dict[str, Any]] = []
+    if text:
+        set_clipboard_text(text)
+        time.sleep(0.15)
+        send_hotkey(VK_CONTROL, VK_V)
+        time.sleep(0.25)
+        send_hotkey(VK_RETURN)
+        send_results.append({"kind": "text", "sent": True})
+        time.sleep(0.35)
+
+    for fpath in files:
+        set_clipboard_files([fpath])
+        time.sleep(0.2)
+        send_hotkey(VK_CONTROL, VK_V)
+        time.sleep(0.45)
+        send_hotkey(VK_RETURN)
+        send_results.append({"kind": "file", "path": fpath, "sent": True})
+        time.sleep(0.55)
+
+    readback_timeout = float(merged.get("readback_timeout_seconds") or 6.0)
+    readback = poll_local_readback(
+        account_dir,
+        target_username,
+        text,
+        sent_ts,
+        has_files=bool(files),
+        timeout_sec=readback_timeout,
+    )
+    verified = bool(readback.get("verified"))
+    return {
+        "adapter": "win_direct_ocr",
+        "state": "accepted" if verified else "outcome_unknown",
+        "attempted": True,
+        "verified": verified,
+        "reason": "" if verified else str(readback.get("reason") or "readback_timeout"),
+        "window": win.to_dict(),
+        "pickInfo": pick_info,
+        "ocrMatched": True,
+        "ocrRaw": ocr_text,
+        "sent": send_results,
+        "readback": readback,
+        "sentAt": sent_ts,
+    }
+
+
+def _adapter_wecom_api(
+    *,
+    operation_id: str = "",
+    target_username: str = "",
+    text: str = "",
+    files: list[str] | None = None,
+    cfg: dict[str, Any] | None = None,
+    **_: Any,
+) -> dict[str, Any]:
+    merged = dict(DEFAULT_GOVERNOR_CONFIG)
+    if isinstance(cfg, dict):
+        merged.update(cfg)
+    base_url = str(merged.get("wecom_api_base_url") or "").strip().rstrip("/")
+    token = str(merged.get("wecom_api_token") or "").strip()
+    if not base_url:
+        return {
+            "adapter": "wecom_api",
+            "state": "not_attempted",
+            "attempted": False,
+            "verified": False,
+            "reason": "wecom_api_not_configured",
+        }
+    payload = json.dumps(
+        {
+            "operationId": operation_id,
+            "target": target_username,
+            "text": text,
+            "files": files or [],
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urlrequest.Request(
+        f"{base_url}/send",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
+        },
+        method="POST",
+    )
+    try:
+        with urlrequest.urlopen(req, timeout=10) as resp:
+            body = resp.read().decode("utf-8", errors="ignore")
+            status = int(getattr(resp, "status", 200) or 200)
+            accepted = 200 <= status < 300
+            return {
+                "adapter": "wecom_api",
+                "state": "accepted" if accepted else "failed",
+                "attempted": True,
+                "verified": accepted,
+                "httpStatus": status,
+                "response": body[:500],
+            }
+    except urlerror.HTTPError as exc:
+        return {
+            "adapter": "wecom_api",
+            "state": "failed" if exc.code < 500 else "outcome_unknown",
+            "attempted": True,
+            "verified": False,
+            "httpStatus": int(exc.code),
+            "reason": f"http_error:{exc.code}",
+        }
+    except Exception as exc:
+        return {
+            "adapter": "wecom_api",
+            "state": "outcome_unknown",
+            "attempted": True,
+            "verified": False,
+            "reason": f"network_error:{exc}",
+        }
+
+
+# ---------------------------------------------------------------------------
+# Unified gateway
+# ---------------------------------------------------------------------------
+
+
+def _file_signature(files: list[str] | None) -> list[dict[str, Any]]:
+    out = []
+    for f in files or []:
+        p = Path(str(f))
+        try:
+            st = p.stat()
+            out.append({"name": p.name, "size": int(st.st_size), "mtime": int(st.st_mtime)})
+        except Exception:
+            out.append({"name": p.name, "missing": True})
+    return out
+
+
+def send_via_gateway(
+    *,
+    account: str = "",
+    account_dir: Path | None = None,
+    target_username: str = "",
+    search_key: str = "",
+    expect_title: str = "",
+    text: str = "",
+    files: list[str] | None = None,
+    operation_id: str = "",
+    adapter_override: str = "",
+    manual: bool = True,
+    bypass_quiet: bool = False,
+    wait_idle: bool | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Single entry point for all real-send actions (manual click, automation, AI reply)."""
+    acc = str(account or "").strip()
+    files = [str(f) for f in (files or []) if str(f or "").strip()]
+    cfg = get_governor_config(acc, root=root)
+    adapter = str(adapter_override or "").strip() or str(cfg.get("adapter_mode") or "win_direct_ocr")
+    if adapter not in {"clipboard_only", "win_direct_ocr", "wecom_api"}:
+        adapter = "win_direct_ocr"
+
+    op_id = str(operation_id or "").strip() or uuid.uuid4().hex
+    args_for_digest = {
+        "adapter": adapter,
+        "target_username": target_username,
+        "search_key": search_key,
+        "expect_title": expect_title,
+        "text": str(text or ""),
+        "files": _file_signature(files),
+    }
+    digest = compute_args_digest(args_for_digest)
+
+    # Idempotent replay check BEFORE content/target validation:
+    # same operationId + same params always returns original receipt without re-sending.
+    if operation_id:
+        existing = get_outbox_item(op_id, root=root)
+        if existing is not None:
+            if existing["account"] != acc or existing["argsDigest"] != digest:
+                return {
+                    "ok": False,
+                    "status": "conflict",
+                    "code": "operation_conflict",
+                    "message": "同一操作编号被用于不同账号或不同参数，已拒绝重放",
+                    "allowed": False,
+                }
+            if existing["state"] in {"dispatched", "accepted", "outcome_unknown", "clipboard_ready"}:
+                return {
+                    "ok": existing["state"] in {"accepted", "clipboard_ready"},
+                    "status": "replayed",
+                    "code": "idempotent_replay",
+                    "message": "同一操作编号已执行过，直接返回原回执（不会重复发送）",
+                    "allowed": True,
+                    "replayed": True,
+                    "item": existing,
+                    "adapterResult": existing.get("adapterResult") or {},
+                }
+
+    if not target_username and not search_key:
+        return {
+            "ok": False,
+            "status": "invalid",
+            "code": "missing_target",
+            "message": "缺少发送目标（target_username / search_key）",
+            "allowed": False,
+        }
+    if not (str(text or "").strip() or files):
+        return {
+            "ok": False,
+            "status": "invalid",
+            "code": "empty_content",
+            "message": "发送内容不能为空",
+            "allowed": False,
+        }
+    for f in files:
+        if not Path(f).is_file():
+            return {
+                "ok": False,
+                "status": "invalid",
+                "code": "file_not_found",
+                "message": f"附件不存在：{f}",
+                "allowed": False,
+            }
+
+    msg_types = (["text"] if str(text or "").strip() else []) + (["file"] if files else [])
+
+    try:
+        item, created, replayed = create_or_get_outbox(
+            operation_id=op_id,
+            account=acc,
+            adapter=adapter,
+            target_username=target_username,
+            search_key=search_key,
+            target_title=expect_title,
+            message_types=msg_types,
+            content_preview=str(text or "") or (f"[附件] {Path(files[0]).name}" if files else ""),
+            args_digest=digest,
+            root=root,
+        )
+    except OutboxConflictError as exc:
+        return {
+            "ok": False,
+            "status": "conflict",
+            "code": "operation_conflict",
+            "message": str(exc),
+            "allowed": False,
+        }
+
+    # Idempotent replay: never re-send an already dispatched / accepted / unknown operation
+    if replayed and item["state"] in {"dispatched", "accepted", "outcome_unknown", "clipboard_ready"}:
+        return {
+            "ok": item["state"] in {"accepted", "clipboard_ready"},
+            "status": "replayed",
+            "code": "idempotent_replay",
+            "message": "同一操作编号已执行过，直接返回原回执（不会重复发送）",
+            "allowed": True,
+            "replayed": True,
+            "item": item,
+            "adapterResult": item.get("adapterResult") or {},
+        }
+
+    # Governor guards (clipboard_only never touches WeChat so it bypasses governor)
+    if adapter != "clipboard_only":
+        gov = check_governor(
+            acc,
+            target_username,
+            cfg,
+            manual=manual,
+            bypass_quiet=bypass_quiet,
+            account_dir=account_dir,
+            exclude_operation_id=op_id,
+            root=root,
+        )
+        if not gov.get("allowed"):
+            updated = update_outbox_state(
+                op_id,
+                "skipped",
+                adapter_result={"adapter": adapter, "state": "skipped", "reason": gov.get("reason"), "code": gov.get("code")},
+                error=str(gov.get("reason") or gov.get("code") or "governor_blocked"),
+                root=root,
+            )
+            return {
+                "ok": False,
+                "status": "skipped",
+                "code": gov.get("code") or "governor_blocked",
+                "message": gov.get("reason") or "被防风控总控台拦截",
+                "allowed": False,
+                "governor": gov,
+                "item": updated,
+            }
+
+    # Mark dispatched right before invoking adapter (so crash mid-flight -> outcome_unknown on recovery)
+    if adapter != "clipboard_only":
+        update_outbox_state(op_id, "dispatched", root=root)
+
+    final_wait_idle = (not manual) if wait_idle is None else bool(wait_idle)
+    try:
+        if adapter == "clipboard_only":
+            res = _adapter_clipboard_only(text=text, files=files)
+        elif adapter == "win_direct_ocr":
+            res = _adapter_win_direct_ocr(
+                account=acc,
+                account_dir=account_dir,
+                target_username=target_username,
+                search_key=search_key,
+                expect_title=expect_title,
+                text=text,
+                files=files,
+                cfg=cfg,
+                wait_idle=final_wait_idle,
+            )
+        else:
+            res = _adapter_wecom_api(
+                operation_id=op_id,
+                target_username=target_username,
+                text=text,
+                files=files,
+                cfg=cfg,
+            )
+    except Exception as exc:
+        res = {
+            "adapter": adapter,
+            "state": "outcome_unknown" if adapter != "clipboard_only" else "failed",
+            "attempted": adapter != "clipboard_only",
+            "verified": False,
+            "reason": f"adapter_exception:{exc}",
+        }
+
+    state = str(res.get("state") or "failed")
+    readback_id = 0
+    if isinstance(res.get("readback"), dict):
+        try:
+            readback_id = int(res["readback"].get("localId") or 0)
+        except (TypeError, ValueError):
+            readback_id = 0
+    updated = update_outbox_state(
+        op_id,
+        state,
+        adapter_result=res,
+        readback_msg_id=readback_id,
+        error=str(res.get("reason") or ""),
+        root=root,
+    )
+
+    if adapter != "clipboard_only":
+        succeeded = state in {"accepted", "outcome_unknown"} and bool(res.get("attempted", True))
+        record_send_outcome(
+            acc,
+            state_name=state,
+            succeeded=succeeded,
+            reason=str(res.get("reason") or ""),
+            cfg=cfg,
+            root=root,
+        )
+
+    ok = state in {"accepted", "clipboard_ready"}
+    msg_map = {
+        "accepted": "微信已受理，并通过本地实时库回读确认",
+        "clipboard_ready": "已复制到系统剪贴板，请切到微信粘贴发送",
+        "outcome_unknown": "已触发发送但暂未回读到落库记录，标记为结果未知（绝不自动重发，请人工核对）",
+        "target_mismatch": f"防发错人校验未通过已中止：{res.get('reason') or '标题不匹配'}",
+        "not_attempted": f"未执行发送：{res.get('reason') or '前置检查未通过'}",
+        "failed": f"发送失败：{res.get('reason') or ''}",
+    }
+    return {
+        "ok": ok,
+        "status": "success" if ok else state,
+        "code": "ok" if ok else str(res.get("reason") or state),
+        "message": msg_map.get(state, f"发送状态：{state}"),
+        "allowed": True,
+        "replayed": False,
+        "created": created,
+        "item": updated,
+        "adapterResult": res,
+    }

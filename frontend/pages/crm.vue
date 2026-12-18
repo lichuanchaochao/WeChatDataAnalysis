@@ -584,6 +584,7 @@
                 <div class="flex items-center justify-between gap-1 pt-0.5 flex-wrap" @click.stop>
                   <div class="flex items-center gap-1">
                     <button type="button" class="px-1.5 py-0.5 rounded bg-[#07c160] text-white text-[10px]" @click="markNbaSent(card)">标已发</button>
+                    <button type="button" class="px-1.5 py-0.5 rounded border border-[#07c160]/40 text-[#07c160] bg-[#07c160]/8 text-[10px] font-medium" title="调用自动化中心真实发送到电脑端微信（OCR核对+本地库回读）" @click="openNbaDirectSend(card)">真发</button>
                     <button type="button" class="px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10px]" @click="snoozeCard(card, 7)">稍后7天</button>
                     <button type="button" class="px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)] text-[10px] text-[var(--app-text-muted,#666)] hover:text-rose-600" @click="quickMoveToPool(card, 'dnd')">归勿扰</button>
                   </div>
@@ -1424,6 +1425,34 @@
         </div>
       </form>
     </div>
+
+    <!-- 弹窗：私域今日待办真实发送（统一走自动化中心网关） -->
+    <div v-if="nbaDirectModalOpen" class="fixed inset-0 z-[60] bg-black/40 flex items-center justify-center p-4" @mousedown.self="nbaDirectModalOpen = false">
+      <div class="w-full max-w-lg rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3 text-xs">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-semibold">真实发送到电脑端微信</h3>
+            <p class="text-[11px] text-[var(--app-text-muted,#888)] mt-0.5">目标：{{ nbaDirectCard?.displayName }}（顶栏 OCR 核对一致后才发送，结果未知不自动重发）</p>
+          </div>
+          <button type="button" class="text-[var(--app-text-muted,#888)] hover:text-[var(--app-text-primary,#111)]" @click="nbaDirectModalOpen = false">关闭</button>
+        </div>
+        <textarea
+          v-model="nbaDirectText"
+          rows="4"
+          placeholder="可在此微调后确认真实发送…"
+          class="w-full p-2.5 rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y"
+        />
+        <div v-if="nbaDirectResult" class="px-2.5 py-2 rounded-lg border" :class="nbaDirectResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-900'">
+          {{ nbaDirectResult.message || nbaDirectResult.status }}
+        </div>
+        <div class="flex items-center justify-end gap-2">
+          <button type="button" class="px-3 py-1 rounded border border-[var(--app-border,#e5e7eb)]" @click="nbaDirectModalOpen = false">取消</button>
+          <button type="button" class="px-4 py-1 rounded bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="nbaDirectSending || !nbaDirectText.trim()" @click="runNbaDirectSend">
+            {{ nbaDirectSending ? '发送中…' : '确认真实发送' }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1597,6 +1626,47 @@ const rejectReasons = ref([
   { id: 'already_handled', label: '线下已沟通过' },
 ])
 const rejectingUsername = ref('')
+const nbaDirectModalOpen = ref(false)
+const nbaDirectCard = ref(null)
+const nbaDirectText = ref('')
+const nbaDirectSending = ref(false)
+const nbaDirectResult = ref(null)
+
+const openNbaDirectSend = (card) => {
+  nbaDirectCard.value = card
+  nbaDirectText.value = String(card?.suggestedAction || card?.handoffPack?.suggestedHumanFirstLine || card?.whyNow || '').trim()
+  nbaDirectResult.value = null
+  nbaDirectModalOpen.value = true
+}
+
+const runNbaDirectSend = async () => {
+  const card = nbaDirectCard.value
+  if (!card || nbaDirectSending.value) return
+  const text = String(nbaDirectText.value || '').trim()
+  if (!text) return
+  nbaDirectSending.value = true
+  nbaDirectResult.value = null
+  try {
+    const resp = await api.sendViaAutomation({
+      account: selectedAccount.value,
+      target_username: card.username,
+      search_key: card.displayName || card.username,
+      expect_title: card.displayName || card.username,
+      text,
+      manual: true,
+    })
+    nbaDirectResult.value = resp
+    if (resp?.ok) {
+      await markNbaSent(card)
+      nbaDirectModalOpen.value = false
+      flashNotice(resp.message || `已真实发送给「${card.displayName}」并记录回填`)
+    }
+  } catch (e) {
+    nbaDirectResult.value = { ok: false, message: e?.message || '真实发送失败' }
+  } finally {
+    nbaDirectSending.value = false
+  }
+}
 
 // 五类记忆库
 const customerMemories = ref([])

@@ -138,6 +138,9 @@
               <circle cx="9" cy="7" r="4" />
               <path d="m16 11 2 2 4-4" />
             </svg>
+            <svg v-else-if="item.id === 'automation'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" />
+            </svg>
             <svg v-else-if="item.id === 'trash'" class="w-full h-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="3 6 5 6 21 6" />
               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
@@ -734,6 +737,8 @@ const goPayments = async () => { await navigateTo('/payments') }
 const goWrapped = async () => { await navigateTo('/wrapped') }
 const goAntiRecall = async () => { await navigateTo('/antirecall') }
 const goCrm = async () => { await navigateTo('/crm') }
+const isAutomationRoute = computed(() => route.path?.startsWith('/automation'))
+const goAutomation = async () => { await navigateTo('/automation') }
 const goGuide = async () => { await navigateTo('/') }
 const goSettings = () => { openSettingsDialog() }
 
@@ -896,7 +901,7 @@ const startSidebarResize = (e) => {
 const NAV_ORDER_STORAGE_KEY = 'wda_sidebar_nav_order_v1'
 const MORE_IDS_STORAGE_KEY = 'wda_sidebar_more_ids_v1'
 const DEFAULT_NAV_ORDER = [
-  'chat', 'crm', 'sns', 'favorites', 'files', 'contacts', 'biz',
+  'chat', 'crm', 'automation', 'sns', 'favorites', 'files', 'contacts', 'biz',
   'mini-programs', 'finder', 'payments', 'wrapped', 'antirecall', 'trash', 'export',
 ]
 const DEFAULT_MORE_IDS = ['biz', 'mini-programs', 'finder', 'wrapped', 'trash']
@@ -990,6 +995,7 @@ const navItemRegistry = computed(() => ({
   wrapped: { id: 'wrapped', title: '年度总结', isActive: () => isWrappedRoute.value, onClick: goWrapped },
   antirecall: { id: 'antirecall', title: '防撤回', isActive: () => isAntiRecallRoute.value, onClick: goAntiRecall },
   crm: { id: 'crm', title: '私域营销', isActive: () => isCrmRoute.value, onClick: goCrm },
+  automation: { id: 'automation', title: '自动化中心', isActive: () => isAutomationRoute.value, onClick: goAutomation },
   trash: { id: 'trash', title: '回收站', isActive: () => isTrashRoute.value, onClick: goTrash },
   export: { id: 'export', title: '导出', isActive: () => exportDialogOpen.value, onClick: openExportDialog, visible: () => showGlobalExportEntry.value },
 }))

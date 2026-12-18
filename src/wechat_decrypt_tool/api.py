@@ -171,6 +171,9 @@ from .routers.ai_copilot import router as _ai_copilot_router
 app.include_router(_ai_copilot_router)
 from .routers.crm import router as _crm_router
 app.include_router(_crm_router)
+from .routers.automation import router as _automation_router, contacts_router as _contacts_insights_router
+app.include_router(_automation_router)
+app.include_router(_contacts_insights_router)
 
 
 # Python's MIME database inherits Windows registry overrides.  Keep the
@@ -365,6 +368,18 @@ async def _startup_native_core() -> None:
 
     configure_native_core_entrypoint_optional()
     record_product_event("app_open")
+    try:
+        from .automation_store import recover_interrupted_state
+
+        recovered = recover_interrupted_state()
+        if recovered.get("outcomeUnknownMarked") or recovered.get("runningJobsPaused"):
+            logger.warning(
+                "[automation] startup recovery: outcomeUnknownMarked=%s runningJobsPaused=%s",
+                recovered.get("outcomeUnknownMarked"),
+                recovered.get("runningJobsPaused"),
+            )
+    except Exception:
+        logger.exception("Failed to recover interrupted automation state")
 
 
 @app.on_event("startup")
