@@ -1654,6 +1654,7 @@ const runNbaDirectSend = async () => {
       expect_title: card.displayName || card.username,
       text,
       manual: true,
+      bypass_quiet: true,
     })
     nbaDirectResult.value = resp
     if (resp?.ok) {

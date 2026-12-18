@@ -304,6 +304,7 @@ export default defineComponent({
           expect_title: String(c.name || c.displayName || '').trim(),
           text,
           manual: true,
+          bypass_quiet: true,
         })
         directSendResult.value = resp
         if (resp?.ok) {

@@ -267,6 +267,10 @@
               <input v-model="sendForm.bypass_quiet" type="checkbox" class="accent-[#07c160]" />
               <span>允许绕过免打扰时段</span>
             </label>
+            <label v-else class="inline-flex items-center gap-1.5 cursor-pointer select-none text-[11px]">
+              <input v-model="sendForm.bypass_quiet" type="checkbox" class="accent-[#07c160]" />
+              <span>人工点击允许绕过免打扰时段</span>
+            </label>
           </div>
 
           <label class="flex flex-col gap-1">
@@ -484,7 +488,7 @@ const sendForm = ref({
   text: '',
   filesText: '',
   manual: true,
-  bypass_quiet: false,
+  bypass_quiet: true,
 })
 const lastSendResult = ref(null)
 
