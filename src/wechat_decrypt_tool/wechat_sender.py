@@ -240,9 +240,41 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
             user32.AttachThreadInput(cur_tid, tgt_tid, False)
         if attached_fg:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
-    time.sleep(0.35)
+
+    time.sleep(0.15)
+    # Windows foreground lock can reject SetForegroundWindow from background backend processes.
+    # Fallback 1: Alt key tap unlocks foreground lock for this process.
+    if int(user32.GetForegroundWindow() or 0) != hwnd:
+        try:
+            user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU (Alt)
+            time.sleep(0.03)
+            user32.keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0)
+            time.sleep(0.05)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        time.sleep(0.15)
+    # Fallback 2: SwitchToThisWindow
+    if int(user32.GetForegroundWindow() or 0) != hwnd:
+        try:
+            user32.SwitchToThisWindow(hwnd, True)
+        except Exception:
+            pass
+        time.sleep(0.15)
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    # Fallback 3: real mouse click on the window title bar area always activates a window
+    if int(user32.GetForegroundWindow() or 0) != hwnd:
+        try:
+            cx = rect.left + max(40, (rect.right - rect.left) // 2)
+            cy = rect.top + 22
+            click_screen_point(cx, cy)
+            time.sleep(0.2)
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        except Exception:
+            pass
+    time.sleep(0.2)
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 
@@ -389,13 +421,18 @@ foreach ($line in $res.Lines) {{
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 ConvertTo-Json -InputObject $out -Compress
 """
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=20,
-    )
+    cmd = ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", ps_script]
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "timeout": 20,
+    }
+    if IS_WINDOWS:
+        # Critical: prevent PowerShell subprocess from opening/flashing a console window
+        # and stealing foreground focus from Weixin.exe during automated sends!
+        run_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    proc = subprocess.run(cmd, **run_kwargs)
     if proc.returncode != 0:
         raise RuntimeError(f"WinRT OCR failed: {proc.stderr.strip()}")
     raw = (proc.stdout or "").strip()
@@ -699,15 +736,20 @@ def _adapter_win_direct_ocr(
     time.sleep(0.65)
 
     # Title strip OCR verification (hard guard against sending to wrong person)
-    crop_path = capture_title_strip(rect, merged.get("title_region"))
-    try:
-        lines = run_winrt_ocr_lines(crop_path)
-        ocr_text = "\n".join(str(x.get("text") or "") for x in lines).strip()
-    finally:
+    ocr_text = ""
+    for _attempt in range(2):
+        crop_path = capture_title_strip(rect, merged.get("title_region"))
         try:
-            crop_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+            lines = run_winrt_ocr_lines(crop_path)
+            ocr_text = "\n".join(str(x.get("text") or "") for x in lines).strip()
+        finally:
+            try:
+                crop_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+        if ocr_text:
+            break
+        time.sleep(0.45)
     if normalize_ocr(expect) not in normalize_ocr(ocr_text):
         send_hotkey(VK_ESCAPE)
         return {
@@ -721,10 +763,22 @@ def _adapter_win_direct_ocr(
             "window": win.to_dict(),
         }
 
-    # Focus chat input explicitly
+    # Re-verify foreground before clicking input (belt-and-suspenders against focus loss)
+    if int(user32.GetForegroundWindow() or 0) != win.hwnd:
+        activate_window(win.hwnd)
+        time.sleep(0.2)
+
+    # Focus chat input explicitly (bottom-right area)
     left, top, width, height = rect
-    click_screen_point(left + int(width * 0.62), top + int(height * 0.86))
+    input_x = left + int(width * 0.62)
+    input_y = top + int(height * 0.86)
+    click_screen_point(input_x, input_y)
     time.sleep(0.2)
+    if int(user32.GetForegroundWindow() or 0) != win.hwnd:
+        activate_window(win.hwnd)
+        time.sleep(0.15)
+        click_screen_point(input_x, input_y)
+        time.sleep(0.15)
 
     sent_ts = int(time.time())
     send_results: list[dict[str, Any]] = []
