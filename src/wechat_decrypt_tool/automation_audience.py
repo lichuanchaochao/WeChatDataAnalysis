@@ -61,7 +61,16 @@ def resolve_audience(
     acc = str(account or "").strip()
     f = filters if isinstance(filters, dict) else {}
     now = float(now_ts if now_ts is not None else time.time())
-    include_groups = bool(f.get("include_groups", False))
+    raw_groups = f.get("groups") if isinstance(f.get("groups"), list) else []
+    has_explicit_groups = any(
+        (
+            str(g.get("username") or g.get("wxid") or "").strip()
+            if isinstance(g, dict)
+            else str(g or "").strip()
+        )
+        for g in raw_groups
+    )
+    include_groups = bool(f.get("include_groups", False)) or has_explicit_groups
     allow_won = bool(f.get("allow_won", False))
     allow_invalid = bool(f.get("allow_invalid", False))
     allow_snoozed = bool(f.get("allow_snoozed", False))
@@ -83,7 +92,11 @@ def resolve_audience(
     tags_all = _norm_list(f.get("tags_all") or f.get("tagsAll"))
     usernames = _norm_list(f.get("usernames"))
 
-    contacts = list_crm_contacts(acc, root=root)
+    contacts = (
+        []
+        if has_explicit_groups and not (pools or tiers or stages or tags_any or tags_all or usernames)
+        else list_crm_contacts(acc, root=root)
+    )
     known_users = {str(c.get("username") or "").strip() for c in contacts if str(c.get("username") or "").strip()}
     snooze_map = get_active_snooze_map(acc, now_ts=int(now), root=root)
     takeover_users = {str(t.get("username") or "") for t in list_auto_reply_takeovers(acc, root=root)}
@@ -164,8 +177,8 @@ def resolve_audience(
         )
 
     # ---- explicit group targets (not stored in CRM) ----
-    if include_groups and isinstance(f.get("groups"), list):
-        for g in f.get("groups") or []:
+    if include_groups and raw_groups:
+        for g in raw_groups:
             if isinstance(g, str):
                 g_uname, g_display = g.strip(), g.strip()
             elif isinstance(g, dict):

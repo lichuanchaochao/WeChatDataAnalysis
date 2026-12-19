@@ -759,10 +759,76 @@
               <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">指定名单 wxid（每行一个；填了则仅从这些联系人筛选）</span>
               <textarea v-model="broadcastForm.usernamesText" rows="2" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
             </label>
+            <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">指定群聊目标（只读本地群目录，可多选；选中后自动包含群聊）</span>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    v-model="broadcastGroupQuery"
+                    type="text"
+                    placeholder="搜索群名称 / wxid"
+                    class="h-7 w-40 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px]"
+                    @keyup.enter="loadBroadcastGroups"
+                  />
+                  <button
+                    type="button"
+                    class="h-7 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px] hover:border-[#07c160] disabled:opacity-50"
+                    :disabled="broadcastGroupLoading"
+                    @click="loadBroadcastGroups"
+                  >
+                    {{ broadcastGroupLoading ? '读取中…' : '搜索群聊' }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="broadcastForm.groups.length" class="flex flex-wrap gap-1">
+                <span
+                  v-for="g in broadcastForm.groups"
+                  :key="g.username"
+                  class="inline-flex items-center gap-1 max-w-full pl-1.5 pr-1 py-0.5 rounded-full border border-[#07c160]/35 bg-[#07c160]/8 text-[10.5px]"
+                  :title="g.username"
+                >
+                  <span class="px-1 py-0.5 rounded bg-[#07c160]/15 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
+                  <span class="truncate max-w-[140px]">{{ g.displayName }}</span>
+                  <span class="font-mono text-[9px] text-[var(--app-text-muted,#888)] truncate max-w-[90px]">{{ g.username }}</span>
+                  <button
+                    type="button"
+                    class="w-4 h-4 inline-flex items-center justify-center rounded-full text-rose-600 hover:bg-rose-50 font-bold leading-none"
+                    title="移除群聊目标"
+                    @click="removeBroadcastGroup(g.username)"
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+              <div v-if="broadcastGroupOptions.length" class="max-h-28 overflow-y-auto rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] divide-y divide-[var(--app-border,#f1f5f9)]">
+                <button
+                  v-for="g in broadcastGroupOptions"
+                  :key="g.username"
+                  type="button"
+                  class="w-full text-left px-2 py-1 flex items-center justify-between gap-2 hover:bg-[#07c160]/8 text-[11px]"
+                  @click="toggleBroadcastGroup(g)"
+                >
+                  <span class="min-w-0 flex items-center gap-1.5">
+                    <span class="px-1 py-0.5 rounded bg-[#07c160]/12 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
+                    <span class="font-medium truncate">{{ g.displayName || g.username }}</span>
+                    <span class="font-mono text-[9.5px] text-[var(--app-text-muted,#888)] truncate">{{ g.username }}</span>
+                  </span>
+                  <span class="text-[10.5px] shrink-0" :class="isBroadcastGroupSelected(g.username) ? 'text-[#07c160] font-medium' : 'text-[var(--app-text-muted,#888)]'">
+                    {{ isBroadcastGroupSelected(g.username) ? '已选 ✓' : '选择' }}
+                  </span>
+                </button>
+              </div>
+              <div v-else class="text-[10px] text-[var(--app-text-muted,#888)]">
+                {{ broadcastGroupLoading ? '正在读取本地群聊…' : '点击「搜索群聊」读取本地群列表（不选则不限指定群聊）' }}
+              </div>
+            </div>
             <div class="flex flex-wrap gap-3 pt-1">
               <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.allow_won" type="checkbox" class="accent-[#07c160]" /><span>允许发给已成交</span></label>
               <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.allow_invalid" type="checkbox" class="accent-[#07c160]" /><span>允许发给无效/勿扰</span></label>
-              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.include_groups" type="checkbox" class="accent-[#07c160]" /><span>包含群聊</span></label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input v-model="broadcastForm.include_groups" type="checkbox" class="accent-[#07c160]" :disabled="broadcastForm.groups.length > 0" />
+                <span>包含群聊<template v-if="broadcastForm.groups.length">（已指定 {{ broadcastForm.groups.length }} 个群聊，自动包含）</template></span>
+              </label>
             </div>
           </section>
 
@@ -788,6 +854,12 @@
               </select>
               <input v-if="broadcastForm.schedule_mode === 'calendar'" v-model="broadcastForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
             </div>
+            <div class="text-[10px] leading-relaxed text-[var(--app-text-muted,#888)]">
+              AI 微变体使用「设置 → AI 服务 → 按场景分流 → 群发 AI 话术微变体」；超时、报错或空结果自动回退模板，数字/日期/承诺保持不变。
+            </div>
+            <div v-if="broadcastScheduleHint" class="text-[10.5px] leading-relaxed" :class="broadcastScheduleHintClass">
+              {{ broadcastScheduleHint }}
+            </div>
             <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="broadcastBusy" @click="runBroadcastPreview">
                 {{ broadcastBusy ? '处理中…' : '生成草稿预览' }}
@@ -803,12 +875,13 @@
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="text-sm font-semibold">预览结果</div>
             <div class="text-[11px] text-[var(--app-text-muted,#777)]">
-              可发送 {{ broadcastPreview.eligibleCount }} 人 · 已跳过 {{ broadcastPreview.skippedCount }} 人 · 预计窗口 {{ formatTs(broadcastPreview.estimatedStartAt) }} ~ {{ formatTs(broadcastPreview.estimatedEndAt) }}
+              可发送 {{ broadcastPreview.eligibleCount }} 个目标<template v-if="broadcastPreview.targetTypeCounts">（好友 {{ broadcastPreview.targetTypeCounts.friend || 0 }} / 群聊 {{ broadcastPreview.targetTypeCounts.group || 0 }}）</template> · 已跳过 {{ broadcastPreview.skippedCount }} 人 · 预计窗口 {{ formatTs(broadcastPreview.estimatedStartAt) }} ~ {{ formatTs(broadcastPreview.estimatedEndAt) }}<template v-if="broadcastPreview.variantStats && (broadcastPreview.variantStats.ai || broadcastPreview.variantStats.template)"> · AI微变体 {{ broadcastPreview.variantStats.ai || 0 }} / 模板 {{ broadcastPreview.variantStats.template || 0 }}</template>
             </div>
           </div>
           <div class="max-h-64 overflow-y-auto flex flex-col gap-1.5 border-t border-[var(--app-border,#f1f5f9)] pt-2">
             <div v-for="item in broadcastPreview.preview" :key="item.username" class="p-2 rounded-lg bg-[var(--app-surface-subtle,#f8fafc)] border border-[var(--app-border,#eef2f7)]">
               <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-1.5 py-0.5 rounded text-[10px]" :class="item.type === 'group' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-50 text-emerald-700'">{{ item.type === 'group' ? '群聊' : '好友' }}</span>
                 <span class="font-medium">{{ item.displayName }}</span>
                 <span class="font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ item.username }}</span>
                 <span v-if="item.intentTier" class="px-1.5 py-0.5 rounded bg-white border border-[var(--app-border,#e5e7eb)] text-[10px]">{{ intentLabel(item.intentTier) }}</span>
@@ -835,6 +908,12 @@
               </button>
             </div>
           </div>
+          <div v-if="selectedBroadcastJob.status === 'draft'" class="text-[10.5px] text-[var(--app-text-muted,#888)] leading-relaxed">
+            待确认草稿 {{ selectedBroadcastJob.runs?.length || 0 }} 条 ·
+            <template v-if="selectedBroadcastJob.scheduleMode === 'calendar'">指定排期时间：{{ formatTs(selectedBroadcastJob.config?.scheduled_at || selectedBroadcastJob.nextRunAt) }}（确认后按该时间与随机间隔生成计划时间）</template>
+            <template v-else>立即排期：确认后按随机间隔从当前时间起依次生成计划时间</template>
+            ；确认时仍会按最新标签与退出门槛二次校验，并剔除已失效目标。
+          </div>
           <div v-if="selectedBroadcastJob.status === 'draft'" class="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
             <div v-if="!selectedBroadcastJob.runs.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">该草稿没有可发送目标，请调整条件后重新创建。</div>
             <div v-for="r in selectedBroadcastJob.runs" :key="r.id" class="flex items-start gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1.5 last:border-b-0">
@@ -844,6 +923,7 @@
               </label>
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="px-1.5 py-0.5 rounded text-[10px]" :class="r.target.type === 'group' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-50 text-emerald-700'">{{ r.target.type === 'group' ? '群聊' : '好友' }}</span>
                   <span class="font-medium">{{ r.target.displayName }}</span>
                   <span class="font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ r.target.username }}</span>
                   <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ runStatusLabel(r.status) }}</span>
@@ -860,7 +940,8 @@
           <div v-else class="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
             <div v-for="r in selectedBroadcastJob.runs" :key="r.id" class="flex items-center justify-between gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1 last:border-b-0">
               <div class="min-w-0">
-                <span class="font-medium">{{ r.target.displayName }}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px]" :class="r.target.type === 'group' ? 'bg-sky-100 text-sky-700' : 'bg-emerald-50 text-emerald-700'">{{ r.target.type === 'group' ? '群聊' : '好友' }}</span>
+                <span class="ml-1.5 font-medium">{{ r.target.displayName }}</span>
                 <span class="ml-1.5 font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ r.target.username }}</span>
                 <span v-if="r.error" class="ml-1.5 text-rose-600 text-[10.5px]">{{ r.error }}</span>
               </div>
@@ -1348,6 +1429,7 @@ const broadcastForm = ref({
   tagsAny: '',
   tagsAll: '',
   usernamesText: '',
+  groups: [],
   include_groups: false,
   allow_won: false,
   allow_invalid: false,
@@ -1358,6 +1440,9 @@ const broadcastExcluded = ref([])
 const broadcastJobs = ref([])
 const selectedBroadcastJob = ref(null)
 const broadcastBusy = ref(false)
+const broadcastGroupQuery = ref('')
+const broadcastGroupOptions = ref([])
+const broadcastGroupLoading = ref(false)
 
 const journeyCfg = ref({
   enabled: false,
@@ -1732,26 +1817,63 @@ const localInputToTs = (val) => {
   const t = new Date(val).getTime()
   return Number.isFinite(t) ? Math.floor(t / 1000) : 0
 }
-const buildBroadcastPayload = () => ({
-  account: selectedAccount.value || '',
-  title: broadcastForm.value.title.trim(),
-  text: broadcastForm.value.text,
-  files: parseAttachmentPaths(broadcastForm.value.filesText),
-  ai_variant_enabled: !!broadcastForm.value.ai_variant_enabled,
-  schedule_mode: broadcastForm.value.schedule_mode,
-  scheduled_at: broadcastForm.value.schedule_mode === 'calendar' ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
-  filters: {
-    pools: [...broadcastForm.value.pools],
-    intent_tiers: [...broadcastForm.value.intentTiers],
-    journey_stages: [...broadcastForm.value.stages],
-    tags_any: splitTextList(broadcastForm.value.tagsAny),
-    tags_all: splitTextList(broadcastForm.value.tagsAll),
-    usernames: splitTextList(broadcastForm.value.usernamesText),
-    include_groups: !!broadcastForm.value.include_groups,
-    allow_won: !!broadcastForm.value.allow_won,
-    allow_invalid: !!broadcastForm.value.allow_invalid,
-  },
+const broadcastScheduleHint = computed(() => {
+  const f = broadcastForm.value
+  if (f.schedule_mode !== 'calendar') {
+    return '排期提示：立即排期会在确认草稿后按随机间隔依次执行，仍需先预览并人工确认。'
+  }
+  if (!f.scheduledLocal) return '排期提示：请选择要排期的日期时间（按本地时区）。'
+  const ts = localInputToTs(f.scheduledLocal)
+  if (!ts) return '排期提示：日期时间格式无效，请重新选择。'
+  if (ts <= Math.floor(Date.now() / 1000)) {
+    return `排期提示：所选时间 ${formatTs(ts)} 早于当前时间，确认排期后将立即进入发送队列。`
+  }
+  return `排期提示：确认草稿后将在 ${formatTs(ts)} 开始按随机间隔依次执行。`
 })
+const broadcastScheduleHintClass = computed(() => {
+  const f = broadcastForm.value
+  if (f.schedule_mode === 'calendar' && f.scheduledLocal) {
+    const ts = localInputToTs(f.scheduledLocal)
+    if (ts && ts <= Math.floor(Date.now() / 1000)) return 'text-amber-700'
+  }
+  return 'text-[var(--app-text-muted,#888)]'
+})
+const validateBroadcastSchedule = () => {
+  if (broadcastForm.value.schedule_mode !== 'calendar') return ''
+  if (!broadcastForm.value.scheduledLocal) return '请选择指定排期的日期时间'
+  if (!localInputToTs(broadcastForm.value.scheduledLocal)) return '指定排期的日期时间格式无效'
+  return ''
+}
+const buildBroadcastPayload = () => {
+  const selectedGroups = (broadcastForm.value.groups || [])
+    .map((g) => ({
+      username: String(g?.username || '').trim(),
+      displayName: String(g?.displayName || g?.username || '').trim(),
+    }))
+    .filter((g) => g.username)
+  const includeGroups = !!broadcastForm.value.include_groups || selectedGroups.length > 0
+  return {
+    account: selectedAccount.value || '',
+    title: broadcastForm.value.title.trim(),
+    text: broadcastForm.value.text,
+    files: parseAttachmentPaths(broadcastForm.value.filesText),
+    ai_variant_enabled: !!broadcastForm.value.ai_variant_enabled,
+    schedule_mode: broadcastForm.value.schedule_mode,
+    scheduled_at: broadcastForm.value.schedule_mode === 'calendar' ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
+    filters: {
+      pools: [...broadcastForm.value.pools],
+      intent_tiers: [...broadcastForm.value.intentTiers],
+      journey_stages: [...broadcastForm.value.stages],
+      tags_any: splitTextList(broadcastForm.value.tagsAny),
+      tags_all: splitTextList(broadcastForm.value.tagsAll),
+      usernames: splitTextList(broadcastForm.value.usernamesText),
+      include_groups: includeGroups,
+      groups: selectedGroups,
+      allow_won: !!broadcastForm.value.allow_won,
+      allow_invalid: !!broadcastForm.value.allow_invalid,
+    },
+  }
+}
 const initBroadcastDraft = (job) => {
   const edits = {}
   for (const r of job?.runs || []) {
@@ -1777,17 +1899,68 @@ const loadBroadcastJobs = async () => {
     showError(e?.message || '加载群发任务失败')
   }
 }
+const loadBroadcastGroups = async () => {
+  const acc = selectedAccount.value || ''
+  if (!acc) {
+    broadcastGroupOptions.value = []
+    return
+  }
+  broadcastGroupLoading.value = true
+  try {
+    const resp = await api.listDirectoryGroups(acc, broadcastGroupQuery.value.trim(), 120)
+    broadcastGroupOptions.value = resp?.items || []
+  } catch (e) {
+    broadcastGroupOptions.value = []
+    showError(e?.message || '读取本地群聊失败')
+  } finally {
+    broadcastGroupLoading.value = false
+  }
+}
+const isBroadcastGroupSelected = (username) =>
+  (broadcastForm.value.groups || []).some((g) => g.username === username)
+const toggleBroadcastGroup = (g) => {
+  const uname = String(g?.username || '').trim()
+  if (!uname) return
+  const list = [...(broadcastForm.value.groups || [])]
+  const idx = list.findIndex((x) => x.username === uname)
+  if (idx >= 0) {
+    list.splice(idx, 1)
+  } else {
+    const displayName = String(g?.displayName || g?.remark || g?.nickname || uname).trim() || uname
+    list.push({ username: uname, displayName })
+    broadcastForm.value.include_groups = true
+  }
+  broadcastForm.value.groups = list
+}
+const removeBroadcastGroup = (username) => {
+  broadcastForm.value.groups = (broadcastForm.value.groups || []).filter((g) => g.username !== username)
+}
 const loadBroadcastPanel = async () => {
   if (!selectedAccount.value) return
-  await Promise.all([loadBroadcastJobs(), loadSchedulerStatus()])
+  await Promise.all([loadBroadcastJobs(), loadSchedulerStatus(), loadBroadcastGroups()])
 }
 const runBroadcastPreview = async () => {
   if (broadcastBusy.value) return
+  const scheduleErr = validateBroadcastSchedule()
+  if (scheduleErr) {
+    showError(scheduleErr)
+    return
+  }
   broadcastBusy.value = true
   try {
-    const resp = await api.previewBroadcast(buildBroadcastPayload())
+    const payload = buildBroadcastPayload()
+    const resp = await api.previewBroadcast(payload)
     broadcastPreview.value = resp
-    showNotice(`预览完成：可发送 ${resp?.eligibleCount || 0} 人，跳过 ${resp?.skippedCount || 0} 人`)
+    const counts = resp?.targetTypeCounts || {}
+    const vs = resp?.variantStats || {}
+    let msg = `预览完成：可发送 ${resp?.eligibleCount || 0} 个目标`
+    if (resp?.eligibleCount) msg += `（好友 ${counts.friend || 0} / 群聊 ${counts.group || 0}）`
+    msg += `，跳过 ${resp?.skippedCount || 0} 人`
+    if (payload.ai_variant_enabled && vs.total) {
+      msg += `；AI 微变体 ${vs.ai || 0} 条 / 模板 ${vs.template || 0} 条`
+      if (!vs.ai) msg += '（全部回退模板，请检查 AI 场景分流配置）'
+    }
+    showNotice(msg)
   } catch (e) {
     showError(e?.message || '生成预览失败')
   } finally {
@@ -1796,6 +1969,11 @@ const runBroadcastPreview = async () => {
 }
 const createBroadcastDraft = async () => {
   if (broadcastBusy.value) return
+  const scheduleErr = validateBroadcastSchedule()
+  if (scheduleErr) {
+    showError(scheduleErr)
+    return
+  }
   const payload = buildBroadcastPayload()
   if (!String(payload.text || '').trim() && !payload.files.length) {
     showError('请先填写群发文案或附件')
@@ -1807,7 +1985,9 @@ const createBroadcastDraft = async () => {
     broadcastPreview.value = resp?.preview || broadcastPreview.value
     initBroadcastDraft(resp?.job || null)
     await loadBroadcastJobs()
-    showNotice(`草稿任务已创建（${resp?.preview?.eligibleCount || 0} 个目标），请检查并确认后才开始排期`)
+    const counts = resp?.preview?.targetTypeCounts || {}
+    const groupExtra = counts.group ? `，含群聊 ${counts.group} 个` : ''
+    showNotice(`草稿任务已创建（${resp?.preview?.eligibleCount || 0} 个目标${groupExtra}），请检查并确认后才开始排期`)
   } catch (e) {
     showError(e?.message || '创建草稿任务失败')
   } finally {
@@ -2481,6 +2661,9 @@ watch(selectedAccount, () => {
   sendTargetOptions.value = []
   sendTargetLoading.value = false
   sendTargetDropdownOpen.value = false
+  broadcastGroupQuery.value = ''
+  broadcastGroupOptions.value = []
+  broadcastForm.value.groups = []
   void loadSettings()
   if (activeTab.value === 'ai') void loadAutoReply()
   if (activeTab.value === 'broadcast') void loadBroadcastPanel()

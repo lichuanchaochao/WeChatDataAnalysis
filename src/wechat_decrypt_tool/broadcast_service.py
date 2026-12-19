@@ -30,6 +30,7 @@ from .automation_store import (
     update_run,
 )
 from .crm_store import complete_journey_step, record_touch_log
+from .message_compose import clean_file_paths
 from .wechat_sender import send_via_gateway
 
 logger = logging.getLogger(__name__)
@@ -112,7 +113,7 @@ def preview_broadcast(
     now = float(now_ts if now_ts is not None else time.time())
     filters = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
     text = str(payload.get("text") or "").strip()
-    files = [str(f).strip() for f in (payload.get("files") or []) if str(f or "").strip()]
+    files = clean_file_paths(payload.get("files") or [])
     ai_variant_enabled = bool(payload.get("ai_variant_enabled", False))
     schedule_mode = str(payload.get("schedule_mode") or "immediate").strip()
     scheduled_at = _to_ts(payload.get("scheduled_at"))
@@ -180,6 +181,15 @@ def preview_broadcast(
         reason = str(s.get("skipReason") or "skipped")
         skipped_by_reason[reason] = skipped_by_reason.get(reason, 0) + 1
 
+    variant_stats = {
+        "ai": sum(1 for p in preview if p.get("variantSource") == "ai"),
+        "template": sum(1 for p in preview if p.get("variantSource") == "template"),
+        "manual": sum(1 for p in preview if p.get("variantSource") == "manual"),
+        "total": len(preview),
+    }
+    group_count = sum(1 for p in preview if p.get("type") == "group")
+    type_counts = {"group": group_count, "friend": len(preview) - group_count}
+
     return {
         "status": "success",
         "account": acc,
@@ -189,6 +199,8 @@ def preview_broadcast(
         "preview": preview,
         "skipped": skipped,
         "skippedByReason": skipped_by_reason,
+        "variantStats": variant_stats,
+        "targetTypeCounts": type_counts,
         "estimatedStartAt": eta["firstAt"],
         "estimatedEndAt": eta["estimatedEndAt"],
     }
@@ -206,7 +218,7 @@ def _job_payload_config(
         "title": str(title or payload.get("title") or "").strip(),
         "filters": payload.get("filters") if isinstance(payload.get("filters"), dict) else {},
         "text": str(payload.get("text") or ""),
-        "files": [str(f).strip() for f in (payload.get("files") or []) if str(f or "").strip()],
+        "files": clean_file_paths(payload.get("files") or []),
         "ai_variant_enabled": bool(payload.get("ai_variant_enabled", False)),
         "schedule_mode": schedule_mode,
         "scheduled_at": _to_ts(payload.get("scheduled_at")),
@@ -233,7 +245,7 @@ def create_broadcast_job(
     if not acc:
         raise ValueError("缺少账号参数")
     text = str(payload.get("text") or "").strip()
-    files = [str(f).strip() for f in (payload.get("files") or []) if str(f or "").strip()]
+    files = clean_file_paths(payload.get("files") or [])
     if not text and not files:
         raise ValueError("发送文案或附件不能为空")
     schedule_mode = str(payload.get("schedule_mode") or "immediate").strip()
@@ -326,7 +338,7 @@ def confirm_broadcast(
     cfg = dict(job.get("config") or {})
     now = float(now_ts if now_ts is not None else time.time())
     filters = cfg.get("filters") if isinstance(cfg.get("filters"), dict) else {}
-    files = [str(f) for f in (cfg.get("files") or []) if str(f or "").strip()]
+    files = clean_file_paths(cfg.get("files") or [])
     edits = {str(k): str(v) for k, v in (run_edits or {}).items()}
     excludes = {str(x) for x in (exclude_run_ids or [])}
 
@@ -539,7 +551,9 @@ def update_calendar_task(
         "title": payload.get("title", (job.get("config") or {}).get("title", "")),
         "filters": payload.get("filters", (job.get("config") or {}).get("filters", {})),
         "text": payload.get("text", (job.get("config") or {}).get("text", "")),
-        "files": payload.get("files", (job.get("config") or {}).get("files", [])),
+        "files": clean_file_paths(
+            payload.get("files", (job.get("config") or {}).get("files", []))
+        ),
         "ai_variant_enabled": payload.get(
             "ai_variant_enabled", (job.get("config") or {}).get("ai_variant_enabled", False)
         ),
@@ -661,7 +675,7 @@ def execute_run(
     if approved_text is not None:
         target["renderedText"] = final_text
         target["variantSource"] = "manual"
-    files = [str(f) for f in ((job.get("config") or {}).get("files") or []) if str(f or "").strip()]
+    files = clean_file_paths((job.get("config") or {}).get("files") or [])
 
     if has_unfilled_placeholder(final_text):
         updated = update_run(
@@ -899,7 +913,7 @@ def approve_run(
         raise ValueError("任务当前不是运行状态，请先恢复任务或确认草稿排期")
     target = dict(run.get("target") or {})
     final_text = str(text if text is not None else target.get("renderedText") or "").strip()
-    files = [str(f) for f in ((job.get("config") or {}).get("files") or []) if str(f or "").strip()]
+    files = clean_file_paths((job.get("config") or {}).get("files") or [])
     if not final_text and not files:
         raise ValueError("回复内容不能为空")
     if has_unfilled_placeholder(final_text):

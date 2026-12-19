@@ -70,7 +70,15 @@ def get_task_routes():
 @router.put("/task-routes")
 def save_task_routes(body: dict[str, str]):
     service = get_ai_service()
-    allowed_tasks = {"crm_classify", "crm_memory", "persona_analyze", "copilot_reply", "crm_icebreaker", "chat_summary"}
+    allowed_tasks = {
+        "crm_classify",
+        "crm_memory",
+        "persona_analyze",
+        "copilot_reply",
+        "crm_icebreaker",
+        "chat_summary",
+        "broadcast_variant",
+    }
     cleaned: dict[str, str] = {}
     for k, v in (body or {}).items():
         if k not in allowed_tasks:

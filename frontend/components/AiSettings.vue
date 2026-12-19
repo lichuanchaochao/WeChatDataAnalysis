@@ -456,6 +456,7 @@ const taskRoutes = reactive({
   crm_memory: '',
   persona_analyze: '',
   chat_summary: '',
+  broadcast_variant: '',
 })
 const taskRouteItems = [
   { key: 'copilot_reply', label: 'AI 帮我回 2.0', tip: '推荐云端大参数 API' },
@@ -464,6 +465,7 @@ const taskRouteItems = [
   { key: 'crm_memory', label: '五类记忆全量抽取', tip: '可用本地模型' },
   { key: 'persona_analyze', label: '人物画像分析', tip: '可用本地模型' },
   { key: 'chat_summary', label: '群聊/对话总结', tip: '可用本地模型' },
+  { key: 'broadcast_variant', label: '群发 AI 话术微变体', tip: '推荐云端 API；超时/失败自动回退模板' },
 ]
 const isProfileLocal = (p) => {
   const prov = String(p?.provider || '').toLowerCase()
@@ -597,7 +599,7 @@ const saveTaskRoute = (taskKey, profileId) => action(async () => {
 const load = async () => {
   const data = await api.request('/settings')
   profiles.value = data.profiles; presets.value = data.presets
-  Object.assign(taskRoutes, { copilot_reply: '', crm_icebreaker: '', crm_classify: '', crm_memory: '', persona_analyze: '', chat_summary: '', ...(data.task_routes || {}) })
+  Object.assign(taskRoutes, { copilot_reply: '', crm_icebreaker: '', crm_classify: '', crm_memory: '', persona_analyze: '', chat_summary: '', broadcast_variant: '', ...(data.task_routes || {}) })
   await loadAudit()
 }
 const reset = () => { invalidateModels(); editId.value = ''; key.value = ''; credentialsReset.value = false; manualModel.value = false; Object.assign(form, blank()) }
