@@ -13,6 +13,7 @@ from .app_paths import get_output_databases_dir
 from .automation_store import (
     add_auto_reply_takeover,
     cancel_pending_events_for_contact,
+    cancel_pending_runs_for_contact,
     create_auto_reply_event,
     get_auto_reply_config,
     get_auto_reply_state,
@@ -214,6 +215,16 @@ def default_generate_reply(
     }
 
 
+def _mark_takeover(acc: str, uname: str, *, reason: str, root: Any) -> None:
+    add_auto_reply_takeover(acc, uname, reason=reason, source="auto_reply", root=root)
+    try:
+        cancel_pending_runs_for_contact(
+            acc, uname, reason="exit:human_takeover", root=root
+        )
+    except Exception:
+        pass
+
+
 def _clear_pending_fields() -> dict[str, Any]:
     return {
         "pendingTexts": [],
@@ -379,8 +390,11 @@ def process_account_once(
                                 texts.append(txt[:500])
                         if non_text_types:
                             mode = resolve_contact_mode(acc, uname, contact, cfg, cs)
-                            add_auto_reply_takeover(
-                                acc, uname, reason=f"unsupported_media:{non_text_types[0]}", source="auto_reply", root=root
+                            _mark_takeover(
+                                acc,
+                                uname,
+                                reason=f"unsupported_media:{non_text_types[0]}",
+                                root=root,
                             )
                             takeover_users.add(uname)
                             create_auto_reply_event(
@@ -417,11 +431,10 @@ def process_account_once(
                                     acc, uname, lastLocalId=new_max, lastIncomingAt=now, root=root, **_clear_pending_fields()
                                 )
                             elif redlines:
-                                add_auto_reply_takeover(
+                                _mark_takeover(
                                     acc,
                                     uname,
                                     reason="redline:" + ",".join(str(x.get("id") or "") for x in redlines),
-                                    source="auto_reply",
                                     root=root,
                                 )
                                 takeover_users.add(uname)
@@ -523,6 +536,12 @@ def process_account_once(
                     if need_human:
                         reason = str(ai_res.get("reason") or "AI 判断需要人工接管")
                         add_auto_reply_takeover(acc, uname, reason=reason, source="auto_reply", root=root)
+                        try:
+                            cancel_pending_runs_for_contact(
+                                acc, uname, reason="exit:human_takeover", root=root
+                            )
+                        except Exception:
+                            pass
                         takeover_users.add(uname)
                         create_auto_reply_event(
                             account=acc,

@@ -524,3 +524,338 @@ async def api_process_auto_reply_now(req: AutoReplyProcessRequest):
     account_dir = _safe_account_dir(req.account)
     stats = await asyncio.to_thread(process_account_once, acc, account_dir=account_dir)
     return {"status": "success", **stats}
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Broadcast draft preview, jobs/scheduler, T+N journey & calendar tasks
+# ---------------------------------------------------------------------------
+
+
+class BroadcastRequest(BaseModel):
+    account: Optional[str] = None
+    filters: dict[str, Any] = {}
+    text: str = ""
+    files: list[str] = []
+    schedule_mode: str = "immediate"
+    scheduled_at: float = 0.0
+    title: str = ""
+    ai_variant_enabled: bool = False
+
+
+class BroadcastConfirmRequest(BaseModel):
+    account: Optional[str] = None
+    run_edits: dict[str, str] = {}
+    exclude_run_ids: list[str] = []
+
+
+class JobActionRequest(BaseModel):
+    account: Optional[str] = None
+    reason: str = ""
+
+
+class RunApproveRequest(BaseModel):
+    account: Optional[str] = None
+    text: Optional[str] = None
+
+
+class RunRejectRequest(BaseModel):
+    account: Optional[str] = None
+    reason: str = "manual_rejected"
+
+
+class JourneySettingsRequest(BaseModel):
+    account: Optional[str] = None
+    enabled: Optional[bool] = None
+    stage_modes: Optional[dict[str, str]] = None
+    auto_enroll_new_friends: Optional[bool] = None
+    delay_min_seconds: Optional[float] = None
+    delay_max_seconds: Optional[float] = None
+
+
+class JourneyRunRequest(BaseModel):
+    account: Optional[str] = None
+    force_enroll_scan: bool = False
+
+
+class CalendarTaskRequest(BaseModel):
+    account: Optional[str] = None
+    title: str = ""
+    filters: dict[str, Any] = {}
+    text: str = ""
+    files: list[str] = []
+    scheduled_at: float = 0.0
+    ai_variant_enabled: bool = False
+
+
+def _broadcast_payload(req: BaseModel) -> dict[str, Any]:
+    if hasattr(req, "model_dump"):
+        return req.model_dump()
+    return req.dict()
+
+
+@router.post("/broadcast/preview", summary="分层群发草稿预览（命中/跳过名单、渲染文案与 ETA）")
+async def api_broadcast_preview(req: BroadcastRequest):
+    from ..broadcast_service import preview_broadcast
+
+    acc = str(req.account or "").strip()
+    try:
+        data = await asyncio.to_thread(
+            preview_broadcast, acc, _broadcast_payload(req)
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
+
+
+@router.post("/broadcast", summary="创建分层群发草稿任务（仅生成草稿预览，不发送）")
+async def api_create_broadcast(req: BroadcastRequest):
+    from ..broadcast_service import create_broadcast_job
+
+    acc = str(req.account or "").strip()
+    try:
+        data = await asyncio.to_thread(
+            create_broadcast_job, acc, _broadcast_payload(req), kind="broadcast"
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
+
+
+@router.post("/broadcast/{job_id}/confirm", summary="确认群发草稿并生成排期（重新校验受众与安全退出）")
+async def api_confirm_broadcast(job_id: str, req: BroadcastConfirmRequest):
+    from ..broadcast_service import confirm_broadcast
+
+    try:
+        data = await asyncio.to_thread(
+            confirm_broadcast,
+            job_id,
+            run_edits=req.run_edits or {},
+            exclude_run_ids=req.exclude_run_ids or [],
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
+
+
+@router.get("/jobs", summary="查询群发/旅程/日历自动化任务列表与进度")
+def api_list_jobs(
+    account: Optional[str] = None,
+    kind: str = "",
+    status: str = "",
+    limit: int = Query(100, ge=1, le=300),
+):
+    from ..broadcast_service import list_jobs_with_progress
+
+    acc = str(account or "").strip()
+    items = list_jobs_with_progress(
+        acc, kind=kind.strip(), status=status.strip(), limit=limit
+    )
+    return {"status": "success", "account": acc, "items": items, "total": len(items)}
+
+
+@router.get("/jobs/{job_id}", summary="查询自动化任务详情与逐目标运行记录")
+def api_get_job(job_id: str):
+    from ..broadcast_service import serialize_job
+
+    data = serialize_job(job_id)
+    if not data:
+        raise HTTPException(404, "任务不存在")
+    return {"status": "success", "job": data, "item": data}
+
+
+@router.post("/jobs/{job_id}/pause", summary="暂停自动化任务")
+def api_pause_job(job_id: str, req: JobActionRequest):
+    from ..broadcast_service import pause_job
+
+    try:
+        data = pause_job(job_id, reason=req.reason or "manual_pause")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "job": data}
+
+
+@router.post("/jobs/{job_id}/resume", summary="恢复自动化任务（不重发 outcome_unknown）")
+def api_resume_job(job_id: str, req: JobActionRequest):
+    from ..broadcast_service import resume_job
+
+    try:
+        data = resume_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "job": data}
+
+
+@router.post("/jobs/{job_id}/cancel", summary="取消自动化任务及未发送条目")
+def api_cancel_job(job_id: str, req: JobActionRequest):
+    from ..broadcast_service import cancel_job
+
+    try:
+        data = cancel_job(job_id, reason=req.reason or "manual_cancel")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "job": data}
+
+
+@router.delete("/jobs/{job_id}", summary="删除草稿/已取消/已完成任务")
+def api_delete_job(job_id: str):
+    from ..broadcast_service import delete_job_if_allowed
+
+    try:
+        deleted = delete_job_if_allowed(job_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(404, "任务不存在")
+    return {"status": "success", "deleted": True, "jobId": job_id}
+
+
+@router.post("/jobs/{job_id}/runs/{run_id}/approve", summary="人工批准（可编辑）一条旅程草稿并走网关发送")
+async def api_approve_run(job_id: str, run_id: str, req: RunApproveRequest):
+    from ..automation_store import get_run
+    from ..broadcast_service import approve_run
+
+    run = get_run(run_id)
+    if not run or str(run.get("jobId")) != str(job_id):
+        raise HTTPException(404, "任务条目不存")
+    try:
+        res = await asyncio.to_thread(approve_run, run_id, text=req.text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", **res}
+
+
+@router.post("/jobs/{job_id}/runs/{run_id}/reject", summary="驳回一条旅程草稿")
+def api_reject_run(job_id: str, run_id: str, req: RunRejectRequest):
+    from ..automation_store import get_run
+    from ..broadcast_service import reject_run
+
+    run = get_run(run_id)
+    if not run or str(run.get("jobId")) != str(job_id):
+        raise HTTPException(404, "任务条目不存")
+    res = reject_run(run_id, reason=req.reason or "manual_rejected")
+    return {"status": "success", **res}
+
+
+@router.get("/journey/settings", summary="获取 T+N 旅程自动化配置（默认关闭）")
+def api_get_journey_settings(account: Optional[str] = None):
+    from ..automation_store import get_journey_auto_config, get_journey_job
+
+    acc = str(account or "").strip()
+    return {
+        "status": "success",
+        "account": acc,
+        "config": get_journey_auto_config(acc),
+        "job": get_journey_job(acc),
+    }
+
+
+@router.put("/journey/settings", summary="保存 T+N 旅程自动化配置（各阶段 off/draft/auto）")
+def api_save_journey_settings(req: JourneySettingsRequest):
+    from ..automation_store import get_journey_job, save_journey_auto_config
+
+    acc = str(req.account or "").strip()
+    raw = _broadcast_payload(req)
+    raw.pop("account", None)
+    cfg = save_journey_auto_config(acc, raw)
+    return {
+        "status": "success",
+        "account": acc,
+        "config": cfg,
+        "job": get_journey_job(acc),
+    }
+
+
+@router.get("/journey/preview", summary="预览即将到期的 T+N 旅程任务与退出/跳过状态")
+def api_journey_preview(account: Optional[str] = None, now_ts: Optional[float] = None):
+    from ..journey_scheduler import preview_journey
+
+    acc = str(account or "").strip()
+    return preview_journey(acc, now_ts=now_ts)
+
+
+@router.post("/journey/run-now", summary="立即执行一轮 T+N 旅程扫描并处理到期任务")
+async def api_journey_run_now(req: JourneyRunRequest):
+    from ..broadcast_service import tick_due_runs
+    from ..journey_scheduler import scan_journey_once
+
+    acc = str(req.account or "").strip()
+    journey = await asyncio.to_thread(
+        scan_journey_once, acc, force_enroll_scan=bool(req.force_enroll_scan)
+    )
+    due = await asyncio.to_thread(tick_due_runs, None, acc or None)
+    return {"status": "success", "account": acc, "journey": journey, "due": due}
+
+
+@router.get("/calendar-tasks", summary="查询自然日历排期任务列表")
+def api_list_calendar_tasks(
+    account: Optional[str] = None, limit: int = Query(100, ge=1, le=300)
+):
+    from ..broadcast_service import list_jobs_with_progress
+
+    acc = str(account or "").strip()
+    items = list_jobs_with_progress(acc, kind="calendar_task", limit=limit)
+    return {"status": "success", "account": acc, "items": items, "total": len(items)}
+
+
+@router.post("/calendar-tasks", summary="创建自然日历排期草稿（先预览后确认）")
+async def api_create_calendar_task(req: CalendarTaskRequest):
+    from ..broadcast_service import create_broadcast_job
+
+    acc = str(req.account or "").strip()
+    payload = _broadcast_payload(req)
+    payload["schedule_mode"] = "calendar"
+    try:
+        data = await asyncio.to_thread(
+            create_broadcast_job, acc, payload, kind="calendar_task"
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
+
+
+@router.put("/calendar-tasks/{job_id}", summary="修改草稿日历排期任务（重算预览）")
+async def api_update_calendar_task(job_id: str, req: CalendarTaskRequest):
+    from ..broadcast_service import update_calendar_task
+
+    payload = _broadcast_payload(req)
+    payload["schedule_mode"] = "calendar"
+    try:
+        data = await asyncio.to_thread(update_calendar_task, job_id, payload)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
+
+
+@router.delete("/calendar-tasks/{job_id}", summary="删除草稿/已取消/已完成日历排期任务")
+def api_delete_calendar_task(job_id: str):
+    from ..broadcast_service import delete_job_if_allowed
+
+    try:
+        deleted = delete_job_if_allowed(job_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not deleted:
+        raise HTTPException(404, "任务不存在")
+    return {"status": "success", "deleted": True, "jobId": job_id}
+
+
+@router.get("/scheduler/status", summary="查询自动化调度器与任务队列状态")
+def api_scheduler_status():
+    from ..automation_store import list_jobs
+    from ..broadcast_service import AUTOMATION_SCHEDULER, serialize_job
+
+    jobs = list_jobs(limit=200)
+    active = [j for j in jobs if j["status"] in {"active", "running"}]
+    paused = [j for j in jobs if j["status"] == "paused"]
+    drafts = [j for j in jobs if j["status"] == "draft"]
+    return {
+        "status": "success",
+        **AUTOMATION_SCHEDULER.status(),
+        "counts": {
+            "active": len(active),
+            "paused": len(paused),
+            "draft": len(drafts),
+            "total": len(jobs),
+        },
+        "activeJobIds": [j["id"] for j in active[:20]],
+    }

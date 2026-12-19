@@ -248,6 +248,22 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_auto_reply_events_account_status
             ON auto_reply_events(account, status, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS journey_auto_config (
+            account TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            stage_modes_json TEXT NOT NULL DEFAULT '{}',
+            auto_enroll_new_friends INTEGER NOT NULL DEFAULT 0,
+            delay_min_seconds REAL NOT NULL DEFAULT 5.0,
+            delay_max_seconds REAL NOT NULL DEFAULT 20.0,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_jobs_account_kind
+            ON automation_jobs(account, kind, status);
+        CREATE INDEX IF NOT EXISTS idx_runs_job_status_planned
+            ON automation_runs(job_id, status, planned_at);
+        CREATE INDEX IF NOT EXISTS idx_runs_status_planned
+            ON automation_runs(status, planned_at);
         """
     )
 
@@ -627,6 +643,7 @@ def count_account_sends(account: str, *, exclude_operation_id: str = "", root: P
 def recover_interrupted_state(account: str | None = None, root: Path | None = None) -> dict[str, int]:
     """Startup recovery:
     - Dispatched outbox items are marked outcome_unknown (NEVER auto-resend).
+    - Sending runs are marked outcome_unknown and their jobs paused.
     - Running jobs are paused with paused_reason=interrupted_before_completion.
     """
     now = int(time.time())
@@ -642,6 +659,15 @@ def recover_interrupted_state(account: str | None = None, root: Path | None = No
                 "WHERE account = ? AND status = 'running'",
                 (now, str(account)),
             ).rowcount
+            sending_jobs = [
+                str(r["job_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT r.job_id FROM automation_runs r "
+                    "JOIN automation_jobs j ON j.id = r.job_id "
+                    "WHERE j.account = ? AND r.status = 'sending'",
+                    (str(account),),
+                ).fetchall()
+            ]
         else:
             unknown_cnt = conn.execute(
                 "UPDATE automation_outbox SET state = 'outcome_unknown', updated_at = ? "
@@ -653,8 +679,30 @@ def recover_interrupted_state(account: str | None = None, root: Path | None = No
                 "WHERE status = 'running'",
                 (now,),
             ).rowcount
+            sending_jobs = [
+                str(r["job_id"])
+                for r in conn.execute(
+                    "SELECT DISTINCT job_id FROM automation_runs WHERE status = 'sending'"
+                ).fetchall()
+            ]
+        runs_unknown = conn.execute(
+            "UPDATE automation_runs SET status = 'outcome_unknown', "
+            "error = 'interrupted_before_completion', finished_at = ? "
+            "WHERE status = 'sending'",
+            (now,),
+        ).rowcount
+        for jid in sending_jobs:
+            conn.execute(
+                "UPDATE automation_jobs SET status = 'paused', paused_reason = 'outcome_unknown', updated_at = ? "
+                "WHERE id = ? AND status NOT IN ('cancelled', 'completed')",
+                (now, jid),
+            )
         conn.commit()
-    return {"outcomeUnknownMarked": int(unknown_cnt or 0), "runningJobsPaused": int(paused_cnt or 0)}
+    return {
+        "outcomeUnknownMarked": int(unknown_cnt or 0),
+        "runningJobsPaused": int(paused_cnt or 0),
+        "runsOutcomeUnknown": int(runs_unknown or 0),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -701,11 +749,15 @@ def create_job(
     return get_job(jid, root=root) or {"id": jid}
 
 
-def get_job(job_id: str, root: Path | None = None) -> dict[str, Any] | None:
-    with _connect(root) as conn:
-        row = conn.execute("SELECT * FROM automation_jobs WHERE id = ?", (str(job_id),)).fetchone()
-    if not row:
-        return None
+def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        cfg = json.loads(row["config_json"] or "{}")
+    except Exception:
+        cfg = {}
+    try:
+        cur = json.loads(row["cursor_json"] or "{}")
+    except Exception:
+        cur = {}
     return {
         "id": row["id"],
         "account": row["account"],
@@ -714,14 +766,545 @@ def get_job(job_id: str, root: Path | None = None) -> dict[str, Any] | None:
         "scheduleMode": row["schedule_mode"],
         "nextRunAt": float(row["next_run_at"] or 0),
         "endsAt": float(row["ends_at"] or 0),
-        "config": json.loads(row["config_json"] or "{}"),
-        "cursor": json.loads(row["cursor_json"] or "{}"),
+        "config": cfg if isinstance(cfg, dict) else {},
+        "cursor": cur if isinstance(cur, dict) else {},
         "attempts": int(row["attempts"] or 0),
         "consecutiveFailures": int(row["consecutive_failures"] or 0),
         "pausedReason": row["paused_reason"],
         "createdAt": float(row["created_at"] or 0),
         "updatedAt": float(row["updated_at"] or 0),
     }
+
+
+def get_job(job_id: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute("SELECT * FROM automation_jobs WHERE id = ?", (str(job_id),)).fetchone()
+    return _row_to_job(row) if row else None
+
+
+def list_jobs(
+    account: str = "",
+    *,
+    kind: str = "",
+    status: str = "",
+    limit: int = 100,
+    root: Path | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if account:
+        clauses.append("account=?")
+        params.append(str(account).strip())
+    if kind:
+        clauses.append("kind=?")
+        params.append(str(kind).strip())
+    if status:
+        clauses.append("status=?")
+        params.append(str(status).strip())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    lim = max(1, min(500, int(limit or 100)))
+    with _connect(root) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM automation_jobs {where} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            [*params, lim],
+        ).fetchall()
+    return [_row_to_job(r) for r in rows]
+
+
+def update_job(job_id: str, *, root: Path | None = None, **fields: Any) -> dict[str, Any] | None:
+    mapping = {
+        "kind": "kind",
+        "status": "status",
+        "scheduleMode": "schedule_mode",
+        "nextRunAt": "next_run_at",
+        "endsAt": "ends_at",
+        "config": "config_json",
+        "cursor": "cursor_json",
+        "attempts": "attempts",
+        "consecutiveFailures": "consecutive_failures",
+        "pausedReason": "paused_reason",
+    }
+    sets: list[str] = ["updated_at=?"]
+    params: list[Any] = [float(time.time())]
+    for k, v in fields.items():
+        col = mapping.get(k)
+        if not col:
+            continue
+        if k in {"config", "cursor"}:
+            v = json.dumps(v if isinstance(v, dict) else {}, ensure_ascii=False)
+        sets.append(f"{col}=?")
+        params.append(v)
+    params.append(str(job_id))
+    with _connect(root) as conn:
+        conn.execute(f"UPDATE automation_jobs SET {', '.join(sets)} WHERE id=?", params)
+        conn.commit()
+    return get_job(job_id, root=root)
+
+
+def delete_job(job_id: str, root: Path | None = None) -> bool:
+    with _connect(root) as conn:
+        conn.execute("DELETE FROM automation_runs WHERE job_id=?", (str(job_id),))
+        cur = conn.execute("DELETE FROM automation_jobs WHERE id=?", (str(job_id),))
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def delete_runs_for_job(
+    job_id: str, *, statuses: list[str] | None = None, root: Path | None = None
+) -> int:
+    with _connect(root) as conn:
+        if statuses:
+            ph = ",".join("?" for _ in statuses)
+            cur = conn.execute(
+                f"DELETE FROM automation_runs WHERE job_id=? AND status IN ({ph})",
+                [str(job_id), *[str(s) for s in statuses]],
+            )
+        else:
+            cur = conn.execute("DELETE FROM automation_runs WHERE job_id=?", (str(job_id),))
+        conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def _row_to_run(row: sqlite3.Row) -> dict[str, Any]:
+    keys = set(row.keys())
+    try:
+        target = json.loads(row["target_json"] or "{}")
+    except Exception:
+        target = {}
+    try:
+        result = json.loads(row["result_json"] or "{}")
+    except Exception:
+        result = {}
+    out: dict[str, Any] = {
+        "id": row["id"],
+        "jobId": row["job_id"],
+        "plannedAt": float(row["planned_at"] or 0),
+        "runKey": row["run_key"],
+        "status": row["status"],
+        "startedAt": float(row["started_at"] or 0),
+        "finishedAt": float(row["finished_at"] or 0),
+        "operationId": row["operation_id"],
+        "target": target if isinstance(target, dict) else {},
+        "result": result if isinstance(result, dict) else {},
+        "error": row["error"],
+    }
+    if "job_account" in keys:
+        out["jobAccount"] = row["job_account"]
+        out["jobKind"] = row["job_kind"]
+        out["jobStatus"] = row["job_status"]
+        out["jobScheduleMode"] = row["job_schedule_mode"]
+        try:
+            jc = json.loads(row["job_config_json"] or "{}")
+        except Exception:
+            jc = {}
+        out["jobConfig"] = jc if isinstance(jc, dict) else {}
+    return out
+
+
+def get_run(run_id: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute("SELECT * FROM automation_runs WHERE id=?", (str(run_id),)).fetchone()
+    return _row_to_run(row) if row else None
+
+
+def get_run_by_key(job_id: str, run_key: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT * FROM automation_runs WHERE job_id=? AND run_key=?",
+            (str(job_id), str(run_key)),
+        ).fetchone()
+    return _row_to_run(row) if row else None
+
+
+def list_runs(
+    job_id: str, *, status: str = "", limit: int = 500, root: Path | None = None
+) -> list[dict[str, Any]]:
+    clauses = ["job_id=?"]
+    params: list[Any] = [str(job_id)]
+    if status:
+        clauses.append("status=?")
+        params.append(str(status).strip())
+    lim = max(1, min(2000, int(limit or 500)))
+    with _connect(root) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM automation_runs WHERE {' AND '.join(clauses)} "
+            f"ORDER BY planned_at ASC, rowid ASC LIMIT ?",
+            [*params, lim],
+        ).fetchall()
+    return [_row_to_run(r) for r in rows]
+
+
+def create_runs_bulk(
+    job_id: str, runs: list[dict[str, Any]], *, root: Path | None = None
+) -> int:
+    """Insert runs idempotently using UNIQUE(job_id, run_key). Returns inserted count."""
+    now = float(time.time())
+    inserted = 0
+    with _connect(root) as conn:
+        for item in runs or []:
+            if not isinstance(item, dict):
+                continue
+            run_key = str(item.get("runKey") or item.get("run_key") or "").strip()
+            if not run_key:
+                continue
+            exists = conn.execute(
+                "SELECT 1 FROM automation_runs WHERE job_id=? AND run_key=?",
+                (str(job_id), run_key),
+            ).fetchone()
+            if exists:
+                continue
+            target = item.get("target") if isinstance(item.get("target"), dict) else {}
+            result = item.get("result") if isinstance(item.get("result"), dict) else {}
+            rid = uuid.uuid4().hex
+            conn.execute(
+                """
+                INSERT INTO automation_runs(
+                    id, job_id, planned_at, run_key, status, started_at, finished_at,
+                    operation_id, target_json, result_json, error
+                ) VALUES(?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    str(job_id),
+                    float(item.get("plannedAt") or item.get("planned_at") or 0.0),
+                    run_key,
+                    str(item.get("status") or "scheduled"),
+                    str(item.get("operationId") or item.get("operation_id") or ""),
+                    json.dumps(target, ensure_ascii=False),
+                    json.dumps(result, ensure_ascii=False),
+                    str(item.get("error") or ""),
+                ),
+            )
+            inserted += 1
+        conn.commit()
+    return inserted
+
+
+def create_run_if_absent(
+    job_id: str,
+    run_key: str,
+    *,
+    planned_at: float = 0.0,
+    status: str = "pending_approval",
+    target: dict[str, Any] | None = None,
+    operation_id: str = "",
+    result: dict[str, Any] | None = None,
+    error: str = "",
+    root: Path | None = None,
+) -> tuple[dict[str, Any], bool]:
+    key = str(run_key or "").strip()
+    if not key:
+        raise ValueError("run_key required")
+    existing = get_run_by_key(job_id, key, root=root)
+    if existing:
+        return existing, False
+    rid = uuid.uuid4().hex
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO automation_runs(
+                id, job_id, planned_at, run_key, status, started_at, finished_at,
+                operation_id, target_json, result_json, error
+            ) VALUES(?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+            """,
+            (
+                rid,
+                str(job_id),
+                float(planned_at or 0.0),
+                key,
+                str(status or "pending_approval"),
+                str(operation_id or ""),
+                json.dumps(target or {}, ensure_ascii=False),
+                json.dumps(result or {}, ensure_ascii=False),
+                str(error or ""),
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM automation_runs WHERE job_id=? AND run_key=?",
+            (str(job_id), key),
+        ).fetchone()
+    return _row_to_run(row), (str(row["id"]) == rid)
+
+
+def update_run(run_id: str, *, root: Path | None = None, **fields: Any) -> dict[str, Any] | None:
+    mapping = {
+        "plannedAt": "planned_at",
+        "status": "status",
+        "startedAt": "started_at",
+        "finishedAt": "finished_at",
+        "operationId": "operation_id",
+        "target": "target_json",
+        "result": "result_json",
+        "error": "error",
+    }
+    sets: list[str] = []
+    params: list[Any] = []
+    for k, v in fields.items():
+        col = mapping.get(k)
+        if not col:
+            continue
+        if k in {"target", "result"}:
+            v = json.dumps(v if isinstance(v, dict) else {}, ensure_ascii=False)
+        sets.append(f"{col}=?")
+        params.append(v)
+    if not sets:
+        return get_run(run_id, root=root)
+    params.append(str(run_id))
+    with _connect(root) as conn:
+        conn.execute(f"UPDATE automation_runs SET {', '.join(sets)} WHERE id=?", params)
+        conn.commit()
+    return get_run(run_id, root=root)
+
+
+def list_due_runs(
+    now_ts: float, account: str | None = None, *, root: Path | None = None
+) -> list[dict[str, Any]]:
+    clauses = ["j.status = 'active'", "r.status = 'scheduled'", "r.planned_at <= ?"]
+    params: list[Any] = [float(now_ts)]
+    if account:
+        clauses.append("j.account = ?")
+        params.append(str(account).strip())
+    with _connect(root) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT r.*, j.account AS job_account, j.kind AS job_kind, j.status AS job_status,
+                   j.schedule_mode AS job_schedule_mode, j.config_json AS job_config_json
+            FROM automation_runs r
+            JOIN automation_jobs j ON j.id = r.job_id
+            WHERE {' AND '.join(clauses)}
+            ORDER BY r.planned_at ASC, r.rowid ASC
+            LIMIT 100
+            """,
+            params,
+        ).fetchall()
+    return [_row_to_run(r) for r in rows]
+
+
+def count_runs_by_status(job_id: str, root: Path | None = None) -> dict[str, int]:
+    with _connect(root) as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM automation_runs WHERE job_id=? GROUP BY status",
+            (str(job_id),),
+        ).fetchall()
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[str(r["status"])] = int(r["cnt"] or 0)
+    counts["total"] = sum(v for k, v in counts.items() if k != "total")
+    return counts
+
+
+def cancel_pending_runs_for_contact(
+    account: str, username: str, *, reason: str = "exit", root: Path | None = None
+) -> int:
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    if not acc or not uname:
+        return 0
+    with _connect(root) as conn:
+        rows = conn.execute(
+            """
+            SELECT r.id, r.target_json FROM automation_runs r
+            JOIN automation_jobs j ON j.id = r.job_id
+            WHERE j.account = ? AND r.status IN ('scheduled', 'pending_approval')
+            """,
+            (acc,),
+        ).fetchall()
+        ids: list[str] = []
+        for r in rows:
+            try:
+                target = json.loads(r["target_json"] or "{}")
+            except Exception:
+                target = {}
+            if str((target or {}).get("username") or "").strip() == uname:
+                ids.append(str(r["id"]))
+        for rid in ids:
+            conn.execute(
+                "UPDATE automation_runs SET status='cancelled', error=?, result_json=? WHERE id=?",
+                (
+                    str(reason)[:300],
+                    json.dumps({"reason": str(reason)[:300]}, ensure_ascii=False),
+                    rid,
+                ),
+            )
+        conn.commit()
+    return len(ids)
+
+
+# ---------------------------------------------------------------------------
+# Journey Auto Configuration (Phase 3)
+# ---------------------------------------------------------------------------
+
+JOURNEY_STAGE_MODES = {"off", "draft", "auto"}
+DEFAULT_JOURNEY_AUTO_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "stage_modes": {},
+    "auto_enroll_new_friends": False,
+    "delay_min_seconds": 5.0,
+    "delay_max_seconds": 20.0,
+}
+
+
+def _sanitize_journey_auto_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    base = dict(DEFAULT_JOURNEY_AUTO_CONFIG)
+    base["stage_modes"] = {}
+    if not isinstance(raw, dict):
+        return base
+    base["enabled"] = bool(raw.get("enabled", False))
+    base["auto_enroll_new_friends"] = bool(raw.get("auto_enroll_new_friends", False))
+    try:
+        lo = max(1.0, float(raw.get("delay_min_seconds", 5.0)))
+    except (TypeError, ValueError):
+        lo = 5.0
+    try:
+        hi = max(lo, float(raw.get("delay_max_seconds", 20.0)))
+    except (TypeError, ValueError):
+        hi = max(lo, 20.0)
+    base["delay_min_seconds"] = lo
+    base["delay_max_seconds"] = hi
+    modes = raw.get("stage_modes")
+    if isinstance(modes, dict):
+        clean: dict[str, str] = {}
+        for k, v in modes.items():
+            ks = str(k or "").strip()
+            vs = str(v or "").strip()
+            if ks and vs in JOURNEY_STAGE_MODES:
+                clean[ks] = vs
+        base["stage_modes"] = clean
+    return base
+
+
+def get_journey_auto_config(account: str, root: Path | None = None) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT * FROM journey_auto_config WHERE account=?", (acc,)
+        ).fetchone()
+    if not row:
+        return dict(DEFAULT_JOURNEY_AUTO_CONFIG)
+    try:
+        modes = json.loads(row["stage_modes_json"] or "{}")
+    except Exception:
+        modes = {}
+    return _sanitize_journey_auto_config(
+        {
+            "enabled": bool(row["enabled"]),
+            "stage_modes": modes,
+            "auto_enroll_new_friends": bool(row["auto_enroll_new_friends"]),
+            "delay_min_seconds": float(row["delay_min_seconds"] or 5.0),
+            "delay_max_seconds": float(row["delay_max_seconds"] or 20.0),
+        }
+    )
+
+
+def get_journey_job(account: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT * FROM automation_jobs WHERE account=? AND kind='journey_auto' "
+            "ORDER BY created_at ASC, rowid ASC LIMIT 1",
+            (str(account or "").strip(),),
+        ).fetchone()
+    return _row_to_job(row) if row else None
+
+
+def ensure_journey_job(account: str, root: Path | None = None) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    cfg = get_journey_auto_config(acc, root=root)
+    job = get_journey_job(acc, root=root)
+    if job:
+        return job
+    return create_job(
+        acc,
+        "journey_auto",
+        schedule_mode="t_plus_n",
+        status="active" if cfg.get("enabled") else "paused",
+        config=cfg,
+        root=root,
+    )
+
+
+def save_journey_auto_config(
+    account: str, raw: dict[str, Any], root: Path | None = None
+) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    cur = get_journey_auto_config(acc, root=root)
+    merged = dict(cur)
+    merged["stage_modes"] = dict(cur.get("stage_modes") or {})
+    if isinstance(raw, dict):
+        for key in ("enabled", "auto_enroll_new_friends"):
+            if key in raw and raw[key] is not None:
+                merged[key] = bool(raw[key])
+        for key in ("delay_min_seconds", "delay_max_seconds"):
+            if key in raw and raw[key] is not None:
+                try:
+                    merged[key] = float(raw[key])
+                except (TypeError, ValueError):
+                    pass
+        if isinstance(raw.get("stage_modes"), dict):
+            for k, v in raw["stage_modes"].items():
+                ks = str(k or "").strip()
+                vs = str(v or "").strip()
+                if ks and vs in JOURNEY_STAGE_MODES:
+                    merged["stage_modes"][ks] = vs
+    cfg = _sanitize_journey_auto_config(merged)
+    now = int(time.time())
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO journey_auto_config(
+                account, enabled, stage_modes_json, auto_enroll_new_friends,
+                delay_min_seconds, delay_max_seconds, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account) DO UPDATE SET
+                enabled=excluded.enabled,
+                stage_modes_json=excluded.stage_modes_json,
+                auto_enroll_new_friends=excluded.auto_enroll_new_friends,
+                delay_min_seconds=excluded.delay_min_seconds,
+                delay_max_seconds=excluded.delay_max_seconds,
+                updated_at=excluded.updated_at
+            """,
+            (
+                acc,
+                1 if cfg["enabled"] else 0,
+                json.dumps(cfg["stage_modes"], ensure_ascii=False),
+                1 if cfg["auto_enroll_new_friends"] else 0,
+                cfg["delay_min_seconds"],
+                cfg["delay_max_seconds"],
+                now,
+            ),
+        )
+        conn.commit()
+    job = get_journey_job(acc, root=root)
+    if cfg["enabled"]:
+        if not job:
+            create_job(
+                acc,
+                "journey_auto",
+                schedule_mode="t_plus_n",
+                status="active",
+                config=cfg,
+                root=root,
+            )
+        elif job["status"] in {"paused", "draft", "cancelled"} and job.get("pausedReason") in {
+            "journey_disabled",
+            "interrupted_before_completion",
+            "manual_pause",
+            "",
+        }:
+            update_job(job["id"], status="active", pausedReason="", config=cfg, root=root)
+        else:
+            update_job(job["id"], config=cfg, root=root)
+    elif job:
+        update_job(job["id"], status="paused", pausedReason="journey_disabled", config=cfg, root=root)
+    return cfg
+
+
+def list_enabled_journey_accounts(root: Path | None = None) -> list[str]:
+    with _connect(root) as conn:
+        rows = conn.execute(
+            "SELECT account FROM journey_auto_config WHERE enabled=1 ORDER BY account ASC"
+        ).fetchall()
+    return [str(r["account"]) for r in rows if str(r["account"] or "").strip()]
 
 
 # ---------------------------------------------------------------------------

@@ -607,6 +607,328 @@
           </section>
         </div>
       </div>
+
+      <!-- ==================== 6. 分层群发（草稿预览室） ==================== -->
+      <div v-else-if="activeTab === 'broadcast'" class="max-w-6xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+        <div class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex items-start justify-between gap-3 flex-wrap">
+          <div>
+            <div class="text-sm font-semibold">分层群发 · 先草稿预览、再确认排期</div>
+            <p class="text-[11px] text-[var(--app-text-muted,#777)] mt-1 leading-relaxed">
+              按客户池 / 意向分层 / 双层标签 / 旅途阶段 / 指定名单圈选；自动跳过非客户、冷却中、硬隔离池、已成交、无效勿扰与人工接管。
+              所有发送走统一动作网关（频控、免打扰、活跃度活检、熔断、Outbox 幂等），并显式等待键鼠空闲；未确认草稿绝不发送。
+            </p>
+          </div>
+          <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160]" @click="loadBroadcastPanel">刷新任务</button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+            <div class="text-sm font-semibold">1. 圈选目标人群</div>
+            <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">客户池（不选=不限）</div>
+            <div class="flex flex-wrap gap-2">
+              <label v-for="p in poolOptions" :key="p.id" class="inline-flex items-center gap-1 cursor-pointer px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)]">
+                <input v-model="broadcastForm.pools" type="checkbox" :value="p.id" class="accent-[#07c160]" />
+                <span>{{ p.label }}</span>
+              </label>
+            </div>
+            <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">意向分层（不选=不限）</div>
+            <div class="flex flex-wrap gap-2">
+              <label v-for="t in intentOptions" :key="t.id" class="inline-flex items-center gap-1 cursor-pointer px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)]">
+                <input v-model="broadcastForm.intentTiers" type="checkbox" :value="t.id" class="accent-[#07c160]" />
+                <span>{{ t.label }}</span>
+              </label>
+            </div>
+            <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">旅途阶段（不选=不限）</div>
+            <div class="flex flex-wrap gap-2">
+              <label v-for="st in journeyStageOptions" :key="st.id" class="inline-flex items-center gap-1 cursor-pointer px-1.5 py-0.5 rounded border border-[var(--app-border,#e5e7eb)]">
+                <input v-model="broadcastForm.stages" type="checkbox" :value="st.id" class="accent-[#07c160]" />
+                <span>{{ st.label }}</span>
+              </label>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label class="flex flex-col gap-1">
+                <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">任选标签（逗号分隔，匹配人工+AI标签）</span>
+                <input v-model="broadcastForm.tagsAny" type="text" placeholder="如：急交房,价格敏感" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">必须同时包含全部标签</span>
+                <input v-model="broadcastForm.tagsAll" type="text" placeholder="逗号分隔" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+              </label>
+            </div>
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">指定名单 wxid（每行一个；填了则仅从这些联系人筛选）</span>
+              <textarea v-model="broadcastForm.usernamesText" rows="2" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+            </label>
+            <div class="flex flex-wrap gap-3 pt-1">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.allow_won" type="checkbox" class="accent-[#07c160]" /><span>允许发给已成交</span></label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.allow_invalid" type="checkbox" class="accent-[#07c160]" /><span>允许发给无效/勿扰</span></label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.include_groups" type="checkbox" class="accent-[#07c160]" /><span>包含群聊</span></label>
+            </div>
+          </section>
+
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+            <div class="text-sm font-semibold">2. 消息草稿与预览</div>
+            <input v-model="broadcastForm.title" type="text" placeholder="任务标题（可选）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">群发文案（支持变量 {displayName} / {shortName}；出现 [待填:价格] 等占位符会自动跳过）</span>
+              <textarea v-model="broadcastForm.text" rows="4" placeholder="例如：{displayName}您好，周末给您发一份同小区的新案例。" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">附件绝对路径（每行一个，可选）</span>
+              <textarea v-model="broadcastForm.filesText" rows="1" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+            </label>
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.ai_variant_enabled" type="checkbox" class="accent-[#07c160]" /><span>启用 AI 话术微变体（失败自动回退模板）</span></label>
+              <select v-model="broadcastForm.schedule_mode" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+                <option value="immediate">立即排期</option>
+                <option value="calendar">指定日期时间</option>
+              </select>
+              <input v-if="broadcastForm.schedule_mode === 'calendar'" v-model="broadcastForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </div>
+            <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="broadcastBusy" @click="runBroadcastPreview">
+                {{ broadcastBusy ? '处理中…' : '生成草稿预览' }}
+              </button>
+              <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="broadcastBusy" @click="createBroadcastDraft">
+                创建草稿任务（不发送）
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <section v-if="broadcastPreview" class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-sm font-semibold">预览结果</div>
+            <div class="text-[11px] text-[var(--app-text-muted,#777)]">
+              可发送 {{ broadcastPreview.eligibleCount }} 人 · 已跳过 {{ broadcastPreview.skippedCount }} 人 · 预计窗口 {{ formatTs(broadcastPreview.estimatedStartAt) }} ~ {{ formatTs(broadcastPreview.estimatedEndAt) }}
+            </div>
+          </div>
+          <div class="max-h-64 overflow-y-auto flex flex-col gap-1.5 border-t border-[var(--app-border,#f1f5f9)] pt-2">
+            <div v-for="item in broadcastPreview.preview" :key="item.username" class="p-2 rounded-lg bg-[var(--app-surface-subtle,#f8fafc)] border border-[var(--app-border,#eef2f7)]">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-medium">{{ item.displayName }}</span>
+                <span class="font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ item.username }}</span>
+                <span v-if="item.intentTier" class="px-1.5 py-0.5 rounded bg-white border border-[var(--app-border,#e5e7eb)] text-[10px]">{{ intentLabel(item.intentTier) }}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px]" :class="item.variantSource === 'ai' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-600'">{{ item.variantSource === 'ai' ? 'AI微变体' : '模板' }}</span>
+              </div>
+              <div class="mt-1 text-[11.5px] whitespace-pre-wrap">{{ item.renderedText }}</div>
+            </div>
+            <div v-for="s in broadcastPreview.skipped" :key="s.username + ':' + s.skipReason" class="text-[11px] text-rose-600 px-1">
+              已跳过 {{ s.displayName || s.username }}：{{ skipReasonLabel(s.skipReason) }}
+            </div>
+          </div>
+        </section>
+
+        <section v-if="selectedBroadcastJob" class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-sm font-semibold">
+              草稿确认室：{{ jobTitle(selectedBroadcastJob) }}
+              <span class="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10.5px] font-normal">{{ jobStatusLabel(selectedBroadcastJob.status) }}</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" @click="selectedBroadcastJob = null">关闭</button>
+              <button v-if="selectedBroadcastJob.status === 'draft'" type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="broadcastBusy" @click="confirmSelectedBroadcast">
+                确认并开始排期
+              </button>
+            </div>
+          </div>
+          <div v-if="selectedBroadcastJob.status === 'draft'" class="flex flex-col gap-1.5 max-h-72 overflow-y-auto">
+            <div v-if="!selectedBroadcastJob.runs.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">该草稿没有可发送目标，请调整条件后重新创建。</div>
+            <div v-for="r in selectedBroadcastJob.runs" :key="r.id" class="flex items-start gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1.5 last:border-b-0">
+              <label class="shrink-0 inline-flex items-center gap-1 cursor-pointer pt-1">
+                <input v-model="broadcastExcluded" type="checkbox" :value="r.id" class="accent-rose-600" />
+                <span class="text-[10.5px] text-rose-600">剔除</span>
+              </label>
+              <div class="flex-1 min-w-0">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <span class="font-medium">{{ r.target.displayName }}</span>
+                  <span class="font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ r.target.username }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ runStatusLabel(r.status) }}</span>
+                </div>
+                <textarea
+                  :value="broadcastPreviewEdits[r.id] ?? r.target.renderedText"
+                  rows="2"
+                  class="mt-1 w-full p-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
+                  @input="broadcastPreviewEdits[r.id] = $event.target.value"
+                />
+              </div>
+            </div>
+          </div>
+          <div v-else class="flex flex-col gap-1.5 max-h-64 overflow-y-auto">
+            <div v-for="r in selectedBroadcastJob.runs" :key="r.id" class="flex items-center justify-between gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1 last:border-b-0">
+              <div class="min-w-0">
+                <span class="font-medium">{{ r.target.displayName }}</span>
+                <span class="ml-1.5 font-mono text-[10px] text-[var(--app-text-muted,#888)]">{{ r.target.username }}</span>
+                <span v-if="r.error" class="ml-1.5 text-rose-600 text-[10.5px]">{{ r.error }}</span>
+              </div>
+              <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px] shrink-0">{{ runStatusLabel(r.status) }}</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="text-sm font-semibold">群发任务列表（{{ broadcastJobs.length }}）</div>
+          <div v-if="!broadcastJobs.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无群发任务</div>
+          <div v-for="j in broadcastJobs" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-medium">{{ jobTitle(j) }}</span>
+                <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
+                <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" @click="loadJobDetail(j.id)">查看</button>
+                <button v-if="j.status === 'draft'" type="button" class="px-2 py-0.5 rounded bg-[#07c160] text-white text-[10.5px]" @click="confirmJob(j)">确认排期</button>
+                <button v-if="['active','running'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'pause')">暂停</button>
+                <button v-if="j.status === 'paused'" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'resume')">恢复</button>
+                <button v-if="['draft','active','running','paused'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'cancel')">取消</button>
+                <button v-if="['draft','cancelled','completed'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'delete')">删除</button>
+              </div>
+            </div>
+            <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">
+              进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 失败 {{ j.progress.failed }} · 结果未知 {{ j.progress.outcomeUnknown }}
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== 7. T+N 旅程与自然日历 ==================== -->
+      <div v-else-if="activeTab === 'journey'" class="max-w-6xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3">
+          <div class="flex items-start justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-sm font-semibold">T+N 相对时间旅程自动执行（默认关闭）</div>
+              <p class="text-[11px] text-[var(--app-text-muted,#777)] mt-1 leading-relaxed">
+                按客户进入当前阶段的时间 + 旅途 SOP 的 dayOffset 计算到期；人工接管 / 已成交 / 无效勿扰 / 硬隔离池 / 静默冷却会自动退出并取消排队任务。
+                draft = 逐条草稿审批；auto = 随机延迟自动发送（仍走统一动作网关、防风控与键鼠空闲避让）。
+              </p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1 rounded-lg border" :class="journeyCfg.enabled ? 'border-[#07c160] bg-[#07c160]/10 text-[#07c160] font-medium' : 'border-[var(--app-border,#d1d5db)] text-[var(--app-text-secondary,#555)]'">
+                <input v-model="journeyCfg.enabled" type="checkbox" class="accent-[#07c160]" />
+                <span>{{ journeyCfg.enabled ? '已开启旅程扫描' : '未开启（点此开启）' }}</span>
+              </label>
+              <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="journeyBusy" @click="saveJourneyCfg">保存配置</button>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">自动发延迟最小（秒）</span>
+              <input v-model.number="journeyCfg.delay_min_seconds" type="number" min="1" max="120" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">自动发延迟最大（秒）</span>
+              <input v-model.number="journeyCfg.delay_max_seconds" type="number" min="1" max="300" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <label class="sm:col-span-2 inline-flex items-center gap-1.5 cursor-pointer pt-5">
+              <input v-model="journeyCfg.auto_enroll_new_friends" type="checkbox" class="accent-[#07c160]" />
+              <span>新好友自动建档并入旅程（只生成 T+0 草稿）</span>
+            </label>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <label v-for="st in journeyStageOptions" :key="st.id" class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">{{ st.label }}</span>
+              <select v-model="journeyCfg.stage_modes[st.id]" class="h-8 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+                <option value="off">off 关闭</option>
+                <option value="draft">draft 草稿确认</option>
+                <option value="auto">auto 自动发</option>
+              </select>
+            </label>
+          </div>
+          <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
+            <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">
+              调度器：{{ schedulerStatus?.running ? '运行中' : '未检测到（后端启动后自动运行）' }}<span v-if="journeyJob"> · 旅程任务状态：{{ jobStatusLabel(journeyJob.status) }}</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button v-if="journeyJob && journeyJob.status === 'paused'" type="button" class="px-3 py-1 rounded-md border border-amber-300 text-amber-700 hover:bg-amber-50" @click="jobAction(journeyJob, 'resume')">
+                恢复旅程任务{{ journeyJob.pausedReason ? '（' + journeyJob.pausedReason + '）' : '' }}
+              </button>
+              <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="journeyBusy" @click="runJourneyScan">
+                {{ journeyBusy ? '扫描中…' : '立即扫描一轮 T+N' }}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+          <div class="text-sm font-semibold">到期 T+N 任务预览（{{ journeyTasks.length }}）</div>
+          <div v-if="!journeyTasks.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无到期任务</div>
+          <div v-for="t in journeyTasks" :key="t.runKey" class="flex items-center justify-between gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1.5 last:border-b-0">
+            <div class="min-w-0">
+              <div class="font-medium truncate">{{ t.displayName }} · {{ stageLabel(t.journeyStage) }} · {{ t.stepTitle }}（D+{{ t.dayOffset }}<span v-if="t.overdueDays"> · 逾期 {{ t.overdueDays }} 天</span>）</div>
+              <div class="text-[10.5px] text-[var(--app-text-muted,#888)] truncate">{{ t.renderedText }}</div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ t.mode }}</span>
+              <span class="px-1.5 py-0.5 rounded text-[10px]" :class="t.action === 'exit' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-50 text-emerald-700'">
+                {{ journeyActionLabel(t.action) }}{{ t.exitReason ? '：' + skipReasonLabel(t.exitReason) : '' }}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="text-sm font-semibold">待确认旅程草稿（{{ pendingJourneyRuns.length }}）</div>
+          <div v-if="!pendingJourneyRuns.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无待确认草稿</div>
+          <div v-for="r in pendingJourneyRuns" :key="r.id" class="flex flex-col gap-1.5 border-b border-[var(--app-border,#f1f5f9)] py-2 last:border-b-0">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-medium">{{ r.target.displayName }} · {{ stageLabel(r.target.journeyStage) }} · {{ r.target.stepTitle || r.target.stepId }}</div>
+              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">{{ runStatusLabel(r.status) }}</span>
+            </div>
+            <textarea
+              :value="journeyRunEdits[r.id] ?? r.target.renderedText"
+              rows="2"
+              class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
+              @input="journeyRunEdits[r.id] = $event.target.value"
+            />
+            <div class="flex items-center justify-between gap-2">
+              <span v-if="r.target.skipReason === 'unfilled_placeholder'" class="text-rose-600 text-[10.5px]">含未填占位符，请先补全后再通过</span>
+              <span v-else class="text-[10.5px] text-[var(--app-text-muted,#888)]">批准后将走统一动作网关真实发送，并推进旅途 SOP 进度</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="rejectJourneyRun(r)">驳回</button>
+                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === r.id" @click="approveJourneyRun(r)">
+                  {{ actionBusyId === r.id ? '发送中…' : '通过并真实发送' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="text-sm font-semibold">自然日历排期（一次性指定日期时间，先草稿后确认）</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input v-model="calendarForm.title" type="text" placeholder="排期标题（如：周五案例群发）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <input v-model="calendarForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <textarea v-model="calendarForm.text" rows="2" placeholder="文案，支持 {displayName}" class="sm:col-span-2 w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+            <textarea v-model="calendarForm.usernamesText" rows="1" placeholder="指定客户 wxid（每行一个；留空=按安全规则向全部可触达客户）" class="sm:col-span-2 w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+          </div>
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div v-if="calendarPreview" class="text-[11px] text-[var(--app-text-muted,#777)]">
+              预览：可发送 {{ calendarPreview.eligibleCount }} 人，跳过 {{ calendarPreview.skippedCount }} 人；请在下方列表点「确认排期」后才生效。
+            </div>
+            <span v-else></span>
+            <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="journeyBusy" @click="createCalendarDraft">生成排期草稿</button>
+          </div>
+          <div v-if="!calendarTasks.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-1">暂无自然日历排期任务</div>
+          <div v-for="j in calendarTasks" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-medium">{{ jobTitle(j) }}</span>
+                <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
+                <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
+              </div>
+              <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">排期：{{ formatTs(j.config?.scheduled_at) }} · 进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 结果未知 {{ j.progress.outcomeUnknown }}</div>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button v-if="j.status === 'draft'" type="button" class="px-2.5 py-1 rounded bg-[#07c160] text-white text-[10.5px]" @click="confirmJob(j)">确认排期</button>
+              <button v-if="['active','running'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'pause')">暂停</button>
+              <button v-if="j.status === 'paused'" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'resume')">恢复</button>
+              <button v-if="['draft','active','running','paused'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'cancel')">取消</button>
+              <button v-if="['draft','cancelled','completed'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'delete')">删除</button>
+            </div>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 </template>
@@ -627,6 +949,8 @@ const tabs = [
   { id: 'governor', label: '⚙️ 执行器与防风控' },
   { id: 'send', label: '🚀 真实发送' },
   { id: 'ai', label: '🤖 AI 自动回复' },
+  { id: 'broadcast', label: '📣 分层群发' },
+  { id: 'journey', label: '🧭 旅程与日历' },
   { id: 'outbox', label: '📜 动作账本' },
   { id: 'insights', label: '🔄 联系人变化' },
 ]
@@ -719,6 +1043,116 @@ const savingAi = ref(false)
 const processingAi = ref(false)
 const actionBusyId = ref('')
 const contactOverrideForm = ref({ username: '', mode: 'inherit', enabled: true })
+
+// Phase 3: 分层群发 / T+N 旅程 / 自然日历排期
+const poolOptions = [
+  { id: 'nurture', label: '培育池' },
+  { id: 'activate', label: '激活池' },
+  { id: 'repurchase', label: '复购池' },
+  { id: 'care', label: '关怀池' },
+  { id: 'long_term', label: '长期跟进池' },
+  { id: 'dnd', label: '勿扰池（默认跳过）' },
+  { id: 'acquaintance', label: '熟人池（默认跳过）' },
+]
+const intentOptions = [
+  { id: 'A_high', label: 'A类高意向' },
+  { id: 'B_following', label: 'B类跟进中' },
+  { id: 'C_observing', label: 'C类观望' },
+  { id: 'won', label: 'D已成交' },
+  { id: 'invalid', label: 'E无效/勿扰' },
+]
+const journeyStageOptions = [
+  { id: 'new_icebreak', label: '新加破冰' },
+  { id: 'diagnose', label: '需求诊断' },
+  { id: 'quoted', label: '方案报价' },
+  { id: 'closing', label: '临门成交' },
+  { id: 'won', label: '已成交复购' },
+  { id: 'dormant', label: '沉默待激活' },
+]
+
+const broadcastForm = ref({
+  title: '',
+  text: '',
+  filesText: '',
+  ai_variant_enabled: false,
+  schedule_mode: 'immediate',
+  scheduledLocal: '',
+  pools: [],
+  intentTiers: [],
+  stages: [],
+  tagsAny: '',
+  tagsAll: '',
+  usernamesText: '',
+  include_groups: false,
+  allow_won: false,
+  allow_invalid: false,
+})
+const broadcastPreview = ref(null)
+const broadcastPreviewEdits = ref({})
+const broadcastExcluded = ref([])
+const broadcastJobs = ref([])
+const selectedBroadcastJob = ref(null)
+const broadcastBusy = ref(false)
+
+const journeyCfg = ref({
+  enabled: false,
+  auto_enroll_new_friends: false,
+  delay_min_seconds: 5,
+  delay_max_seconds: 20,
+  stage_modes: {
+    new_icebreak: 'draft',
+    diagnose: 'draft',
+    quoted: 'draft',
+    closing: 'draft',
+    won: 'draft',
+    dormant: 'draft',
+  },
+})
+const journeyJob = ref(null)
+const journeyTasks = ref([])
+const journeyRunEdits = ref({})
+const journeyBusy = ref(false)
+const calendarForm = ref({ title: '', text: '', scheduledLocal: '', usernamesText: '' })
+const calendarPreview = ref(null)
+const calendarTasks = ref([])
+const schedulerStatus = ref(null)
+const jobActionBusyId = ref('')
+const pendingJourneyRuns = computed(() => (journeyJob.value?.runs || []).filter((r) => r.status === 'pending_approval'))
+
+const intentLabel = (id) => intentOptions.find((x) => x.id === id)?.label || id || '未分层'
+const stageLabel = (id) => journeyStageOptions.find((x) => x.id === id)?.label || id || '—'
+const jobStatusLabel = (s) => ({ draft: '草稿待确认', active: '运行中', running: '运行中', paused: '已暂停', completed: '已完成', cancelled: '已取消', failed: '失败' }[s] || s || '—')
+const runStatusLabel = (s) => ({ preview: '草稿预览', pending_approval: '待人工确认', scheduled: '已排期', sending: '发送中', done: '已发送', failed: '失败', skipped: '已跳过', cancelled: '已取消', rejected: '已驳回', outcome_unknown: '结果未知(不重发)' }[s] || s || '—')
+const skipReasonLabel = (r) => ({
+  unfilled_placeholder: '含未填占位符',
+  non_customer: '非客户/系统号',
+  hard_isolated_pool: '硬隔离池(勿扰/熟人)',
+  snoozed: '静默冷却中',
+  human_takeover: '人工接管中',
+  intent_won: '已成交',
+  intent_invalid: '无效/勿扰',
+  tag_dnd: '勿扰标签',
+  excluded_by_user: '人工剔除',
+  empty_content: '内容为空',
+  no_longer_eligible: '确认时已不符合条件',
+  not_in_crm: '未在私域档案中',
+  active_conversation_recent: '近2小时刚聊过',
+  per_chat_hourly_limit: '单会话小时上限',
+  per_chat_daily_limit: '单会话日上限',
+}[r] || r || '已跳过')
+const journeyActionLabel = (a) => ({
+  will_draft: '将生成草稿',
+  will_auto: '将自动排期',
+  exit: '自动退出',
+  off: '阶段关闭',
+}[a] || (String(a || '').startsWith('already_') ? '已处理：' + runStatusLabel(String(a).slice(8)) : a || '—'))
+const jobTitle = (j) => {
+  const c = j?.config || {}
+  if (c.title) return c.title
+  const txt = String(c.text || '').trim()
+  return txt ? txt.slice(0, 28) : (j?.kind === 'calendar_task' ? '自动排期' : j?.kind === 'journey_auto' ? 'T+N 自动旅程' : '群发任务')
+}
+const progressText = (j) => `${j?.progress?.done || 0}/${j?.progress?.total || 0}`
 
 const tierModeItems = [
   { id: 'A_high', label: 'A类高意向' },
@@ -890,6 +1324,8 @@ const refreshCurrent = async () => {
   else if (activeTab.value === 'outbox') await loadOutbox()
   else if (activeTab.value === 'insights') await loadInsights()
   else if (activeTab.value === 'ai') await loadAutoReply()
+  else if (activeTab.value === 'broadcast') await loadBroadcastPanel()
+  else if (activeTab.value === 'journey') await loadJourneyPanel()
   else if (activeTab.value === 'send') await loadSettings()
 }
 
@@ -1015,11 +1451,326 @@ const saveContactOverride = async () => {
   }
 }
 
+const splitTextList = (text) => String(text || '').split(/[\n,，]+/).map((x) => x.trim()).filter(Boolean)
+const localInputToTs = (val) => {
+  if (!val) return 0
+  const t = new Date(val).getTime()
+  return Number.isFinite(t) ? Math.floor(t / 1000) : 0
+}
+const buildBroadcastPayload = () => ({
+  account: selectedAccount.value || '',
+  title: broadcastForm.value.title.trim(),
+  text: broadcastForm.value.text,
+  files: String(broadcastForm.value.filesText || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+  ai_variant_enabled: !!broadcastForm.value.ai_variant_enabled,
+  schedule_mode: broadcastForm.value.schedule_mode,
+  scheduled_at: broadcastForm.value.schedule_mode === 'calendar' ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
+  filters: {
+    pools: [...broadcastForm.value.pools],
+    intent_tiers: [...broadcastForm.value.intentTiers],
+    journey_stages: [...broadcastForm.value.stages],
+    tags_any: splitTextList(broadcastForm.value.tagsAny),
+    tags_all: splitTextList(broadcastForm.value.tagsAll),
+    usernames: splitTextList(broadcastForm.value.usernamesText),
+    include_groups: !!broadcastForm.value.include_groups,
+    allow_won: !!broadcastForm.value.allow_won,
+    allow_invalid: !!broadcastForm.value.allow_invalid,
+  },
+})
+const initBroadcastDraft = (job) => {
+  const edits = {}
+  for (const r of job?.runs || []) {
+    if (r.status === 'preview') edits[r.id] = r.target?.renderedText || ''
+  }
+  broadcastPreviewEdits.value = edits
+  broadcastExcluded.value = []
+  selectedBroadcastJob.value = job
+}
+const loadSchedulerStatus = async () => {
+  try {
+    schedulerStatus.value = await api.getAutomationSchedulerStatus()
+  } catch (_) {
+    schedulerStatus.value = null
+  }
+}
+const loadBroadcastJobs = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.listAutomationJobs(selectedAccount.value, 'broadcast', '', 100)
+    broadcastJobs.value = resp?.items || []
+  } catch (e) {
+    showError(e?.message || '加载群发任务失败')
+  }
+}
+const loadBroadcastPanel = async () => {
+  if (!selectedAccount.value) return
+  await Promise.all([loadBroadcastJobs(), loadSchedulerStatus()])
+}
+const runBroadcastPreview = async () => {
+  if (broadcastBusy.value) return
+  broadcastBusy.value = true
+  try {
+    const resp = await api.previewBroadcast(buildBroadcastPayload())
+    broadcastPreview.value = resp
+    showNotice(`预览完成：可发送 ${resp?.eligibleCount || 0} 人，跳过 ${resp?.skippedCount || 0} 人`)
+  } catch (e) {
+    showError(e?.message || '生成预览失败')
+  } finally {
+    broadcastBusy.value = false
+  }
+}
+const createBroadcastDraft = async () => {
+  if (broadcastBusy.value) return
+  const payload = buildBroadcastPayload()
+  if (!String(payload.text || '').trim() && !payload.files.length) {
+    showError('请先填写群发文案或附件')
+    return
+  }
+  broadcastBusy.value = true
+  try {
+    const resp = await api.createBroadcast(payload)
+    broadcastPreview.value = resp?.preview || broadcastPreview.value
+    initBroadcastDraft(resp?.job || null)
+    await loadBroadcastJobs()
+    showNotice(`草稿任务已创建（${resp?.preview?.eligibleCount || 0} 个目标），请检查并确认后才开始排期`)
+  } catch (e) {
+    showError(e?.message || '创建草稿任务失败')
+  } finally {
+    broadcastBusy.value = false
+  }
+}
+const loadJobDetail = async (jobId) => {
+  try {
+    const resp = await api.getAutomationJob(jobId)
+    const job = resp?.job || resp?.item || null
+    if (!job) return
+    if (job.status === 'draft') initBroadcastDraft(job)
+    else selectedBroadcastJob.value = job
+  } catch (e) {
+    showError(e?.message || '加载任务详情失败')
+  }
+}
+const confirmSelectedBroadcast = async () => {
+  const job = selectedBroadcastJob.value
+  if (!job || job.status !== 'draft' || broadcastBusy.value) return
+  broadcastBusy.value = true
+  try {
+    const runEdits = {}
+    for (const r of job.runs || []) {
+      if (r.status === 'preview' && broadcastPreviewEdits.value[r.id] !== undefined) runEdits[r.id] = broadcastPreviewEdits.value[r.id]
+    }
+    const resp = await api.confirmBroadcast(job.id, {
+      account: selectedAccount.value || '',
+      run_edits: runEdits,
+      exclude_run_ids: [...broadcastExcluded.value],
+    })
+    selectedBroadcastJob.value = resp?.job || job
+    if ((resp?.scheduledCount || 0) > 0) showNotice(`已确认并排期 ${resp.scheduledCount} 条，将按随机间隔经统一网关发送`)
+    else showNotice(resp?.message || '确认时没有可发送的目标')
+    await loadBroadcastJobs()
+    if (activeTab.value === 'journey') await loadCalendarTasksOnly()
+  } catch (e) {
+    showError(e?.message || '确认排期失败')
+  } finally {
+    broadcastBusy.value = false
+  }
+}
+const confirmJob = async (job) => {
+  if (!job?.id || jobActionBusyId.value) return
+  jobActionBusyId.value = job.id
+  try {
+    const resp = await api.confirmBroadcast(job.id, { account: selectedAccount.value || '' })
+    if ((resp?.scheduledCount || 0) > 0) showNotice(`已确认并排期 ${resp.scheduledCount} 条`)
+    else showNotice(resp?.message || '确认时没有可发送的目标')
+    await loadBroadcastJobs()
+    await loadCalendarTasksOnly()
+    if (selectedBroadcastJob.value?.id === job.id) await loadJobDetail(job.id)
+    if (activeTab.value === 'journey') await refreshJourneyPreviewOnly()
+  } catch (e) {
+    showError(e?.message || '确认任务失败')
+  } finally {
+    jobActionBusyId.value = ''
+  }
+}
+const jobAction = async (job, action) => {
+  if (!job?.id || jobActionBusyId.value) return
+  jobActionBusyId.value = job.id
+  try {
+    const payload = { account: selectedAccount.value || '' }
+    if (action === 'pause') await api.pauseAutomationJob(job.id, payload)
+    else if (action === 'resume') await api.resumeAutomationJob(job.id, payload)
+    else if (action === 'cancel') await api.cancelAutomationJob(job.id, payload)
+    else if (action === 'delete') await api.deleteAutomationJob(job.id)
+    const labels = { pause: '已暂停任务', resume: '已恢复任务', cancel: '已取消任务', delete: '已删除任务' }
+    showNotice(labels[action] || '操作完成')
+    if (action === 'delete' && selectedBroadcastJob.value?.id === job.id) selectedBroadcastJob.value = null
+    await loadBroadcastJobs()
+    await loadCalendarTasksOnly()
+    if (selectedBroadcastJob.value?.id === job.id && action !== 'delete') await loadJobDetail(job.id)
+    if (activeTab.value === 'journey') await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '任务操作失败')
+  } finally {
+    jobActionBusyId.value = ''
+  }
+}
+
+const loadCalendarTasksOnly = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.listCalendarTasks(selectedAccount.value, 100)
+    calendarTasks.value = resp?.items || []
+  } catch (_) {}
+}
+const refreshJourneyPreviewOnly = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.previewJourney(selectedAccount.value)
+    journeyTasks.value = resp?.tasks || []
+  } catch (_) {}
+}
+const loadJourneyPanel = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const [cfgRes, prevRes, jobsRes, calRes, schedRes] = await Promise.all([
+      api.getJourneySettings(selectedAccount.value),
+      api.previewJourney(selectedAccount.value),
+      api.listAutomationJobs(selectedAccount.value, 'journey_auto', '', 10),
+      api.listCalendarTasks(selectedAccount.value, 100),
+      api.getAutomationSchedulerStatus().catch(() => null),
+    ])
+    const cfg = cfgRes?.config || {}
+    const modes = { ...journeyCfg.value.stage_modes, ...(cfg.stage_modes || {}) }
+    for (const st of journeyStageOptions) if (!modes[st.id]) modes[st.id] = 'draft'
+    journeyCfg.value = {
+      enabled: !!cfg.enabled,
+      auto_enroll_new_friends: !!cfg.auto_enroll_new_friends,
+      delay_min_seconds: cfg.delay_min_seconds ?? 5,
+      delay_max_seconds: cfg.delay_max_seconds ?? 20,
+      stage_modes: modes,
+    }
+    journeyTasks.value = prevRes?.tasks || []
+    calendarTasks.value = calRes?.items || []
+    schedulerStatus.value = schedRes || schedulerStatus.value
+    const jid = cfgRes?.job?.id || (jobsRes?.items || [])[0]?.id || ''
+    if (jid) {
+      const detail = await api.getAutomationJob(jid)
+      journeyJob.value = detail?.job || detail?.item || null
+      const edits = {}
+      for (const r of journeyJob.value?.runs || []) edits[r.id] = r.target?.renderedText || ''
+      journeyRunEdits.value = edits
+    } else {
+      journeyJob.value = null
+      journeyRunEdits.value = {}
+    }
+  } catch (e) {
+    showError(e?.message || '加载旅程与日历失败')
+  }
+}
+const saveJourneyCfg = async () => {
+  if (journeyBusy.value) return
+  journeyBusy.value = true
+  try {
+    const resp = await api.saveJourneySettings({
+      account: selectedAccount.value || '',
+      ...journeyCfg.value,
+      stage_modes: { ...journeyCfg.value.stage_modes },
+    })
+    if (resp?.config) {
+      const modes = { ...journeyCfg.value.stage_modes, ...(resp.config.stage_modes || {}) }
+      journeyCfg.value = { ...journeyCfg.value, ...resp.config, stage_modes: modes }
+    }
+    showNotice(journeyCfg.value.enabled ? 'T+N 旅程自动化配置已保存并开启扫描' : 'T+N 旅程自动化配置已保存（当前关闭）')
+    await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '保存旅程配置失败')
+  } finally {
+    journeyBusy.value = false
+  }
+}
+const runJourneyScan = async () => {
+  if (journeyBusy.value) return
+  journeyBusy.value = true
+  try {
+    const resp = await api.runJourneyNow(selectedAccount.value || '', false)
+    const j = resp?.journey || {}
+    if (j?.enabled === false) {
+      showError('当前账号未开启 T+N 旅程自动化，请先勾选开启并保存配置')
+    } else {
+      showNotice(`旅程扫描完成：新建草稿 ${j.createdDraft || 0} 条、自动排期 ${j.createdAuto || 0} 条、跳过退出 ${j.exited || 0} 条；到期发送 ${resp?.due?.sent || 0} 条`)
+    }
+    await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '旅程扫描失败')
+  } finally {
+    journeyBusy.value = false
+  }
+}
+const approveJourneyRun = async (r) => {
+  if (!r || !journeyJob.value || actionBusyId.value) return
+  actionBusyId.value = r.id
+  try {
+    const text = journeyRunEdits.value[r.id] ?? r.target?.renderedText ?? ''
+    const resp = await api.approveAutomationRun(journeyJob.value.id, r.id, { account: selectedAccount.value || '', text })
+    if (resp?.sent) showNotice(`已真实发送给「${r.target?.displayName || r.target?.username}」并推进 SOP`)
+    else if (resp?.ok === false) showError(resp?.run?.error || '发送未成功，请检查总控与窗口')
+    else showNotice('该草稿已处理')
+    await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '批准旅程草稿失败')
+  } finally {
+    actionBusyId.value = ''
+  }
+}
+const rejectJourneyRun = async (r) => {
+  if (!r || !journeyJob.value) return
+  try {
+    await api.rejectAutomationRun(journeyJob.value.id, r.id, { account: selectedAccount.value || '' })
+    showNotice('已驳回该条旅程草稿')
+    await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '驳回失败')
+  }
+}
+const createCalendarDraft = async () => {
+  if (journeyBusy.value) return
+  const scheduledAt = localInputToTs(calendarForm.value.scheduledLocal)
+  if (!scheduledAt) {
+    showError('请先选择排期日期和时间')
+    return
+  }
+  if (!String(calendarForm.value.text || '').trim()) {
+    showError('请填写排期发送文案')
+    return
+  }
+  journeyBusy.value = true
+  try {
+    const resp = await api.createCalendarTask({
+      account: selectedAccount.value || '',
+      title: calendarForm.value.title.trim() || '自动排期触达',
+      text: calendarForm.value.text,
+      files: [],
+      scheduled_at: scheduledAt,
+      ai_variant_enabled: false,
+      filters: { usernames: splitTextList(calendarForm.value.usernamesText) },
+    })
+    calendarPreview.value = resp?.preview || null
+    showNotice(`已生成排期草稿：可发送 ${resp?.preview?.eligibleCount || 0} 人，请在列表中点「确认排期」`)
+    await loadJourneyPanel()
+  } catch (e) {
+    showError(e?.message || '创建日历排期草稿失败')
+  } finally {
+    journeyBusy.value = false
+  }
+}
+
 const switchTab = (id) => {
   activeTab.value = id
   if (id === 'outbox') void loadOutbox()
   if (id === 'insights') void loadInsights()
   if (id === 'ai') void loadAutoReply()
+  if (id === 'broadcast') void loadBroadcastPanel()
+  if (id === 'journey') void loadJourneyPanel()
 }
 
 const selectWindow = (pid, hwnd) => {
@@ -1140,6 +1891,9 @@ const openInCrm = (ch) => {
 
 watch(selectedAccount, () => {
   void loadSettings()
+  if (activeTab.value === 'ai') void loadAutoReply()
+  if (activeTab.value === 'broadcast') void loadBroadcastPanel()
+  if (activeTab.value === 'journey') void loadJourneyPanel()
 })
 
 onMounted(async () => {

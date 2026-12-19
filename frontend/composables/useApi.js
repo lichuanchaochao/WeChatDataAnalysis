@@ -1660,6 +1660,83 @@ export const useApi = () => {
   }
 
 
+  // ==================== Phase 3 分层群发 / T+N 旅程 / 自然日历排期 ====================
+  const previewBroadcast = async (payload = {}) => {
+    return await request('/automation/broadcast/preview', { method: 'POST', body: payload })
+  }
+  const createBroadcast = async (payload = {}) => {
+    return await request('/automation/broadcast', { method: 'POST', body: payload })
+  }
+  const confirmBroadcast = async (jobId, payload = {}) => {
+    return await request(`/automation/broadcast/${encodeURIComponent(jobId)}/confirm`, { method: 'POST', body: payload })
+  }
+  const listAutomationJobs = async (account = '', kind = '', status = '', limit = 100) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (kind) p.set('kind', kind)
+    if (status) p.set('status', status)
+    if (limit) p.set('limit', String(limit))
+    const qs = p.toString()
+    return await request(`/automation/jobs${qs ? `?${qs}` : ''}`)
+  }
+  const getAutomationJob = async (jobId) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}`)
+  }
+  const pauseAutomationJob = async (jobId, payload = {}) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}/pause`, { method: 'POST', body: payload })
+  }
+  const resumeAutomationJob = async (jobId, payload = {}) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}/resume`, { method: 'POST', body: payload })
+  }
+  const cancelAutomationJob = async (jobId, payload = {}) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', body: payload })
+  }
+  const deleteAutomationJob = async (jobId) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+  }
+  const approveAutomationRun = async (jobId, runId, payload = {}) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}/runs/${encodeURIComponent(runId)}/approve`, { method: 'POST', body: payload })
+  }
+  const rejectAutomationRun = async (jobId, runId, payload = {}) => {
+    return await request(`/automation/jobs/${encodeURIComponent(jobId)}/runs/${encodeURIComponent(runId)}/reject`, { method: 'POST', body: payload })
+  }
+  const getJourneySettings = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/automation/journey/settings${q}`)
+  }
+  const saveJourneySettings = async (payload = {}) => {
+    return await request('/automation/journey/settings', { method: 'PUT', body: payload })
+  }
+  const previewJourney = async (account = '', nowTs = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (nowTs) p.set('now_ts', String(nowTs))
+    const qs = p.toString()
+    return await request(`/automation/journey/preview${qs ? `?${qs}` : ''}`)
+  }
+  const runJourneyNow = async (account = '', forceEnroll = false) => {
+    return await request('/automation/journey/run-now', { method: 'POST', body: { account, force_enroll_scan: !!forceEnroll } })
+  }
+  const listCalendarTasks = async (account = '', limit = 100) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (limit) p.set('limit', String(limit))
+    const qs = p.toString()
+    return await request(`/automation/calendar-tasks${qs ? `?${qs}` : ''}`)
+  }
+  const createCalendarTask = async (payload = {}) => {
+    return await request('/automation/calendar-tasks', { method: 'POST', body: payload })
+  }
+  const updateCalendarTask = async (jobId, payload = {}) => {
+    return await request(`/automation/calendar-tasks/${encodeURIComponent(jobId)}`, { method: 'PUT', body: payload })
+  }
+  const deleteCalendarTask = async (jobId) => {
+    return await request(`/automation/calendar-tasks/${encodeURIComponent(jobId)}`, { method: 'DELETE' })
+  }
+  const getAutomationSchedulerStatus = async () => {
+    return await request('/automation/scheduler/status')
+  }
+
   return {
     pickSystemDirectory,
     getImgHelperStatus,
@@ -1866,5 +1943,25 @@ export const useApi = () => {
     getCrmTagLocks,
     setCrmTagLock,
     listCrmTagAudit,
+    previewBroadcast,
+    createBroadcast,
+    confirmBroadcast,
+    listAutomationJobs,
+    getAutomationJob,
+    pauseAutomationJob,
+    resumeAutomationJob,
+    cancelAutomationJob,
+    deleteAutomationJob,
+    approveAutomationRun,
+    rejectAutomationRun,
+    getJourneySettings,
+    saveJourneySettings,
+    previewJourney,
+    runJourneyNow,
+    listCalendarTasks,
+    createCalendarTask,
+    updateCalendarTask,
+    deleteCalendarTask,
+    getAutomationSchedulerStatus,
   }
 }

@@ -408,6 +408,12 @@ async def _startup_background_jobs() -> None:
         AUTO_REPLY_SERVICE.start()
     except Exception:
         logger.exception("Failed to start auto-reply service")
+    try:
+        from .broadcast_service import AUTOMATION_SCHEDULER
+
+        AUTOMATION_SCHEDULER.start()
+    except Exception:
+        logger.exception("Failed to start automation scheduler")
 
 
 @app.on_event("shutdown")
@@ -426,6 +432,12 @@ async def _shutdown_wcdb_realtime() -> None:
         from .auto_reply_service import AUTO_REPLY_SERVICE
 
         await AUTO_REPLY_SERVICE.stop()
+    except Exception:
+        pass
+    try:
+        from .broadcast_service import AUTOMATION_SCHEDULER
+
+        await AUTOMATION_SCHEDULER.stop()
     except Exception:
         pass
     try:

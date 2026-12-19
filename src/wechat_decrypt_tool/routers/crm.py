@@ -610,7 +610,34 @@ def api_get_operation_calendar(
     m = month if 1 <= month <= 12 else now_dt.month
     promises = list_promises(acc)
     data = compute_operation_calendar(acc, year=y, month=m, span_months=span_months, promises=promises)
-    return {"status": "success", "account": acc, **data}
+    automation_tasks = []
+    try:
+        from ..automation_store import list_jobs
+
+        for j in list_jobs(acc, kind="calendar_task", limit=100):
+            cfg = j.get("config") or {}
+            scheduled_at = float(cfg.get("scheduled_at") or 0)
+            if scheduled_at <= 0:
+                continue
+            if j.get("status") == "cancelled":
+                continue
+            automation_tasks.append(
+                {
+                    "id": j["id"],
+                    "title": str(cfg.get("title") or "自动排期触达"),
+                    "scheduledAt": scheduled_at,
+                    "status": j.get("status") or "draft",
+                    "scheduleMode": j.get("scheduleMode") or "calendar",
+                }
+            )
+    except Exception:
+        automation_tasks = []
+    return {
+        "status": "success",
+        "account": acc,
+        **data,
+        "automationTasks": automation_tasks,
+    }
 
 
 # ==================== 五类结构化记忆库 API ====================

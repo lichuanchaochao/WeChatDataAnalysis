@@ -341,6 +341,11 @@ def apply_ai_tag_update(
     else:
         updated = contact
 
+    if changes:
+        _cancel_queued_runs_on_exit(
+            acc, uname, next_tier, next_pool, [*cur_manual, *next_ai], root
+        )
+
     # ---- Persist audit logs ----
     written_audits: list[dict[str, Any]] = []
     for a in audits_to_write:
@@ -368,6 +373,30 @@ def apply_ai_tag_update(
         "skipped": skipped,
         "audits": written_audits,
     }
+
+
+def _cancel_queued_runs_on_exit(
+    acc: str, uname: str, tier: str, pool: str, tags: list[str], root: Path | None
+) -> None:
+    """Proactively cancel queued broadcast/journey runs when a contact enters exit states."""
+    dnd_tags = {"勿扰", "勿扰客户", "无效", "无效客户", "不打扰"}
+    reason = ""
+    if tier == "won":
+        reason = "intent_won"
+    elif tier == "invalid":
+        reason = "intent_invalid"
+    elif pool in {"dnd", "acquaintance"}:
+        reason = "hard_isolated_pool"
+    elif set(tags) & dnd_tags:
+        reason = "tag_dnd"
+    if not reason:
+        return
+    try:
+        from .automation_store import cancel_pending_runs_for_contact
+
+        cancel_pending_runs_for_contact(acc, uname, reason=f"exit:{reason}", root=root)
+    except Exception:
+        pass
 
 
 def apply_manual_tag_update(
@@ -465,6 +494,15 @@ def apply_manual_tag_update(
                 applied=True,
                 root=root,
             )
+        )
+    if changes:
+        _cancel_queued_runs_on_exit(
+            acc,
+            uname,
+            next_tier,
+            next_pool,
+            [*next_manual, *(updated.get("aiTags") or [])],
+            root,
         )
     return {"contact": updated, "applied": bool(changes), "changes": changes, "audits": written, "tagLocks": get_tag_locks(acc, uname, root=root)}
 
