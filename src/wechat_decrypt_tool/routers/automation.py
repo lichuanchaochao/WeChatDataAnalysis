@@ -379,8 +379,28 @@ def api_refresh_contact_insights(req: ContactInsightsRefreshRequest):
             "message": "未读取到联系人列表（请先解密或确认微信已登录），已保留上次基线未覆盖",
             **get_contact_insights(acc),
         }
-    data = compute_contact_insights(acc, rows, source=source)
-    return {"status": "success", "ok": True, **data}
+    observed_at = int(time.time())
+    data = compute_contact_insights(acc, rows, source=source, now_ts=observed_at)
+    journey_enrolled: list[str] = []
+    if not data.get("isFirstBaseline"):
+        fresh_added = [
+            ch
+            for ch in (data.get("changes") or [])
+            if isinstance(ch, dict)
+            and ch.get("event") == "added"
+            and int(ch.get("observedAt") or 0) == observed_at
+        ]
+        if fresh_added:
+            try:
+                from ..automation_store import get_journey_auto_config
+                from ..journey_scheduler import enroll_friend_changes
+
+                jcfg = get_journey_auto_config(acc)
+                if jcfg.get("enabled") and jcfg.get("auto_enroll_new_friends"):
+                    journey_enrolled = enroll_friend_changes(acc, fresh_added)
+            except Exception:
+                pass
+    return {"status": "success", "ok": True, **data, "journeyEnrolled": journey_enrolled}
 
 
 # ---------------------------------------------------------------------------
@@ -934,6 +954,17 @@ def api_directory_group_members(chatroom: str, account: Optional[str] = None, li
     acc = str(account or "").strip()
     try:
         return list_group_members(acc, chatroom, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/directory/groups/{chatroom}/info", summary="只读读取群资料（群主、群公告与成员数量）")
+def api_directory_group_info(chatroom: str, account: Optional[str] = None):
+    from ..wechat_directory import get_group_info
+
+    acc = str(account or "").strip()
+    try:
+        return get_group_info(acc, chatroom)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

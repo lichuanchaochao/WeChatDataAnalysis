@@ -1756,6 +1756,12 @@ export const useApi = () => {
     const qs = p.toString()
     return await request(`/automation/directory/groups/${encodeURIComponent(chatroom)}/members${qs ? `?${qs}` : ''}`)
   }
+  const getDirectoryGroupInfo = async (chatroom, account = '') => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    const qs = p.toString()
+    return await request(`/automation/directory/groups/${encodeURIComponent(chatroom)}/info${qs ? `?${qs}` : ''}`)
+  }
   const searchDirectoryContacts = async (account = '', q = '', limit = 50) => {
     const p = new URLSearchParams()
     if (account) p.set('account', account)
@@ -2010,6 +2016,7 @@ export const useApi = () => {
     getActionCapabilities,
     listDirectoryGroups,
     listDirectoryGroupMembers,
+    getDirectoryGroupInfo,
     searchDirectoryContacts,
     getFriendAutoSettings,
     saveFriendAutoSettings,

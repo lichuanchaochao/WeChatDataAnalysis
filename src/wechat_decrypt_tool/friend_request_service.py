@@ -35,6 +35,13 @@ ACCEPT_BUTTON_TEXTS = {
 }
 NEGATIVE_BUTTON_CONTAINS = ("已接受", "已通过", "已添加", "已拒绝", "忽略", "删除", "撤回")
 PAGE_HINTS = ("新的朋友", "请求添加你为朋友", "等待验证", "通过验证")
+SECONDARY_DIALOG_HINTS = (
+    "通过朋友验证",
+    "发送朋友验证",
+    "添加朋友验证",
+    "验证申请",
+)
+SECONDARY_DIALOG_WAIT_SECONDS = 0.7
 TOP_GUARD_RATIO = 0.25
 BUTTON_RIGHT_RATIO = 0.65
 _BTN_CLEAN_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff]")
@@ -243,16 +250,64 @@ def scan_friend_requests(
                 pass
 
 
-def _refresh_contact_insights(account: str, root: Path | None) -> None:
+def detect_secondary_verify_dialog(win: Any) -> dict[str, Any]:
+    """Read-only OCR check for WeChat's native secondary friend-verify dialog.
+
+    Zero-hook policy: detect and report only. Never automatically clicks the
+    native confirmation dialog; the caller stops clicking and lets a human confirm.
+    """
     try:
-        from .automation_store import compute_contact_insights
+        lines, _rect = _capture_window_ocr(win, restore_focus=False)
+    except Exception as exc:
+        return {"found": False, "dialogText": "", "error": f"ocr_error:{exc}"}
+    hits: list[str] = []
+    texts = [str(ln.get("text") or "").strip() for ln in (lines or []) if isinstance(ln, dict)]
+    texts = [t for t in texts if t]
+    for txt in texts:
+        if any(hint in txt for hint in SECONDARY_DIALOG_HINTS):
+            if txt not in hits:
+                hits.append(txt)
+    if not hits:
+        joined = " ".join(texts)
+        if "确定" in joined and any(k in joined for k in ("朋友验证", "验证申请")):
+            hits.append("friend_verify_confirm_dialog")
+    return {"found": bool(hits), "dialogText": " | ".join(hits[:4])[:200]}
+
+
+def _refresh_contact_insights(account: str, root: Path | None) -> dict[str, Any]:
+    try:
+        from .automation_store import compute_contact_insights, get_journey_auto_config
         from .wechat_directory import load_live_contacts
 
         rows, source = load_live_contacts(account)
         if rows:
-            compute_contact_insights(account, rows, source=source, root=root)
+            observed_at = int(time.time())
+            data = compute_contact_insights(
+                account, rows, source=source, now_ts=observed_at, root=root
+            )
+            enrolled: list[str] = []
+            if not data.get("isFirstBaseline"):
+                jcfg = get_journey_auto_config(account, root=root)
+                if jcfg.get("enabled") and jcfg.get("auto_enroll_new_friends"):
+                    fresh_added = [
+                        ch
+                        for ch in (data.get("changes") or [])
+                        if isinstance(ch, dict)
+                        and ch.get("event") == "added"
+                        and int(ch.get("observedAt") or 0) == observed_at
+                    ]
+                    if fresh_added:
+                        from .journey_scheduler import enroll_friend_changes
+
+                        enrolled = enroll_friend_changes(account, fresh_added, root=root)
+            return {
+                "refreshed": True,
+                "isFirstBaseline": bool(data.get("isFirstBaseline")),
+                "enrolled": enrolled,
+            }
     except Exception:
         logger.exception("[friend_request] refresh contact insights failed for %s", account)
+    return {"refreshed": False, "isFirstBaseline": False, "enrolled": []}
 
 
 def accept_friend_requests(
@@ -290,6 +345,7 @@ def accept_friend_requests(
     accepted: list[dict[str, Any]] = []
     seen_points: set[tuple[int, int]] = set()
     last_scan: dict[str, Any] = {}
+    secondary_dialog: dict[str, Any] = {}
     with _DESKTOP_SEND_LOCK:
         for _ in range(limit):
             scan = scan_friend_requests(
@@ -309,24 +365,47 @@ def accept_friend_requests(
             pt = tuple(int(v) for v in pick["point"])
             seen_points.add(pt)
             click_screen_point(pt[0], pt[1])
-            accepted.append(
-                {
-                    "contextText": pick.get("contextText") or "",
-                    "buttonText": pick.get("buttonText") or "",
-                    "point": [pt[0], pt[1]],
-                }
-            )
-            time.sleep(1.1)
+            entry = {
+                "contextText": pick.get("contextText") or "",
+                "buttonText": pick.get("buttonText") or "",
+                "point": [pt[0], pt[1]],
+            }
+            time.sleep(SECONDARY_DIALOG_WAIT_SECONDS)
+            dialog = detect_secondary_verify_dialog(win)
+            if dialog.get("found"):
+                # Native secondary confirmation appears: stop clicking and let a
+                # human confirm it explicitly (never auto-click unverified dialogs).
+                entry["secondaryDialogDetected"] = True
+                entry["secondaryDialogText"] = str(dialog.get("dialogText") or "")
+                accepted.append(entry)
+                secondary_dialog = dialog
+                break
+            accepted.append(entry)
+            time.sleep(max(0.0, 1.1 - SECONDARY_DIALOG_WAIT_SECONDS))
     _restore_foreground(prev_fg, int(win.hwnd))
+    enrolled: list[str] = []
     if accepted:
-        _refresh_contact_insights(acc, root)
+        refresh_info = _refresh_contact_insights(acc, root)
+        if isinstance(refresh_info, dict):
+            enrolled = [str(x) for x in (refresh_info.get("enrolled") or []) if x]
+    secondary_detected = bool(secondary_dialog.get("found"))
+    if secondary_detected:
+        hint = (
+            "检测到微信原生「通过朋友验证」二次确认弹窗，已停止自动点击防止误触。"
+            "请人工在当前微信窗口确认后再继续。"
+        )
+    else:
+        hint = last_scan.get("hint") or ("" if accepted else "未发现可点击的「接受/通过验证」按钮")
     return {
         "ok": True,
         "dryRun": False,
         "onFriendRequestsPage": bool(last_scan.get("onFriendRequestsPage")),
         "accepted": accepted,
         "acceptedCount": len(accepted),
-        "hint": last_scan.get("hint") or ("" if accepted else "未发现可点击的「接受/通过验证」按钮"),
+        "secondaryDialogDetected": secondary_detected,
+        "secondaryDialogText": str(secondary_dialog.get("dialogText") or ""),
+        "enrolled": enrolled,
+        "hint": hint,
     }
 
 

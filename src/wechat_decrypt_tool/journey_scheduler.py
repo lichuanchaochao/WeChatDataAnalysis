@@ -72,6 +72,54 @@ def _load_live_contacts(account_dir: Path | None) -> tuple[list[dict[str, Any]],
     return [], "local_empty"
 
 
+def enroll_friend_changes(
+    account: str,
+    changes: list[dict[str, Any]] | None,
+    *,
+    root: Path | None = None,
+) -> list[str]:
+    """Enroll newly added friend contacts into CRM nurture + new_icebreak journey.
+
+    Requires journey automation enabled and auto_enroll_new_friends=true (both
+    default off). Skips groups, official/system accounts, non-customer accounts,
+    and contacts that already have a CRM record.
+    """
+    acc = str(account or "").strip()
+    if not acc:
+        return []
+    cfg = get_journey_auto_config(acc, root=root)
+    if not (cfg.get("enabled") and cfg.get("auto_enroll_new_friends")):
+        return []
+    enrolled: list[str] = []
+    seen: set[str] = set()
+    for ch in changes or []:
+        if not isinstance(ch, dict) or ch.get("event") != "added":
+            continue
+        wxid = str(ch.get("wxid") or "").strip()
+        if not wxid or wxid in seen or wxid.endswith("@chatroom"):
+            continue
+        seen.add(wxid)
+        after = ch.get("after") if isinstance(ch.get("after"), dict) else {}
+        if str(after.get("type") or "").strip() in {"group", "official", "system"}:
+            continue
+        display = str(after.get("displayName") or ch.get("displayName") or wxid).strip()
+        if is_non_customer_account(wxid, display):
+            continue
+        if get_crm_contact(acc, wxid, root=root):
+            continue
+        upsert_crm_contact(
+            acc,
+            wxid,
+            display_name=display or wxid,
+            avatar="",
+            pool="nurture",
+            journey_stage="new_icebreak",
+            root=root,
+        )
+        enrolled.append(wxid)
+    return enrolled
+
+
 def _enroll_new_friends(
     account: str,
     *,
@@ -99,31 +147,15 @@ def _enroll_new_friends(
         return []
     if data.get("isFirstBaseline"):
         return []
-    enrolled: list[str] = []
     now_int = int(now_ts)
-    for ch in data.get("changes") or []:
-        if ch.get("event") != "added" or int(ch.get("observedAt") or 0) != now_int:
-            continue
-        wxid = str(ch.get("wxid") or "").strip()
-        if not wxid or wxid.endswith("@chatroom"):
-            continue
-        after = ch.get("after") if isinstance(ch.get("after"), dict) else {}
-        display = str(after.get("displayName") or ch.get("displayName") or wxid).strip()
-        if is_non_customer_account(wxid, display):
-            continue
-        if get_crm_contact(acc, wxid, root=root):
-            continue
-        upsert_crm_contact(
-            acc,
-            wxid,
-            display_name=display or wxid,
-            avatar="",
-            pool="nurture",
-            journey_stage="new_icebreak",
-            root=root,
-        )
-        enrolled.append(wxid)
-    return enrolled
+    fresh_added = [
+        ch
+        for ch in (data.get("changes") or [])
+        if isinstance(ch, dict)
+        and ch.get("event") == "added"
+        and int(ch.get("observedAt") or 0) == now_int
+    ]
+    return enroll_friend_changes(acc, fresh_added, root=root)
 
 
 def preview_journey(

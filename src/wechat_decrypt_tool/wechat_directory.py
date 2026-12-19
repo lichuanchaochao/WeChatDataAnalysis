@@ -197,6 +197,118 @@ def list_group_members(account: str, chatroom: str, *, limit: int = 500) -> dict
     }
 
 
+def get_group_info(account: str, chatroom: str) -> dict[str, Any]:
+    """Read-only group metadata from decrypted contact.db (owner, announcement, member count)."""
+    acc = str(account or "").strip()
+    chat = str(chatroom or "").strip()
+    if not chat:
+        raise ValueError("缺少群聊 username")
+    empty = {
+        "status": "success",
+        "account": acc,
+        "chatroom": chat,
+        "found": False,
+        "displayName": chat,
+        "ownerUsername": "",
+        "ownerDisplayName": "",
+        "announcement": "",
+        "announcementEditor": "",
+        "announcementPublishTime": 0,
+        "memberCount": 0,
+        "source": "unavailable",
+    }
+    acc_dir = _account_dir(acc)
+    db_path = (acc_dir / "contact.db") if acc_dir else None
+    if not db_path or not db_path.exists():
+        return empty
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+        conn.row_factory = sqlite3.Row
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        contact_display = chat
+        if "contact" in tables:
+            row = conn.execute(
+                "SELECT remark, nick_name, alias FROM contact WHERE username=?", (chat,)
+            ).fetchone()
+            if row:
+                contact_display = (
+                    str(row["remark"] or "").strip()
+                    or str(row["nick_name"] or "").strip()
+                    or str(row["alias"] or "").strip()
+                    or chat
+                )
+        room_row = None
+        if "chat_room" in tables:
+            room_row = conn.execute(
+                "SELECT id, owner FROM chat_room WHERE username=?", (chat,)
+            ).fetchone()
+        owner_username = str(room_row["owner"] or "").strip() if room_row else ""
+        owner_display = owner_username
+        if owner_username and "contact" in tables:
+            orow = conn.execute(
+                "SELECT remark, nick_name, alias FROM contact WHERE username=?",
+                (owner_username,),
+            ).fetchone()
+            if orow:
+                owner_display = (
+                    str(orow["remark"] or "").strip()
+                    or str(orow["nick_name"] or "").strip()
+                    or str(orow["alias"] or "").strip()
+                    or owner_username
+                )
+        detail_row = None
+        if "chat_room_info_detail" in tables:
+            detail_row = conn.execute(
+                "SELECT announcement_, announcement_editor_, announcement_publish_time_ "
+                "FROM chat_room_info_detail WHERE username_=?",
+                (chat,),
+            ).fetchone()
+            if detail_row is None and room_row is not None:
+                detail_row = conn.execute(
+                    "SELECT announcement_, announcement_editor_, announcement_publish_time_ "
+                    "FROM chat_room_info_detail WHERE room_id_=?",
+                    (int(room_row["id"]),),
+                ).fetchone()
+        member_count = 0
+        if "chatroom_member" in tables and room_row is not None:
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM chatroom_member WHERE room_id=?",
+                (int(room_row["id"]),),
+            ).fetchone()
+            member_count = int(cnt[0] or 0) if cnt else 0
+        found = bool(room_row or detail_row or contact_display != chat)
+        return {
+            "status": "success",
+            "account": acc,
+            "chatroom": chat,
+            "found": found,
+            "displayName": contact_display or chat,
+            "ownerUsername": owner_username,
+            "ownerDisplayName": owner_display,
+            "announcement": str((detail_row["announcement_"] if detail_row else "") or ""),
+            "announcementEditor": str(
+                (detail_row["announcement_editor_"] if detail_row else "") or ""
+            ),
+            "announcementPublishTime": int(
+                (detail_row["announcement_publish_time_"] if detail_row else 0) or 0
+            ),
+            "memberCount": member_count,
+            "source": "contact_db",
+        }
+    except Exception as exc:
+        return {**empty, "message": f"读取群资料失败：{exc}"}
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
 def search_contacts(account: str, query: str, *, limit: int = 50) -> dict[str, Any]:
     acc = str(account or "").strip()
     q = str(query or "").strip().lower()

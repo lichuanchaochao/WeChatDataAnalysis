@@ -1011,6 +1011,19 @@
                   <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" :disabled="!groupMembers.length" @click="copyGroupMembers">复制成员名单</button>
                 </div>
               </div>
+              <div v-if="selectedGroupInfo" class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-col gap-1 text-[11px]">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[var(--app-text-secondary,#555)]">
+                  <span>群主：{{ selectedGroupInfo.ownerDisplayName || selectedGroupInfo.ownerUsername || '未读到' }}</span>
+                  <span>本地成员数：{{ selectedGroupInfo.memberCount ?? groupMembers.length }}</span>
+                  <span v-if="selectedGroupInfo.source" class="text-[10px] text-[var(--app-text-muted,#888)]">来源：{{ selectedGroupInfo.source }}</span>
+                </div>
+                <div v-if="selectedGroupInfo.announcement" class="flex items-start justify-between gap-2">
+                  <div class="whitespace-pre-wrap break-words max-h-20 overflow-y-auto text-[var(--app-text-secondary,#555)]">群公告：{{ selectedGroupInfo.announcement }}</div>
+                  <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] shrink-0 hover:border-[#07c160]" @click="copyGroupAnnouncement">复制公告</button>
+                </div>
+                <div v-else class="text-[var(--app-text-muted,#888)]">群公告：无</div>
+                <div v-if="selectedGroupInfo.message" class="text-amber-600">{{ selectedGroupInfo.message }}</div>
+              </div>
               <div class="max-h-44 overflow-y-auto flex flex-wrap gap-1.5">
                 <span v-for="m in groupMembers" :key="m.username" class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] border border-[var(--app-border,#eee)] text-[11px]" :title="m.username">{{ m.displayName }}</span>
               </div>
@@ -1086,8 +1099,11 @@
               <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] shrink-0">待通过</span>
             </div>
           </div>
+          <div v-if="friendAcceptResult?.secondaryDialogDetected" class="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
+            检测到微信原生「通过朋友验证」二次确认弹窗<template v-if="friendAcceptResult.secondaryDialogText">（{{ friendAcceptResult.secondaryDialogText }}）</template>，已停止自动点击防止误触。请到微信窗口人工确认后再继续。
+          </div>
           <div v-if="friendAcceptResult" class="text-[11px] text-[var(--app-text-muted,#777)]">
-            上次执行：通过 {{ friendAcceptResult.acceptedCount || 0 }} 条<span v-if="friendAcceptResult.hint"> · {{ friendAcceptResult.hint }}</span>
+            上次执行：通过 {{ friendAcceptResult.acceptedCount || 0 }} 条<template v-if="friendAcceptResult.enrolled?.length"> · 自动建档并入旅程 {{ friendAcceptResult.enrolled.length }} 位</template><span v-if="friendAcceptResult.hint"> · {{ friendAcceptResult.hint }}</span>
           </div>
         </section>
       </div>
@@ -1938,6 +1954,7 @@ const actionCapabilities = ref([])
 const directoryQuery = ref('')
 const directoryGroups = ref([])
 const selectedGroup = ref(null)
+const selectedGroupInfo = ref(null)
 const groupMembers = ref([])
 const contactLookupQuery = ref('')
 const contactLookupResults = ref([])
@@ -1983,11 +2000,16 @@ const loadDirectoryGroups = async () => {
 const loadGroupMembers = async (g) => {
   if (!g?.username) return
   selectedGroup.value = g
+  selectedGroupInfo.value = null
   groupMembers.value = []
   try {
-    const resp = await api.listDirectoryGroupMembers(g.username, selectedAccount.value || '', 1000)
-    groupMembers.value = resp?.members || []
-    if (resp?.message) showError(resp.message)
+    const [membersResp, infoResp] = await Promise.all([
+      api.listDirectoryGroupMembers(g.username, selectedAccount.value || '', 1000),
+      api.getDirectoryGroupInfo(g.username, selectedAccount.value || '').catch(() => null),
+    ])
+    groupMembers.value = membersResp?.members || []
+    if (membersResp?.message) showError(membersResp.message)
+    if (infoResp && !infoResp.error) selectedGroupInfo.value = infoResp
   } catch (e) {
     showError(e?.message || '读取群成员失败')
   }
@@ -1998,6 +2020,16 @@ const copyGroupMembers = async () => {
   try {
     await navigator.clipboard.writeText(text)
     showNotice(`已复制 ${groupMembers.value.length} 位群成员昵称`)
+  } catch (e) {
+    showError('复制失败，请检查剪贴板权限')
+  }
+}
+const copyGroupAnnouncement = async () => {
+  const text = String(selectedGroupInfo.value?.announcement || '').trim()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    showNotice('已复制群公告')
   } catch (e) {
     showError('复制失败，请检查剪贴板权限')
   }
@@ -2073,8 +2105,14 @@ const acceptFriendNow = async () => {
       candidateCount: 0,
       onFriendRequestsPage: Boolean(resp?.onFriendRequestsPage),
     }
-    if (resp?.acceptedCount) showNotice(`已通过 ${resp.acceptedCount} 条好友请求`)
-    else showError(resp?.hint || resp?.reason || '未通过任何好友请求')
+    if (resp?.secondaryDialogDetected) {
+      showError('检测到微信原生二次确认弹窗，已停止自动点击，请人工确认')
+    } else if (resp?.acceptedCount) {
+      const extra = resp?.enrolled?.length ? `，自动建档并入旅程 ${resp.enrolled.length} 位` : ''
+      showNotice(`已通过 ${resp.acceptedCount} 条好友请求${extra}`)
+    } else {
+      showError(resp?.hint || resp?.reason || '未通过任何好友请求')
+    }
   } catch (e) {
     showError(e?.message || '通过好友请求失败')
   } finally {
