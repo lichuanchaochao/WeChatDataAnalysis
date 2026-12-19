@@ -39,7 +39,6 @@ SECONDARY_DIALOG_HINTS = (
     "通过朋友验证",
     "发送朋友验证",
     "添加朋友验证",
-    "验证申请",
 )
 SECONDARY_DIALOG_WAIT_SECONDS = 0.7
 TOP_GUARD_RATIO = 0.25
@@ -171,6 +170,21 @@ def _build_candidates(
     return True, candidates
 
 
+def _secondary_dialog_hits(texts: list[str]) -> list[str]:
+    hits: list[str] = []
+    clean = [str(t or "").strip() for t in texts]
+    clean = [t for t in clean if t]
+    for txt in clean:
+        if any(hint in txt for hint in SECONDARY_DIALOG_HINTS):
+            if txt not in hits:
+                hits.append(txt)
+    if not hits:
+        joined = " ".join(clean)
+        if "确定" in joined and any(k in joined for k in ("朋友验证", "验证申请")):
+            hits.append("friend_verify_confirm_dialog")
+    return hits
+
+
 def _scan_friend_requests_impl(
     acc: str, *, root: Path | None, restore_focus: bool
 ) -> dict[str, Any]:
@@ -192,6 +206,24 @@ def _scan_friend_requests_impl(
             "window": win.to_dict(),
             "candidates": [],
             "candidateCount": 0,
+        }
+    dialog_hits = _secondary_dialog_hits(
+        [str(ln.get("text") or "") for ln in (lines or []) if isinstance(ln, dict)]
+    )
+    if dialog_hits:
+        # Never scan/click candidates while the native confirmation dialog is open.
+        return {
+            "ok": True,
+            "account": acc,
+            "window": win.to_dict(),
+            "onFriendRequestsPage": False,
+            "candidates": [],
+            "candidateCount": 0,
+            "ocrLineCount": len(lines),
+            "dryRun": True,
+            "secondaryDialogDetected": True,
+            "secondaryDialogText": " | ".join(dialog_hits[:4])[:200],
+            "hint": "检测到微信原生「通过朋友验证」二次确认弹窗，请先人工确认后再扫描/通过好友请求。",
         }
     on_page, candidates = _build_candidates(lines, rect)
     return {
@@ -260,17 +292,9 @@ def detect_secondary_verify_dialog(win: Any) -> dict[str, Any]:
         lines, _rect = _capture_window_ocr(win, restore_focus=False)
     except Exception as exc:
         return {"found": False, "dialogText": "", "error": f"ocr_error:{exc}"}
-    hits: list[str] = []
-    texts = [str(ln.get("text") or "").strip() for ln in (lines or []) if isinstance(ln, dict)]
-    texts = [t for t in texts if t]
-    for txt in texts:
-        if any(hint in txt for hint in SECONDARY_DIALOG_HINTS):
-            if txt not in hits:
-                hits.append(txt)
-    if not hits:
-        joined = " ".join(texts)
-        if "确定" in joined and any(k in joined for k in ("朋友验证", "验证申请")):
-            hits.append("friend_verify_confirm_dialog")
+    hits = _secondary_dialog_hits(
+        [str(ln.get("text") or "") for ln in (lines or []) if isinstance(ln, dict)]
+    )
     return {"found": bool(hits), "dialogText": " | ".join(hits[:4])[:200]}
 
 

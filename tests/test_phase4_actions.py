@@ -563,6 +563,27 @@ def test_secondary_verify_dialog_detected_and_stops_clicks(monkeypatch) -> None:
     assert detected["found"] is True
     assert "通过朋友验证" in detected["dialogText"]
 
+    # Scan must also refuse to surface candidates while the native dialog is open
+    monkeypatch.setattr(
+        fr,
+        "_capture_window_ocr",
+        lambda win, restore_focus=True: (
+            [
+                {"text": "新的朋友", "x": 900, "y": 60, "w": 160, "h": 36},
+                {"text": "通过朋友验证", "x": 900, "y": 600, "w": 240, "h": 36},
+                {"text": "确定", "x": 1000, "y": 700, "w": 90, "h": 34},
+                {"text": "接受", "x": 1600, "y": 222, "w": 90, "h": 34},
+            ],
+            (0, 0, 2400, 1400),
+        ),
+    )
+    scan_with_dialog = fr.scan_friend_requests("wxid_me")
+    assert scan_with_dialog["ok"] is True
+    assert scan_with_dialog["onFriendRequestsPage"] is False
+    assert scan_with_dialog["candidates"] == []
+    assert scan_with_dialog["secondaryDialogDetected"] is True
+    assert "二次确认" in scan_with_dialog["hint"]
+
     monkeypatch.setattr(
         fr,
         "_capture_window_ocr",
