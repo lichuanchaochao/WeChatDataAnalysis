@@ -346,6 +346,9 @@ def confirm_broadcast(
         cursor_ts = now
     first_scheduled = True
     scheduled_count = 0
+    rest_every = max(0, int(gov_cfg.get("rest_every_n") or 0))
+    rest_min = max(0.0, _to_ts(gov_cfg.get("rest_min_seconds")))
+    rest_max = max(rest_min, _to_ts(gov_cfg.get("rest_max_seconds")))
     skipped_entries: list[dict[str, Any]] = []
 
     for r in runs:
@@ -424,6 +427,10 @@ def confirm_broadcast(
             root=root,
         )
         scheduled_count += 1
+        # Mirror preview ETA: after every rest_every_n scheduled targets, add a random rest window.
+        if rest_every > 0 and rest_min > 0 and scheduled_count % rest_every == 0:
+            rest_delay = rest_min if rest_max <= rest_min else random.uniform(rest_min, rest_max)
+            cursor_ts += float(rest_delay)
 
     if scheduled_count == 0:
         updated_job = update_job(
@@ -613,6 +620,7 @@ def execute_run(
     run_id: str,
     *,
     approved_text: str | None = None,
+    is_manual_approval: bool = False,
     root: Path | None = None,
     now_ts: float | None = None,
     send_fn: Callable[..., dict[str, Any]] | None = None,
@@ -722,9 +730,9 @@ def execute_run(
             text=final_text,
             files=files,
             operation_id=op_id,
-            manual=False,
-            bypass_quiet=False,
-            wait_idle=True,
+            manual=bool(is_manual_approval),
+            bypass_quiet=bool(is_manual_approval),
+            wait_idle=False if is_manual_approval else True,
             root=root,
         )
     except Exception as exc:
@@ -782,7 +790,12 @@ def execute_run(
     if st == "skipped":
         cfg_gov = get_governor_config(acc, root=root)
         if code in {"min_interval_active", "rest_interval_active"}:
-            wait = max(1.0, _to_ts(send_res.get("waitSeconds")) or 5.0)
+            wait = max(
+                1.0,
+                _to_ts((send_res.get("governor") or {}).get("waitSeconds"))
+                or _to_ts(send_res.get("waitSeconds"))
+                or 5.0,
+            )
             deferred = update_run(
                 run_id,
                 status="scheduled",
@@ -894,6 +907,7 @@ def approve_run(
     return execute_run(
         run_id,
         approved_text=final_text if text is not None else None,
+        is_manual_approval=True,
         root=root,
         now_ts=now_ts,
         send_fn=send_fn,

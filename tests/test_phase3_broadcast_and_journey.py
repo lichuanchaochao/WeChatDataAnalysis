@@ -505,6 +505,10 @@ def test_journey_t_plus_n_draft_auto_exit_placeholder_and_approval(tmp_path: Pat
     )
     assert res_ok.get("sent") is True
     assert sent_calls[-1]["text"] == "已为您整理好资料，稍后发您。"
+    # Manual approval by human click must not stall on idle-yield or get skipped by active/quiet guards
+    assert sent_calls[-1]["manual"] is True
+    assert sent_calls[-1]["bypass_quiet"] is True
+    assert sent_calls[-1]["wait_idle"] is False
     assert get_run(appr_run["id"], root=tmp_path)["status"] == "done"
     assert ("j_approve", "diagnose", "dg_d1") in list_completed_journey_steps(acc, root=tmp_path)
 
@@ -690,3 +694,53 @@ def test_recover_interrupted_sending_run_and_job(tmp_path: Path) -> None:
     assert get_run(run_id, root=tmp_path)["status"] == "outcome_unknown"
     assert get_job(job["id"], root=tmp_path)["status"] == "paused"
     assert get_job(job["id"], root=tmp_path)["pausedReason"] == "outcome_unknown"
+
+
+def test_confirm_rest_cadence_aligns_eta_and_nested_governor_wait(tmp_path: Path) -> None:
+    acc = "wxid_rest"
+    for i in range(3):
+        upsert_crm_contact(acc, f"r{i}", display_name=f"客户{i}", pool="nurture", root=tmp_path)
+    save_governor_config(
+        acc,
+        {
+            "interval_min_seconds": 1.0,
+            "interval_max_seconds": 1.0,
+            "rest_every_n": 2,
+            "rest_min_seconds": 100.0,
+            "rest_max_seconds": 100.0,
+            "quiet_hours_enabled": False,
+        },
+        root=tmp_path,
+    )
+    payload = {"filters": {}, "text": "您好{displayName}", "schedule_mode": "immediate"}
+    prev = preview_broadcast(acc, payload, root=tmp_path, now_ts=4000.0)
+    assert prev["eligibleCount"] == 3
+    assert prev["estimatedEndAt"] == pytest.approx(4102.0)
+
+    created = create_broadcast_job(acc, payload, root=tmp_path, now_ts=4000.0)
+    job_id = created["job"]["id"]
+    confirmed = confirm_broadcast(job_id, root=tmp_path, now_ts=4000.0)
+    runs = sorted(confirmed["job"]["runs"], key=lambda r: r["plannedAt"])
+    assert [round(r["plannedAt"], 1) for r in runs] == [4000.0, 4001.0, 4102.0]
+
+    # rest_interval_active defer must read nested governor.waitSeconds (not fallback to 5s)
+    first_run_id = runs[0]["id"]
+
+    def fake_rest_skip(**kwargs):
+        return {
+            "ok": False,
+            "status": "skipped",
+            "code": "rest_interval_active",
+            "waitSeconds": 0.0,
+            "item": {"state": "skipped"},
+            "governor": {"code": "rest_interval_active", "waitSeconds": 240.0},
+        }
+
+    res = execute_run(first_run_id, root=tmp_path, now_ts=4000.0, send_fn=fake_rest_skip)
+    assert res.get("deferred") is True
+    deferred = get_run(first_run_id, root=tmp_path)
+    assert deferred["status"] == "scheduled"
+    assert deferred["plannedAt"] == pytest.approx(4240.0)
+    assert deferred["result"]["waitSeconds"] == pytest.approx(240.0)
+    # Confirm job still active and its existing schedule was not altered for the others
+    assert get_job(job_id, root=tmp_path)["status"] == "active"
