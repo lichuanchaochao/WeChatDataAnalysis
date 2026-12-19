@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import tempfile
 import threading
 import time
@@ -30,14 +31,13 @@ logger = logging.getLogger(__name__)
 ACCEPT_BUTTON_TEXTS = {
     "接受",
     "通过验证",
-    "通过",
-    "同意",
-    "通过验证请求",
-    "接受请求",
-    "接受验证",
+    "前往验证",
 }
 NEGATIVE_BUTTON_CONTAINS = ("已接受", "已通过", "已添加", "已拒绝", "忽略", "删除", "撤回")
 PAGE_HINTS = ("新的朋友", "请求添加你为朋友", "等待验证", "通过验证")
+TOP_GUARD_RATIO = 0.25
+BUTTON_RIGHT_RATIO = 0.65
+_BTN_CLEAN_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff]")
 
 _LAST_AUTO_SCAN: dict[tuple[str, str], float] = {}
 _AUTO_LOCK = threading.Lock()
@@ -96,30 +96,44 @@ def _capture_window_ocr(
 def _build_candidates(
     lines: list[dict[str, Any]], rect: tuple[int, int, int, int]
 ) -> tuple[bool, list[dict[str, Any]]]:
-    left, top, _width, _height = rect
+    left, top, width, height = rect
     norm_lines: list[tuple[dict[str, Any], str]] = []
     for ln in lines:
         t = normalize_ocr(str(ln.get("text") or ""))
         if t:
             norm_lines.append((ln, t))
-    full_text = " ".join(t for _, t in norm_lines)
 
+    # Hard page guard: the window's TOP area must show the 新的朋友 header.
+    # Never infer the target page from button-like text alone; chat messages or
+    # dialogs containing generic words must not trigger clicks.
+    top_limit = max(120, int(height * TOP_GUARD_RATIO))
+    has_header = any(
+        "新的朋友" in t and 0 <= int(ln.get("y") or 0) <= top_limit
+        for ln, t in norm_lines
+    )
+    if not has_header:
+        return False, []
+
+    right_limit = width * BUTTON_RIGHT_RATIO
     candidates: list[dict[str, Any]] = []
     for ln, t in norm_lines:
         if any(neg in t for neg in NEGATIVE_BUTTON_CONTAINS):
             continue
-        is_button = t in ACCEPT_BUTTON_TEXTS or ("通过验证" in t) or t == "接受"
-        if not is_button:
+        cleaned = _BTN_CLEAN_RE.sub("", t)
+        if cleaned not in ACCEPT_BUTTON_TEXTS:
             continue
         bx = int(ln.get("x") or 0)
         by = int(ln.get("y") or 0)
         bw = int(ln.get("w") or 0)
         bh = int(ln.get("h") or 0)
+        # Only right-side action area buttons are valid accept buttons.
+        if bx <= right_limit:
+            continue
         context: list[str] = []
         for oln, ot in norm_lines:
             if oln is ln:
                 continue
-            if not ot or ot in ACCEPT_BUTTON_TEXTS or "通过验证" in ot:
+            if not ot or _BTN_CLEAN_RE.sub("", ot) in ACCEPT_BUTTON_TEXTS:
                 continue
             oy = int(oln.get("y") or 0)
             ox = int(oln.get("x") or 0)
@@ -147,27 +161,12 @@ def _build_candidates(
     for c in candidates:
         c.pop("_bx", None)
         c.pop("_by", None)
-
-    on_page = bool(candidates) or (
-        "新的朋友" in full_text
-        and any(k in full_text for k in ("等待验证", "请求添加", "通过验证", "暂无"))
-    )
-    if not on_page and not any(k in full_text for k in ("新的朋友", "请求添加你为朋友", "等待验证")):
-        # Buttons alone can still indicate the friend request list page
-        on_page = bool(candidates)
-    return on_page, candidates
+    return True, candidates
 
 
-def scan_friend_requests(
-    account: str, *, root: Path | None = None, restore_focus: bool = True
+def _scan_friend_requests_impl(
+    acc: str, *, root: Path | None, restore_focus: bool
 ) -> dict[str, Any]:
-    """Read-only OCR scan of the bound WeChat window for pending friend request accept buttons.
-
-    This never clicks. For reliable results, keep WeChat on 通讯录 → 新的朋友.
-    """
-    acc = str(account or "").strip()
-    if not IS_WINDOWS:
-        return {"ok": False, "reason": "windows_required", "candidates": [], "candidateCount": 0}
     cfg = get_governor_config(acc, root=root)
     win = pick_target_window(int(cfg.get("bound_hwnd") or 0), int(cfg.get("bound_pid") or 0))
     if not win:
@@ -201,6 +200,47 @@ def scan_friend_requests(
         if on_page
         else "请先在微信打开「通讯录 → 新的朋友」页面，再扫描或通过好友请求。",
     }
+
+
+def scan_friend_requests(
+    account: str,
+    *,
+    root: Path | None = None,
+    restore_focus: bool = True,
+    _lock_held: bool = False,
+) -> dict[str, Any]:
+    """Read-only OCR scan of the bound WeChat window for pending friend request accept buttons.
+
+    This never clicks. For reliable results, keep WeChat on 通讯录 → 新的朋友.
+    Uses a non-blocking try-lock against _DESKTOP_SEND_LOCK so background scans
+    never steal focus while a real message send is in progress.
+    """
+    acc = str(account or "").strip()
+    if not IS_WINDOWS:
+        return {"ok": False, "reason": "windows_required", "candidates": [], "candidateCount": 0}
+    acquired = False
+    if not _lock_held:
+        acquired = _DESKTOP_SEND_LOCK.acquire(blocking=False)
+        if not acquired:
+            return {
+                "ok": True,
+                "skipped": True,
+                "reason": "send_in_progress",
+                "account": acc,
+                "onFriendRequestsPage": False,
+                "candidates": [],
+                "candidateCount": 0,
+                "dryRun": True,
+                "hint": "当前正在发送消息，已跳过本轮好友请求扫描。",
+            }
+    try:
+        return _scan_friend_requests_impl(acc, root=root, restore_focus=restore_focus)
+    finally:
+        if acquired:
+            try:
+                _DESKTOP_SEND_LOCK.release()
+            except Exception:
+                pass
 
 
 def _refresh_contact_insights(account: str, root: Path | None) -> None:
@@ -252,7 +292,9 @@ def accept_friend_requests(
     last_scan: dict[str, Any] = {}
     with _DESKTOP_SEND_LOCK:
         for _ in range(limit):
-            scan = scan_friend_requests(acc, root=root, restore_focus=False)
+            scan = scan_friend_requests(
+                acc, root=root, restore_focus=False, _lock_held=True
+            )
             last_scan = scan
             if not scan.get("ok") or not scan.get("onFriendRequestsPage"):
                 break
@@ -324,6 +366,15 @@ def process_friend_auto_accounts(
             scan = scan_friend_requests(acc, root=root, restore_focus=True)
         except Exception as exc:
             results.append({"account": acc, "ok": False, "reason": f"scan_error:{exc}"})
+            continue
+        if scan.get("skipped"):
+            results.append(
+                {
+                    "account": acc,
+                    "skipped": True,
+                    "reason": str(scan.get("reason") or "skipped"),
+                }
+            )
             continue
         if not scan.get("ok"):
             results.append({"account": acc, **{k: scan.get(k) for k in ("ok", "reason")}})

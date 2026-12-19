@@ -224,7 +224,7 @@ def test_friend_request_accept_clicks_with_dedup_and_confirm_gate(monkeypatch) -
     monkeypatch.setattr(
         fr,
         "scan_friend_requests",
-        lambda acc, root=None, restore_focus=True: {
+        lambda acc, root=None, restore_focus=True, _lock_held=False: {
             "ok": True,
             "onFriendRequestsPage": True,
             "candidates": [
@@ -260,7 +260,7 @@ def test_friend_request_accept_clicks_with_dedup_and_confirm_gate(monkeypatch) -
 
     calls = {"n": 0}
 
-    def fake_scan(acc, root=None, restore_focus=True):
+    def fake_scan(acc, root=None, restore_focus=True, _lock_held=False):
         idx = min(calls["n"], len(scans) - 1)
         calls["n"] += 1
         return scans[idx]
@@ -289,7 +289,7 @@ def test_friend_auto_config_and_background_loop(tmp_path: Path, monkeypatch) -> 
     monkeypatch.setattr(
         fr,
         "scan_friend_requests",
-        lambda acc, root=None, restore_focus=True: {
+        lambda acc, root=None, restore_focus=True, _lock_held=False: {
             "ok": True,
             "onFriendRequestsPage": True,
             "candidates": [{"buttonText": "接受", "contextText": "张三", "point": [1, 2]}],
@@ -323,6 +323,25 @@ def test_friend_auto_config_and_background_loop(tmp_path: Path, monkeypatch) -> 
     results3 = fr.process_friend_auto_accounts(now_ts=2000.0, root=tmp_path)
     assert results3 and results3[0]["skipped"] is True
     assert results3[0]["reason"] == "user_active_idle_gate"
+
+    # send_in_progress skip from scanner is surfaced as a skipped round
+    fr._LAST_AUTO_SCAN.clear()
+    save_friend_auto_config(acc, {"idle_seconds": 0, "interval_seconds": 10}, root=tmp_path)
+    monkeypatch.setattr(
+        fr,
+        "scan_friend_requests",
+        lambda acc, root=None, restore_focus=True, _lock_held=False: {
+            "ok": True,
+            "skipped": True,
+            "reason": "send_in_progress",
+            "onFriendRequestsPage": False,
+            "candidates": [],
+            "candidateCount": 0,
+        },
+    )
+    results4 = fr.process_friend_auto_accounts(now_ts=3000.0, root=tmp_path)
+    assert results4 and results4[0]["skipped"] is True
+    assert results4[0]["reason"] == "send_in_progress"
 
 
 def test_dispatch_compose_route_validation() -> None:
@@ -373,3 +392,78 @@ def test_dispatch_compose_route_validation() -> None:
         assert ei.value.status_code == 400
     finally:
         ws.send_via_gateway = orig
+
+
+def test_friend_request_page_guard_button_region_and_nonblocking_lock(monkeypatch) -> None:
+    rect = (0, 0, 2400, 1400)
+
+    # 1. Ordinary chat messages / dialogs with 接受 / 同意 / 通过 but no top header must be rejected
+    lines_no_header = [
+        {"text": "小明：我同意", "x": 1600, "y": 220, "w": 80, "h": 32},
+        {"text": "接受", "x": 1650, "y": 320, "w": 80, "h": 32},
+        {"text": "通过", "x": 1650, "y": 420, "w": 80, "h": 32},
+    ]
+    on_page, cands = fr._build_candidates(lines_no_header, rect)
+    assert on_page is False and cands == []
+
+    # 2. Header 新的朋友 exists but not in the top guard zone -> reject everything
+    lines_header_bottom = [
+        {"text": "新的朋友", "x": 900, "y": 1000, "w": 160, "h": 36},
+        {"text": "张三 请求添加你为朋友", "x": 420, "y": 220, "w": 420, "h": 32},
+        {"text": "接受", "x": 1600, "y": 222, "w": 90, "h": 34},
+    ]
+    on_page, cands = fr._build_candidates(lines_header_bottom, rect)
+    assert on_page is False and cands == []
+
+    # 3. Top header present: only exact 接受/通过验证/前往验证 in right-side region count
+    lines_guard = [
+        {"text": "新的朋友", "x": 900, "y": 60, "w": 160, "h": 36},
+        {"text": "张三 请求添加你为朋友", "x": 420, "y": 220, "w": 420, "h": 32},
+        {"text": "接受", "x": 1600, "y": 222, "w": 90, "h": 34},  # valid right side
+        {"text": "同意", "x": 1700, "y": 300, "w": 90, "h": 34},  # generic word -> ignored
+        {"text": "通过", "x": 1700, "y": 380, "w": 90, "h": 34},  # generic word -> ignored
+        {"text": "接受", "x": 300, "y": 460, "w": 90, "h": 34},  # left side -> ignored
+        {"text": "李四 请求添加你为朋友", "x": 420, "y": 540, "w": 420, "h": 32},
+        {"text": "前往验证", "x": 1600, "y": 542, "w": 130, "h": 34},  # valid keyword
+    ]
+    on_page, cands = fr._build_candidates(lines_guard, rect)
+    assert on_page is True
+    assert [c["buttonText"] for c in cands] == ["接受", "前往验证"]
+    assert cands[0]["point"] == [1645, 239]
+
+    # 4. Non-blocking send lock: while a send holds _DESKTOP_SEND_LOCK, scan skips without capturing
+    class FakeWin:
+        pid = 1
+        hwnd = 2
+
+        def to_dict(self):
+            return {"pid": 1, "hwnd": 2}
+
+    monkeypatch.setattr(fr, "IS_WINDOWS", True)
+    monkeypatch.setattr(fr, "get_governor_config", lambda acc, root=None: {})
+    monkeypatch.setattr(fr, "pick_target_window", lambda hwnd=0, pid=0: FakeWin())
+    capture_calls = {"n": 0}
+
+    def fake_capture(win, restore_focus=True):
+        capture_calls["n"] += 1
+        return lines_guard, rect
+
+    monkeypatch.setattr(fr, "_capture_window_ocr", fake_capture)
+    acquired = fr._DESKTOP_SEND_LOCK.acquire(blocking=False)
+    assert acquired is True
+    try:
+        skipped = fr.scan_friend_requests("wxid_me")
+    finally:
+        fr._DESKTOP_SEND_LOCK.release()
+    assert skipped["ok"] is True
+    assert skipped["skipped"] is True
+    assert skipped["reason"] == "send_in_progress"
+    assert skipped["candidates"] == []
+    assert capture_calls["n"] == 0
+
+    # Without contention the scan proceeds and returns guarded candidates
+    res = fr.scan_friend_requests("wxid_me")
+    assert res["ok"] is True and res.get("skipped") is None
+    assert res["onFriendRequestsPage"] is True
+    assert [c["buttonText"] for c in res["candidates"]] == ["接受", "前往验证"]
+    assert capture_calls["n"] == 1
