@@ -1136,6 +1136,7 @@ const skipReasonLabel = (r) => ({
   empty_content: '内容为空',
   no_longer_eligible: '确认时已不符合条件',
   not_in_crm: '未在私域档案中',
+  filtered_out: '不符合圈选条件',
   active_conversation_recent: '近2小时刚聊过',
   per_chat_hourly_limit: '单会话小时上限',
   per_chat_daily_limit: '单会话日上限',

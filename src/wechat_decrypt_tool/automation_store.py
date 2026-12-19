@@ -1181,7 +1181,7 @@ def get_journey_auto_config(account: str, root: Path | None = None) -> dict[str,
             "SELECT * FROM journey_auto_config WHERE account=?", (acc,)
         ).fetchone()
     if not row:
-        return dict(DEFAULT_JOURNEY_AUTO_CONFIG)
+        return _sanitize_journey_auto_config(None)
     try:
         modes = json.loads(row["stage_modes_json"] or "{}")
     except Exception:

@@ -380,7 +380,7 @@ def confirm_broadcast(
             )
             skipped_entries.append({"username": uname, "displayName": display, "skipReason": reason})
             continue
-        if eligible_map and uname not in eligible_map:
+        if uname not in eligible_map:
             update_run(
                 r["id"],
                 status="cancelled",

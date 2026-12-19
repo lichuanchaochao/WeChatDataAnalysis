@@ -84,6 +84,7 @@ def resolve_audience(
     usernames = _norm_list(f.get("usernames"))
 
     contacts = list_crm_contacts(acc, root=root)
+    known_users = {str(c.get("username") or "").strip() for c in contacts if str(c.get("username") or "").strip()}
     snooze_map = get_active_snooze_map(acc, now_ts=int(now), root=root)
     takeover_users = {str(t.get("username") or "") for t in list_auto_reply_takeovers(acc, root=root)}
 
@@ -200,7 +201,7 @@ def resolve_audience(
 
     for u in usernames:
         if u not in seen:
-            _skip(u, u, "not_in_crm")
+            _skip(u, u, "filtered_out" if u in known_users else "not_in_crm")
 
     skipped_by_reason: dict[str, int] = {}
     for s in skipped:
