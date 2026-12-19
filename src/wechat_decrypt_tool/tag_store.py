@@ -352,7 +352,7 @@ def apply_ai_tag_update(
                 source=source,
                 before=a["before"],
                 after=a["after"],
-                reason=reason_txt,
+                reason=a.get("reason") or reason_txt,
                 evidence_quote=quote_txt,
                 confidence=conf_txt,
                 applied=bool(a.get("applied", True)),

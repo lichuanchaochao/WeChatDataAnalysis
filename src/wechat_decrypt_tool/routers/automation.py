@@ -420,6 +420,10 @@ async def api_approve_auto_reply_event(event_id: str, req: AutoReplyApproveReque
     text = text.strip()
     if not text:
         raise HTTPException(400, "回复内容不能为空。")
+    from ..auto_reply_service import has_unfilled_placeholder
+
+    if has_unfilled_placeholder(text):
+        raise HTTPException(400, "回复仍包含未填写的占位符（如 [待填:价格]），请先补全后再发送。")
     account_dir = _safe_account_dir(acc)
     update_auto_reply_event(event_id, draftText=text, status="sending")
     send_res = await asyncio.to_thread(

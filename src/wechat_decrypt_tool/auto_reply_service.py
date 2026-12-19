@@ -47,6 +47,42 @@ def _base_type(local_type: Any) -> int:
         return 0
 
 
+def _normalize_live_recent_rows(
+    rows: list[dict[str, Any]], self_ids: set[str], limit: int = 16
+) -> list[dict[str, Any]]:
+    """Normalize raw WCDB live rows into {text, time, is_self} for AI context.
+
+    Raw wr.get_messages() rows use message_content/create_time/sender_username,
+    which default_generate_reply does not understand directly.
+    """
+    out: list[dict[str, Any]] = []
+    for r in (rows or [])[-max(1, limit):]:
+        txt = _decode_live_content(r.get("message_content"))
+        if not txt and r.get("compress_content"):
+            txt = _decode_live_content(r.get("compress_content"))
+        txt = str(txt or "").strip()
+        if not txt:
+            continue
+        try:
+            ctime = int(r.get("create_time") or 0)
+        except (TypeError, ValueError):
+            ctime = 0
+        out.append(
+            {
+                "text": txt[:500],
+                "time": ctime,
+                "is_self": bool(_is_self_sent_row(r, self_ids)),
+            }
+        )
+    return out
+
+
+def has_unfilled_placeholder(text: str) -> bool:
+    """Detect unfilled placeholders such as [待填:价格] that must never be auto-sent."""
+    t = str(text or "")
+    return "[待填" in t or "待填:" in t or "待填：" in t
+
+
 def _resolve_account_dir(account: str, account_dir: Path | str | None = None) -> Path | None:
     if account_dir is not None:
         p = Path(account_dir)
@@ -410,8 +446,11 @@ def process_account_once(
                                 prev_pending = list(state.get("pendingTexts") or [])
                                 pending_texts = (prev_pending + texts)[-20:]
                                 pending_first_at = float(state.get("pendingFirstAt") or now)
-                                pending_msg_key = str(state.get("pendingMsgKey") or f"{uname}|{incoming_lid_max}")
-                                pending_local_id = int(state.get("pendingLocalId") or incoming_lid_max)
+                                # Always advance the coalesced burst marker to the latest incoming
+                                # message; otherwise due-time recheck latest_lid > burst_lid would
+                                # falsely cancel any burst with 2+ consecutive messages.
+                                pending_msg_key = f"{uname}|{incoming_lid_max}"
+                                pending_local_id = int(incoming_lid_max)
                                 upsert_auto_reply_state(
                                     acc,
                                     uname,
@@ -444,13 +483,14 @@ def process_account_once(
             else:
                 ai_error = ""
                 ai_res: dict[str, Any] = {}
+                recent_ctx = _normalize_live_recent_rows(rows_sorted, self_ids)
                 try:
                     ai_res = ai_reply_fn(
                         account=acc,
                         username=uname,
                         display_name=display_name,
                         incoming_texts=pending_texts,
-                        recent_messages=rows_sorted[-16:],
+                        recent_messages=recent_ctx if recent_ctx else None,
                         root=root,
                     ) or {}
                 except Exception as exc:
@@ -516,7 +556,15 @@ def process_account_once(
                         upsert_auto_reply_state(acc, uname, root=root, **_clear_pending_fields())
                         state = get_auto_reply_state(acc, uname, root=root) or state
                     else:
-                        if mode == "draft":
+                        placeholder_blocked = has_unfilled_placeholder(final_text)
+                        event_reason = ""
+                        if placeholder_blocked:
+                            # Hard safety gate: never countdown/auto-send unfilled placeholders
+                            # such as [待填:价格]; downgrade to draft for manual completion.
+                            status = "pending_approval"
+                            scheduled_at = 0.0
+                            event_reason = "回复含未填占位符，已降级为草稿待人工补填"
+                        elif mode == "draft":
                             status = "pending_approval"
                             scheduled_at = 0.0
                         elif mode == "countdown":
@@ -541,7 +589,7 @@ def process_account_once(
                             bubbles=cleaned_bubbles,
                             mode=mode,
                             status=status,
-                            reason="",
+                            reason=event_reason,
                             scheduled_at=scheduled_at,
                             created_at=now,
                             root=root,
@@ -626,6 +674,7 @@ def process_account_once(
                 operation_id=ev.get("operationId") or f"ar-{ev_id}",
                 manual=True,
                 bypass_quiet=True,
+                wait_idle=True,
                 root=root,
             )
         except Exception as exc:

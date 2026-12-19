@@ -325,6 +325,7 @@ def test_auto_reply_coalesce_draft_redline_countdown_media_and_tag(tmp_path: Pat
     assert len(sent_calls) == 1
     assert sent_calls[0]["target_username"] == uname
     assert sent_calls[0]["manual"] is True and sent_calls[0]["bypass_quiet"] is True
+    assert sent_calls[0]["wait_idle"] is True
     evs = list_auto_reply_events(acc, root=tmp_path)["items"]
     assert any(e["id"] == ev_cd["id"] and e["status"] == "sent" for e in evs)
 
@@ -372,3 +373,258 @@ def test_resolve_contact_mode_and_auto_reply_config(tmp_path: Path) -> None:
     assert isinstance(created, list)
     save_auto_reply_config("wxid_me", {"enabled": False}, root=tmp_path)
     assert cancel_pending_events_for_account("wxid_me", root=tmp_path) == 0
+
+
+def test_default_generate_reply_includes_normalized_recent_history(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from wechat_decrypt_tool import auto_reply_service as ars
+
+    captured: dict = {}
+
+    class FakeClient:
+        def invoke(self, prompt: str):
+            captured["prompt"] = prompt
+            return SimpleNamespace(
+                content='{"reply":"好的，我先发您资料","bubbles":["好的，我先发您资料"],"need_human":false,"reason":""}'
+            )
+
+    class FakeModels:
+        def resolve_for_task(self, task: str, id: str = "", model_id: str = ""):
+            captured["task"] = task
+            return "profile"
+
+        def client(self, profile):
+            return FakeClient()
+
+    class FakeSvc:
+        models = FakeModels()
+
+    monkeypatch.setattr(ars, "get_ai_service", lambda: FakeSvc())
+    monkeypatch.setattr(
+        ars,
+        "read_recent_messages_list",
+        lambda acc, uname, count=16: [
+            {"text": "客户：你们用什么环保材料", "time": 1000, "is_self": False},
+            {"text": "我：都是ENF级板材", "time": 1001, "is_self": True},
+        ],
+    )
+    res = ars.default_generate_reply(
+        account="wxid_me",
+        username="wxid_cust",
+        display_name="张姐",
+        incoming_texts=["那报价呢"],
+        root=tmp_path,
+    )
+    assert res["text"]
+    prompt = captured["prompt"]
+    assert captured["task"] == "copilot_reply"
+    assert "<最近聊天记录>" in prompt
+    assert "对方: 客户：你们用什么环保材料" in prompt
+    assert "我: 我：都是ENF级板材" in prompt
+    assert "那报价呢" in prompt
+
+
+def test_auto_reply_burst_tail_not_self_cancelled_wait_idle_and_placeholder_downgrade(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from wechat_decrypt_tool import wcdb_realtime as wr
+
+    acc = "wxid_me"
+    uname = "wxid_cust"
+    acc_dir = tmp_path / "acc"
+    acc_dir.mkdir()
+
+    sessions_state = {"last_lid": 100, "last_ts": 900, "unread": 0}
+    messages: list[dict] = [
+        {
+            "local_id": 100,
+            "create_time": 900,
+            "local_type": 1,
+            "message_content": "历史旧消息",
+            "sender_username": uname,
+            "real_sender_id": 9,
+        }
+    ]
+
+    class FakeConn:
+        native_wxid = acc
+        account = acc
+        handle = 1
+
+    monkeypatch.setattr(wr.WCDB_REALTIME, "ensure_connected", lambda d: FakeConn())
+    monkeypatch.setattr(
+        wr,
+        "get_sessions",
+        lambda handle: [
+            {
+                "username": uname,
+                "last_msg_locald_id": sessions_state["last_lid"],
+                "last_timestamp": sessions_state["last_ts"],
+                "unread_count": sessions_state["unread"],
+                "last_sender_display_name": "张姐",
+            }
+        ],
+    )
+    monkeypatch.setattr(wr, "get_messages", lambda handle, target, limit=8, offset=0: list(messages))
+
+    def add_msg(lid: int, text: str, *, ts: int = 1000) -> None:
+        messages.append(
+            {
+                "local_id": lid,
+                "create_time": ts,
+                "local_type": 1,
+                "message_content": text,
+                "sender_username": uname,
+                "real_sender_id": 9,
+            }
+        )
+        sessions_state["last_lid"] = max(sessions_state["last_lid"], lid)
+        sessions_state["last_ts"] = ts
+        sessions_state["unread"] = 1
+
+    save_auto_reply_config(
+        acc,
+        {
+            "enabled": True,
+            "quiet_seconds": 8.0,
+            "countdown_seconds": 20.0,
+            "delay_min_seconds": 1.0,
+            "delay_max_seconds": 1.0,
+            "human_delay_enabled": False,
+            "default_mode": "countdown",
+            "auto_tag_enabled": False,
+        },
+        root=tmp_path,
+    )
+
+    ai_calls: list[dict] = []
+    ai_box = {
+        "res": {
+            "text": "好的，我发您参考报价。",
+            "bubbles": ["好的，我发您参考报价。"],
+            "need_human": False,
+        }
+    }
+
+    def fake_ai(**kwargs):
+        ai_calls.append(kwargs)
+        return dict(ai_box["res"])
+
+    sent_calls: list[dict] = []
+
+    def fake_send(**kwargs):
+        sent_calls.append(kwargs)
+        return {"ok": True, "status": "success", "item": {"state": "accepted"}, "message": "accepted"}
+
+    run = lambda now: process_account_once(  # noqa: E731
+        acc, account_dir=acc_dir, now_ts=now, root=tmp_path, ai_reply_fn=fake_ai, send_fn=fake_send
+    )
+
+    # Baseline scan
+    run(1000.0)
+    assert get_auto_reply_state(acc, uname, root=tmp_path)["lastLocalId"] == 100
+
+    # Three consecutive messages (101, 102, 103) coalesce across scans
+    add_msg(101, "在吗", ts=1010)
+    run(1010.0)
+    add_msg(102, "想问下价格", ts=1012)
+    run(1012.0)
+    add_msg(103, "月底前能装吗", ts=1014)
+    st_mid = run(1014.0)
+    assert st_mid["eventsCreated"] == 0
+    state = get_auto_reply_state(acc, uname, root=tmp_path)
+    assert state["pendingMsgKey"].endswith("|103")
+    assert state["pendingLocalId"] == 103
+    assert ai_calls == []
+
+    # Quiet elapsed -> AI called with normalized recent context (not raw WCDB rows)
+    st_cd = run(1022.0)
+    assert st_cd["eventsCreated"] == 1
+    assert len(ai_calls) == 1
+    recent = ai_calls[0]["recent_messages"]
+    assert isinstance(recent, list) and recent
+    assert all({"text", "time", "is_self"}.issubset(set(m.keys())) for m in recent)
+    assert any(m["text"] == "历史旧消息" and m["is_self"] is False for m in recent)
+    assert [m["text"] for m in recent if not m["is_self"]][-3:] == ["在吗", "想问下价格", "月底前能装吗"]
+    assert [m["text"] for m in recent if m["is_self"]] == []
+
+    evs = list_auto_reply_events(acc, root=tmp_path)["items"]
+    ev_cd = next(e for e in evs if e["status"] == "countdown")
+    assert ev_cd["messageKey"].endswith("|103")
+    assert ev_cd["scheduledAt"] == pytest.approx(1042.0)
+
+    # Due time: latest local_id (103) == burst tail (103) -> must NOT self-cancel
+    st_due = run(1042.0)
+    assert st_due["sent"] == 1
+    assert len(sent_calls) == 1
+    assert sent_calls[0]["manual"] is True and sent_calls[0]["bypass_quiet"] is True
+    assert sent_calls[0]["wait_idle"] is True
+    evs = list_auto_reply_events(acc, root=tmp_path)["items"]
+    assert any(e["id"] == ev_cd["id"] and e["status"] == "sent" for e in evs)
+
+    # A genuinely newer incoming message after countdown creation still cancels with new_incoming_message
+    add_msg(104, "那下周方便发我案例吗", ts=1050)
+    run(1050.0)
+    add_msg(105, "想看同小区的", ts=1052)
+    run(1052.0)
+    st_cd2 = run(1061.0)
+    assert st_cd2["eventsCreated"] == 1
+    ev_cd2 = next(
+        e for e in list_auto_reply_events(acc, root=tmp_path)["items"] if e["status"] == "countdown"
+    )
+    assert ev_cd2["messageKey"].endswith("|105")
+    add_msg(106, "好的我先看看", ts=1070)
+    run(1070.0)
+    st_cancel = run(1085.0)
+    assert st_cancel["sent"] == 0
+    evs = list_auto_reply_events(acc, root=tmp_path)["items"]
+    assert any(
+        e["id"] == ev_cd2["id"] and e["status"] == "cancelled" and e["reason"] == "new_incoming_message"
+        for e in evs
+    )
+
+    # Unfilled placeholder must be downgraded to pending_approval even in auto/countdown mode
+    ai_box["res"] = {
+        "text": "我们用[待填:板材品牌]环保板，放心。",
+        "bubbles": ["我们用[待填:板材品牌]环保板，放心。"],
+        "need_human": False,
+    }
+    add_msg(107, "你们用什么材料", ts=1100)
+    run(1100.0)
+    sent_before = len(sent_calls)
+    st_ph = run(1110.0)
+    assert st_ph["eventsCreated"] == 1
+    evs = list_auto_reply_events(acc, root=tmp_path)["items"]
+    ev_ph = next(e for e in evs if e["messageKey"].endswith("|107"))
+    assert ev_ph["status"] == "pending_approval"
+    assert ev_ph["scheduledAt"] == 0.0
+    assert "占位符" in ev_ph["reason"]
+    # Never auto-sends even long after due time
+    run(1400.0)
+    assert len(sent_calls) == sent_before
+    evs = list_auto_reply_events(acc, root=tmp_path)["items"]
+    assert any(e["id"] == ev_ph["id"] and e["status"] == "pending_approval" for e in evs)
+
+
+def test_tag_audit_keeps_lock_skip_reason(tmp_path: Path) -> None:
+    from wechat_decrypt_tool.auto_tag_service import auto_tag_contact
+
+    upsert_crm_contact("wxid_me", "wxid_lock", display_name="王总", root=tmp_path)
+    set_tag_lock("wxid_me", "wxid_lock", "intent_tier", True, root=tmp_path)
+    fake_reply = json.dumps(
+        {"intent_tier": "A_high", "need_human": False},
+        ensure_ascii=False,
+    )
+    auto_tag_contact(
+        "wxid_me",
+        "wxid_lock",
+        display_name="王总",
+        messages=[{"is_self": False, "text": "报价多少", "time": int(time.time())}],
+        ai_call_fn=lambda prompt: fake_reply,
+        root=tmp_path,
+    )
+    audits = list_tag_audit("wxid_me", username="wxid_lock", root=tmp_path)["items"]
+    locked = [a for a in audits if a["field"] == "intent_tier" and not a["applied"]]
+    assert locked
+    assert locked[0]["reason"] == "人工已锁定，AI 建议未覆盖"
