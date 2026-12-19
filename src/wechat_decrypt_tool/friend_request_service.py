@@ -172,14 +172,14 @@ def _build_candidates(
 
 def _secondary_dialog_hits(texts: list[str]) -> list[str]:
     hits: list[str] = []
-    clean = [str(t or "").strip() for t in texts]
+    clean = [normalize_ocr(str(t or "")) for t in texts]
     clean = [t for t in clean if t]
     for txt in clean:
         if any(hint in txt for hint in SECONDARY_DIALOG_HINTS):
             if txt not in hits:
                 hits.append(txt)
     if not hits:
-        joined = " ".join(clean)
+        joined = "".join(clean)
         if "确定" in joined and any(k in joined for k in ("朋友验证", "验证申请")):
             hits.append("friend_verify_confirm_dialog")
     return hits

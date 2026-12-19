@@ -637,6 +637,55 @@ def test_secondary_verify_dialog_detected_and_stops_clicks(monkeypatch) -> None:
     assert refresh_calls == ["wxid_me"]
 
 
+def test_secondary_dialog_detection_normalizes_spaced_ocr(monkeypatch) -> None:
+    class FakeWin:
+        pid = 1
+        hwnd = 2
+
+        def to_dict(self):
+            return {"pid": 1, "hwnd": 2}
+
+    monkeypatch.setattr(fr, "IS_WINDOWS", True)
+    monkeypatch.setattr(fr, "get_governor_config", lambda acc, root=None: {})
+    monkeypatch.setattr(fr, "pick_target_window", lambda hwnd=0, pid=0: FakeWin())
+    current: dict[str, list[dict]] = {"lines": []}
+    monkeypatch.setattr(
+        fr,
+        "_capture_window_ocr",
+        lambda win, restore_focus=True: (current["lines"], (0, 0, 2400, 1400)),
+    )
+
+    cases = [
+        [
+            {"text": "通 过 朋 友 验 证", "x": 900, "y": 600, "w": 240, "h": 36},
+            {"text": "确 定", "x": 1000, "y": 700, "w": 90, "h": 34},
+        ],
+        [
+            {"text": "朋 友 验 证", "x": 900, "y": 600, "w": 200, "h": 36},
+            {"text": "确 定", "x": 1000, "y": 700, "w": 90, "h": 34},
+        ],
+    ]
+    for dialog_lines in cases:
+        current["lines"] = dialog_lines
+        detected = fr.detect_secondary_verify_dialog(FakeWin())
+        assert detected["found"] is True
+        assert detected["dialogText"]
+
+        current["lines"] = [
+            {"text": "新的朋友", "x": 900, "y": 60, "w": 160, "h": 36},
+            {"text": "接受", "x": 1600, "y": 222, "w": 90, "h": 34},
+            *dialog_lines,
+        ]
+        scan = fr.scan_friend_requests("wxid_me")
+        assert scan["ok"] is True
+        assert scan["onFriendRequestsPage"] is False
+        assert scan["candidates"] == []
+        assert scan["candidateCount"] == 0
+        assert scan["secondaryDialogDetected"] is True
+        assert scan["secondaryDialogText"]
+        assert "二次确认" in scan["hint"]
+
+
 def test_enroll_friend_changes_respects_gates_and_dedup(tmp_path: Path) -> None:
     from wechat_decrypt_tool import journey_scheduler as js
     from wechat_decrypt_tool.crm_store import get_crm_contact, upsert_crm_contact
