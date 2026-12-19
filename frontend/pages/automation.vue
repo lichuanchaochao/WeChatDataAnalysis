@@ -241,20 +241,86 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <label class="flex flex-col gap-1">
-              <span class="text-[11px] text-[var(--app-text-muted,#777)]">目标用户 ID（username）</span>
-              <input v-model="sendForm.target_username" type="text" placeholder="如 filehelper 或 wxid_xxx / xxx@chatroom" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-[11px] text-[var(--app-text-muted,#777)]">搜索关键词（唯一备注 / 微信号 / 名称）</span>
-              <input v-model="sendForm.search_key" type="text" placeholder="如 文件传输助手 或唯一备注名" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-[11px] text-[var(--app-text-muted,#777)]">顶栏 OCR 期望校验文本</span>
-              <input v-model="sendForm.expect_title" type="text" placeholder="留空默认同搜索关键词" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            </label>
+          <div class="flex flex-col gap-2.5">
+            <div class="flex flex-col gap-1 relative" @focusout="onSendTargetFocusOut">
+              <span class="text-[11px] text-[var(--app-text-muted,#777)]">搜索 / 选择联系人或群聊</span>
+              <div class="flex items-center gap-2">
+                <div class="relative flex-1">
+                  <input
+                    v-model="sendTargetQuery"
+                    type="text"
+                    placeholder="输入姓名、备注、手机号、wxid 或群名称搜索…"
+                    class="w-full h-9 px-3 rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] focus:outline-none focus:border-[#07c160]"
+                    @focus="onSendTargetFocus"
+                    @input="onSendTargetQueryInput"
+                    @keydown.enter.prevent="selectFirstSendTarget"
+                    @keydown.esc="sendTargetDropdownOpen = false"
+                  />
+                  <div
+                    v-if="sendTargetDropdownOpen"
+                    class="absolute left-0 right-0 top-full z-40 mt-1 max-h-72 overflow-y-auto rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] shadow-xl divide-y divide-[var(--app-border,#f1f5f9)]"
+                  >
+                    <div v-if="sendTargetLoading" class="px-3 py-2.5 text-[11px] text-[var(--app-text-muted,#888)]">正在搜索本地联系人与群聊…</div>
+                    <template v-else>
+                      <button
+                        v-for="opt in sendTargetOptions"
+                        :key="opt.key"
+                        type="button"
+                        class="w-full text-left px-3 py-2 hover:bg-[#07c160]/10 flex items-center justify-between gap-2 transition-colors"
+                        @mousedown.prevent="selectSendTarget(opt)"
+                      >
+                        <div class="min-w-0">
+                          <div class="font-medium truncate">{{ opt.displayName }}</div>
+                          <div class="text-[10px] font-mono text-[var(--app-text-muted,#888)] truncate">{{ opt.username }}</div>
+                        </div>
+                        <span class="px-1.5 py-0.5 rounded-full bg-[var(--app-surface-subtle,#f3f4f6)] border border-[var(--app-border,#e5e7eb)] text-[10px] shrink-0">{{ contactTypeLabel(opt.type) }}</span>
+                      </button>
+                      <div v-if="!sendTargetOptions.length" class="px-3 py-2.5 text-center text-[11px] text-[var(--app-text-muted,#888)]">未找到匹配的联系人或群聊</div>
+                    </template>
+                  </div>
+                </div>
+                <button type="button" class="h-9 px-3.5 rounded-lg border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="sendTargetLoading" @click="searchSendTargets">搜索</button>
+              </div>
+            </div>
+
+            <div
+              v-if="sendTargetSelected && sendForm.target_username === sendTargetSelected.username"
+              class="flex items-center justify-between gap-3 p-2.5 rounded-xl border border-[#07c160]/35 bg-[#07c160]/8"
+            >
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-lg bg-[#07c160]/15 text-[#07c160] flex items-center justify-center font-semibold text-xs shrink-0">
+                  {{ sendTargetSelected.type === 'group' ? '群' : '人' }}
+                </div>
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="font-semibold text-sm truncate">{{ sendTargetSelected.displayName }}</span>
+                    <span class="px-1.5 py-0.5 rounded-full bg-[#07c160]/15 text-[#07c160] text-[10px] font-medium">{{ contactTypeLabel(sendTargetSelected.type) }}</span>
+                    <span class="text-[10px] text-emerald-700">已选发送目标</span>
+                  </div>
+                  <div class="font-mono text-[10px] text-[var(--app-text-muted,#888)] truncate">{{ sendTargetSelected.username }} · 搜索关键词与顶栏 OCR 校验：{{ sendTargetSelected.displayName }}</div>
+                </div>
+              </div>
+              <button type="button" class="px-2 py-1 rounded-md border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-rose-300 hover:text-rose-600 shrink-0" @click="clearSendTargetSelection">清除</button>
+            </div>
           </div>
+
+          <details class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2.5">
+            <summary class="cursor-pointer select-none text-[11px] font-medium text-[var(--app-text-secondary,#555)]">高级校验参数（已由所选联系人自动填充，可手动微调）</summary>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2.5">
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--app-text-muted,#777)]">目标用户 ID（username）</span>
+                <input v-model="sendForm.target_username" type="text" placeholder="如 filehelper 或 wxid_xxx / xxx@chatroom" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--app-text-muted,#777)]">搜索关键词（唯一备注 / 微信号 / 名称）</span>
+                <input v-model="sendForm.search_key" type="text" placeholder="如 文件传输助手 或唯一备注名" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--app-text-muted,#777)]">顶栏 OCR 期望校验文本</span>
+                <input v-model="sendForm.expect_title" type="text" placeholder="留空默认同搜索关键词" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              </label>
+            </div>
+          </details>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <label class="flex flex-col gap-1">
               <span class="text-[11px] text-[var(--app-text-muted,#777)]">消息类型（统一走同一安全网关）</span>
@@ -308,10 +374,13 @@
             <textarea v-model="sendForm.text" rows="4" placeholder="输入要发送的文字…" class="p-2.5 rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
           </label>
 
-          <label class="flex flex-col gap-1">
-            <span class="text-[11px] text-[var(--app-text-muted,#777)]">本地附件绝对路径（可选，每行一个图片/视频/文件，走 CF_HDROP 粘贴，不碰文件选择弹窗）</span>
-            <textarea v-model="sendForm.filesText" rows="2" placeholder="C:\Users\admin\Pictures\test.png" class="p-2 rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] font-mono text-[11px] resize-y" />
-          </label>
+          <AttachmentDropField
+            v-model="sendForm.filesText"
+            title="本地附件（图片 / 视频 / 文件，可选）"
+            hint="支持点击「选择本地文件」多选、直接拖拽本地文件至虚线区，或手动粘贴绝对路径（每行一个，带不带双引号均可）。"
+            :rows="2"
+            :disabled="sending"
+          />
 
           <div class="flex items-center justify-end gap-2">
             <button type="button" class="px-4 py-1.5 rounded-lg bg-[#07c160] text-white text-xs font-medium disabled:opacity-50" :disabled="sending" @click="runDirectSend">
@@ -362,6 +431,7 @@
             <div class="md:col-span-3 min-w-0">
               <div class="truncate" :title="it.contentPreview">{{ it.contentPreview || '—' }}</div>
               <div v-if="it.error" class="text-[10.5px] text-rose-600 truncate mt-0.5" :title="it.error">{{ it.error }}</div>
+              <div v-if="outboxMismatchDetail(it)" class="text-[10.5px] text-amber-700 mt-0.5 break-words">{{ outboxMismatchDetail(it) }}</div>
             </div>
             <div class="md:col-span-2 text-[10.5px] text-[var(--app-text-muted,#777)]">
               <div>{{ formatTs(it.createdAt) }}</div>
@@ -703,10 +773,13 @@
               <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">群发文案（支持变量 {displayName} / {shortName}；出现 [待填:价格] 等占位符会自动跳过）</span>
               <textarea v-model="broadcastForm.text" rows="4" placeholder="例如：{displayName}您好，周末给您发一份同小区的新案例。" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
             </label>
-            <label class="flex flex-col gap-1">
-              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">附件绝对路径（每行一个，可选）</span>
-              <textarea v-model="broadcastForm.filesText" rows="1" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
-            </label>
+            <AttachmentDropField
+              v-model="broadcastForm.filesText"
+              title="附件（图片 / 视频 / 文件，可选）"
+              hint="支持点击选择、拖拽本地文件或手动粘贴绝对路径（每行一个，带不带双引号均可）；生成草稿时写入目标任务。"
+              :rows="1"
+              :disabled="broadcastBusy"
+            />
             <div class="flex flex-wrap items-center gap-3">
               <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.ai_variant_enabled" type="checkbox" class="accent-[#07c160]" /><span>启用 AI 话术微变体（失败自动回退模板）</span></label>
               <select v-model="broadcastForm.schedule_mode" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
@@ -1112,10 +1185,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import AttachmentDropField from '~/components/automation/AttachmentDropField.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
+import { inferAttachmentMessageType, parseAttachmentPaths } from '~/utils/attachmentFiles'
 
 useHead({ title: '自动化中心 - 微信数据分析工具' })
 
@@ -1192,6 +1267,13 @@ const sendForm = ref({
   quoted_sender: '',
 })
 const lastSendResult = ref(null)
+const sendTargetQuery = ref('文件传输助手')
+const sendTargetOptions = ref([])
+const sendTargetSelected = ref({ username: 'filehelper', displayName: '文件传输助手', type: 'system' })
+const sendTargetLoading = ref(false)
+const sendTargetDropdownOpen = ref(false)
+let sendTargetSearchTimer = null
+let sendTargetSearchSeq = 0
 
 const outboxItems = ref([])
 const outboxTotal = ref(0)
@@ -1443,6 +1525,14 @@ const outboxBadge = (s) => ({
   not_attempted: 'bg-amber-100 text-amber-800',
   dispatched: 'bg-blue-100 text-blue-700',
 }[s] || 'bg-gray-100 text-gray-600')
+const outboxMismatchDetail = (it) => {
+  const ar = it?.adapterResult || {}
+  const reason = String(ar.reason || it?.error || '')
+  if (!reason.includes('title_mismatch_aborted')) return ''
+  const raw = String(ar.ocrRaw || '').trim() || '（未识别到标题）'
+  const expect = String(ar.expectTitle || it?.targetTitle || it?.searchKey || '').trim() || '（未设置）'
+  return `实读: ${raw} / 期望: ${expect}`
+}
 
 const insightEventLabel = (ev) => ({ added: '新增好友', removed: '移除/失联', updated: '资料变更' }[ev] || ev)
 const insightEventClass = (ev) => ({
@@ -1646,7 +1736,7 @@ const buildBroadcastPayload = () => ({
   account: selectedAccount.value || '',
   title: broadcastForm.value.title.trim(),
   text: broadcastForm.value.text,
-  files: String(broadcastForm.value.filesText || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+  files: parseAttachmentPaths(broadcastForm.value.filesText),
   ai_variant_enabled: !!broadcastForm.value.ai_variant_enabled,
   schedule_mode: broadcastForm.value.schedule_mode,
   scheduled_at: broadcastForm.value.schedule_mode === 'calendar' ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
@@ -2034,15 +2124,107 @@ const copyGroupAnnouncement = async () => {
     showError('复制失败，请检查剪贴板权限')
   }
 }
-const fillTargetForSend = (username, displayName) => {
-  sendForm.value.target_username = username
-  sendForm.value.search_key = displayName || username
-  sendForm.value.expect_title = displayName || username
-  switchTab('send')
-  showNotice(`已填入直发目标：${displayName || username}`)
+const mergeSendTargetOptions = (contacts, groups) => {
+  const out = []
+  const seen = new Set()
+  for (const item of [...(contacts || []), ...(groups || [])]) {
+    const username = String(item?.username || '').trim()
+    if (!username || seen.has(username)) continue
+    seen.add(username)
+    const isGroup = item?.type === 'group' || username.endsWith('@chatroom')
+    const displayName = String(item?.displayName || item?.remark || item?.nickname || username).trim() || username
+    out.push({
+      key: `${isGroup ? 'g' : 'c'}:${username}`,
+      username,
+      displayName,
+      type: isGroup ? 'group' : (item?.type || 'friend'),
+    })
+  }
+  return out
 }
-const fillGroupTargetForSend = (g) => fillTargetForSend(g.username, g.displayName)
-const fillContactForSend = (c) => fillTargetForSend(c.username, c.displayName)
+const searchSendTargets = async () => {
+  const seq = ++sendTargetSearchSeq
+  const q = String(sendTargetQuery.value || '').trim()
+  const acc = selectedAccount.value || ''
+  sendTargetLoading.value = true
+  sendTargetDropdownOpen.value = true
+  try {
+    const [contactResp, groupResp] = q
+      ? await Promise.all([
+          api.searchDirectoryContacts(acc, q, 20).catch(() => ({ items: [] })),
+          api.listDirectoryGroups(acc, q, 30).catch(() => ({ items: [] })),
+        ])
+      : await Promise.all([
+          api.searchDirectoryContacts(acc, '文件传输助手', 5).catch(() => ({ items: [] })),
+          api.listDirectoryGroups(acc, '', 30).catch(() => ({ items: [] })),
+        ])
+    if (seq !== sendTargetSearchSeq) return
+    sendTargetOptions.value = mergeSendTargetOptions(contactResp?.items || [], groupResp?.items || [])
+  } catch (e) {
+    if (seq !== sendTargetSearchSeq) return
+    sendTargetOptions.value = []
+    showError(e?.message || '搜索联系人与群聊失败')
+  } finally {
+    if (seq === sendTargetSearchSeq) sendTargetLoading.value = false
+  }
+}
+const onSendTargetQueryInput = () => {
+  sendTargetDropdownOpen.value = true
+  if (sendTargetSearchTimer) clearTimeout(sendTargetSearchTimer)
+  sendTargetSearchTimer = setTimeout(() => {
+    sendTargetSearchTimer = null
+    void searchSendTargets()
+  }, 220)
+}
+const onSendTargetFocus = () => {
+  sendTargetDropdownOpen.value = true
+  if (!sendTargetOptions.value.length && !sendTargetLoading.value) {
+    void searchSendTargets()
+  }
+}
+const onSendTargetFocusOut = (e) => {
+  if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return
+  sendTargetDropdownOpen.value = false
+}
+const selectSendTarget = (opt) => {
+  if (!opt?.username) return
+  const uname = String(opt.username).trim()
+  const displayName = String(opt.displayName || opt.remark || opt.nickname || uname).trim() || uname
+  const type = opt.type === 'group' || uname.endsWith('@chatroom') ? 'group' : (opt.type || 'friend')
+  sendTargetSelected.value = { username: uname, displayName, type }
+  sendForm.value.target_username = uname
+  sendForm.value.search_key = displayName
+  sendForm.value.expect_title = displayName
+  sendTargetQuery.value = displayName
+  sendTargetDropdownOpen.value = false
+  sendTargetOptions.value = []
+  showNotice(`已选择发送目标：${displayName}`)
+}
+const selectFirstSendTarget = () => {
+  if (sendTargetOptions.value.length) selectSendTarget(sendTargetOptions.value[0])
+  else void searchSendTargets()
+}
+const clearSendTargetSelection = () => {
+  sendTargetSelected.value = null
+  sendTargetQuery.value = ''
+  sendTargetOptions.value = []
+  sendTargetDropdownOpen.value = false
+}
+const fillTargetForSend = (username, displayName, type = 'friend') => {
+  const uname = String(username || '').trim()
+  const name = String(displayName || uname).trim()
+  sendTargetSelected.value = { username: uname, displayName: name, type: type || 'friend' }
+  sendTargetQuery.value = name
+  sendTargetOptions.value = []
+  sendTargetDropdownOpen.value = false
+  sendForm.value.target_username = uname
+  sendForm.value.search_key = name
+  sendForm.value.expect_title = name
+  switchTab('send')
+  showNotice(`已填入直发目标：${name || uname}`)
+}
+const fillGroupTargetForSend = (g) => fillTargetForSend(g.username, g.displayName, 'group')
+const fillContactForSend = (c) => fillTargetForSend(c.username, c.displayName, c.type || 'friend')
 const searchDirectoryContactsNow = async () => {
   if (!selectedAccount.value) return
   const q = contactLookupQuery.value.trim()
@@ -2184,6 +2366,10 @@ const onCalibrateOcr = async () => {
 }
 
 const fillFileHelper = () => {
+  sendTargetSelected.value = { username: 'filehelper', displayName: '文件传输助手', type: 'system' }
+  sendTargetQuery.value = '文件传输助手'
+  sendTargetOptions.value = []
+  sendTargetDropdownOpen.value = false
   sendForm.value.target_username = 'filehelper'
   sendForm.value.search_key = '文件传输助手'
   sendForm.value.expect_title = '文件传输助手'
@@ -2195,10 +2381,11 @@ const runDirectSend = async () => {
   sending.value = true
   lastSendResult.value = null
   try {
-    const files = String(sendForm.value.filesText || '')
-      .split(/\r?\n/)
-      .map((x) => x.trim())
-      .filter(Boolean)
+    const files = parseAttachmentPaths(sendForm.value.filesText)
+    const rawMessageType = sendForm.value.message_type || 'text'
+    const messageType = files.length && rawMessageType === 'text'
+      ? inferAttachmentMessageType(files, sendForm.value.text)
+      : rawMessageType
     const resp = await api.sendViaAutomation({
       account: selectedAccount.value || '',
       target_username: sendForm.value.target_username.trim(),
@@ -2206,7 +2393,7 @@ const runDirectSend = async () => {
       expect_title: sendForm.value.expect_title.trim() || sendForm.value.search_key.trim(),
       text: sendForm.value.text,
       files,
-      message_type: sendForm.value.message_type || 'text',
+      message_type: messageType,
       mention_names: splitTextList(sendForm.value.mentionNamesText),
       quoted_text: sendForm.value.quoted_text || '',
       quoted_sender: sendForm.value.quoted_sender || '',
@@ -2250,12 +2437,45 @@ const openInCrm = (ch) => {
   })
 }
 
+let autoSendMessageType = ''
+watch(
+  () => sendForm.value.filesText,
+  (val, oldVal) => {
+    const nextFiles = parseAttachmentPaths(val)
+    const prevFiles = parseAttachmentPaths(oldVal || '')
+    const changed = nextFiles.length !== prevFiles.length || nextFiles.some((f, idx) => f !== prevFiles[idx])
+    if (!changed) return
+    const currentType = sendForm.value.message_type || 'text'
+    if (nextFiles.length) {
+      if (currentType === 'text' || (autoSendMessageType && currentType === autoSendMessageType)) {
+        const nextType = inferAttachmentMessageType(nextFiles, sendForm.value.text)
+        sendForm.value.message_type = nextType
+        autoSendMessageType = nextType
+      } else {
+        autoSendMessageType = ''
+      }
+    } else if (autoSendMessageType && currentType === autoSendMessageType && ['image', 'video', 'file'].includes(currentType)) {
+      sendForm.value.message_type = 'text'
+      autoSendMessageType = ''
+    }
+  }
+)
+
 watch(selectedAccount, () => {
+  sendTargetSearchSeq += 1
+  sendTargetOptions.value = []
+  sendTargetLoading.value = false
+  sendTargetDropdownOpen.value = false
   void loadSettings()
   if (activeTab.value === 'ai') void loadAutoReply()
   if (activeTab.value === 'broadcast') void loadBroadcastPanel()
   if (activeTab.value === 'journey') void loadJourneyPanel()
   if (activeTab.value === 'actions') void loadActionsPanel()
+})
+
+onBeforeUnmount(() => {
+  if (sendTargetSearchTimer) clearTimeout(sendTargetSearchTimer)
+  sendTargetSearchTimer = null
 })
 
 onMounted(async () => {

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 function sendDebugLog(scope, message, details) {
   try {
@@ -102,6 +102,16 @@ contextBridge.exposeInMainWorld("wechatDesktop", {
 
   chooseDirectory: (options = {}) => ipcRenderer.invoke("dialog:chooseDirectory", options),
   chooseArchive: (options = {}) => ipcRenderer.invoke("dialog:chooseArchive", options),
+  chooseFiles: (options = {}) => ipcRenderer.invoke("dialog:chooseFiles", options),
+  getPathForFile: (file) => {
+    try {
+      if (!file || !webUtils || typeof webUtils.getPathForFile !== "function") return "";
+      return String(webUtils.getPathForFile(file) || "");
+    } catch (err) {
+      sendDebugLog("preload", "getPathForFile failed", { message: String(err?.message || err) });
+      return "";
+    }
+  },
 
   // Data/output folder helpers
   getOutputDirInfo: () => ipcRenderer.invoke("app:getOutputDirInfo"),

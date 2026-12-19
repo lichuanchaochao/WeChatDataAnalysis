@@ -15,7 +15,11 @@ from wechat_decrypt_tool.automation_store import (
     save_friend_auto_config,
     save_journey_auto_config,
 )
-from wechat_decrypt_tool.message_compose import action_capabilities, compose_message
+from wechat_decrypt_tool.message_compose import (
+    action_capabilities,
+    clean_file_path,
+    compose_message,
+)
 from wechat_decrypt_tool import wechat_directory as wd
 from wechat_decrypt_tool import friend_request_service as fr
 
@@ -81,6 +85,83 @@ def test_message_compose_all_types_and_validation() -> None:
     ids = {c["id"] for c in caps}
     assert {"msg_image", "msg_video", "msg_emoji", "msg_quote", "friend_request_accept", "group_directory"} <= ids
     assert any(c["status"] == "not_supported_zero_hook" for c in caps)
+
+
+def test_message_compose_cleans_quoted_file_paths() -> None:
+    p1 = r"C:\tmp\a.JPG"
+    p2 = r"C:\tmp\b.png"
+    pv = r"C:\tmp\v.mp4"
+    pd = r"C:\Program Files\报价 单.pdf"
+    assert clean_file_path(f'  "{p1}"  ') == p1
+    assert clean_file_path(f"  '{p1}'  ") == p1
+    assert clean_file_path(" plain.png ") == "plain.png"
+
+    r = compose_message("image", "", [f'  "{p1}"  ', f" '{p2}' ", p2])
+    assert r["files"] == [p1, p2]
+
+    r = compose_message("video", "", [f'"{pv}"'])
+    assert r["files"] == [pv]
+
+    r = compose_message("file", "看附件", [f'\n"{pd}"\t'])
+    assert r["files"] == [pd]
+
+    exe = r"C:\tmp\a.exe"
+    txt = r"C:\tmp\a.txt"
+    with pytest.raises(ValueError):
+        compose_message("image", "", [f'"{exe}"'])
+    with pytest.raises(ValueError):
+        compose_message("video", "", [f"'{txt}'"])
+
+
+def test_send_gateway_cleans_quoted_file_paths(tmp_path: Path, monkeypatch) -> None:
+    from wechat_decrypt_tool import wechat_sender as ws
+
+    file_path = tmp_path / "报价 单.pdf"
+    file_path.write_bytes(b"pdf-demo")
+    calls = {"n": 0}
+    captured: dict = {}
+
+    def fake_clipboard(**kwargs):
+        calls["n"] += 1
+        captured.update(kwargs)
+        return {
+            "adapter": "clipboard_only",
+            "state": "clipboard_ready",
+            "attempted": False,
+            "verified": False,
+        }
+
+    monkeypatch.setattr(ws, "_adapter_clipboard_only", fake_clipboard)
+    res = ws.send_via_gateway(
+        account="wxid_quote",
+        target_username="filehelper",
+        search_key="文件传输助手",
+        text="",
+        files=[f'  "{file_path}"  ', f"  '{file_path}'  "],
+        operation_id="op-quote-000000000000000000000001",
+        adapter_override="clipboard_only",
+        root=tmp_path,
+    )
+    assert res["ok"] is True
+    assert calls["n"] == 1
+    assert captured["files"] == [str(file_path)]
+
+    missing_path = tmp_path / "missing 图.png"
+    missing_res = ws.send_via_gateway(
+        account="wxid_quote",
+        target_username="filehelper",
+        search_key="文件传输助手",
+        text="",
+        files=[f'  "{missing_path}"  '],
+        operation_id="op-quote-000000000000000000000002",
+        adapter_override="clipboard_only",
+        root=tmp_path,
+    )
+    assert missing_res["ok"] is False
+    assert missing_res["code"] == "file_not_found"
+    assert str(missing_path) in str(missing_res["message"])
+    assert '"' not in str(missing_res["message"])
+    assert calls["n"] == 1
 
 
 def test_wechat_directory_groups_members_and_lookup(tmp_path: Path, monkeypatch) -> None:

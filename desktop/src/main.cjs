@@ -3529,6 +3529,50 @@ function registerWindowIpc() {
       throw err;
     }
   });
+
+  ipcMain.handle("dialog:chooseFiles", async (_event, options) => {
+    try {
+      const rawFilters = Array.isArray(options?.filters) ? options.filters : [];
+      const filters = rawFilters
+        .map((item) => ({
+          name: String(item?.name || "文件"),
+          extensions: Array.isArray(item?.extensions)
+            ? item.extensions
+                .map((ext) => String(ext || "").replace(/^\.+/, "").trim())
+                .filter(Boolean)
+            : [],
+        }))
+        .filter((item) => item.extensions.length > 0);
+      const result = await dialog.showOpenDialog({
+        title: String(options?.title || "选择本地文件"),
+        defaultPath: String(options?.defaultPath || "") || undefined,
+        properties: ["openFile", "multiSelections"],
+        filters: filters.length
+          ? filters
+          : [
+              {
+                name: "常用附件",
+                extensions: [
+                  "jpg", "jpeg", "png", "gif", "webp", "bmp",
+                  "mp4", "mov", "avi", "mkv", "wmv", "m4v",
+                  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "zip", "rar", "7z",
+                ],
+              },
+              { name: "所有文件", extensions: ["*"] },
+            ],
+      });
+      return {
+        canceled: !!result?.canceled,
+        filePaths: Array.isArray(result?.filePaths) ? result.filePaths : [],
+      };
+    } catch (err) {
+      logMain(`[main] dialog:chooseFiles failed: ${err?.message || err}`);
+      return {
+        canceled: true,
+        filePaths: [],
+      };
+    }
+  });
 }
 
 async function ensureBackendReadyWithFallback() {

@@ -20,13 +20,25 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".wmv", ".m4v"}
 
 
-def _clean_files(files: list[str] | None) -> list[str]:
+def clean_file_path(value: Any) -> str:
+    """Normalize one local path: trim whitespace and strip paired quotes."""
+    s = str(value or "").strip()
+    while len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+        s = s[1:-1].strip()
+    return s
+
+
+def clean_file_paths(files: list[str] | None) -> list[str]:
     out: list[str] = []
     for f in files or []:
-        s = str(f or "").strip()
+        s = clean_file_path(f)
         if s and s not in out:
             out.append(s)
     return out
+
+
+def _clean_files(files: list[str] | None) -> list[str]:
+    return clean_file_paths(files)
 
 
 def compose_message(

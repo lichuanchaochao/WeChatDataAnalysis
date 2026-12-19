@@ -29,6 +29,7 @@ from .automation_store import (
     get_outbox_item,
     update_outbox_state,
 )
+from .message_compose import clean_file_paths
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -346,6 +347,7 @@ def set_clipboard_text(text: str) -> None:
 def set_clipboard_files(paths: list[str]) -> None:
     if not IS_WINDOWS:
         raise RuntimeError("Windows clipboard requires Windows")
+    paths = clean_file_paths(paths)
     abs_paths = [str(Path(p).resolve()) for p in paths]
     if not abs_paths:
         raise ValueError("paths is empty")
@@ -741,7 +743,7 @@ def _adapter_clipboard_only(
     files: list[str] | None = None,
     **_: Any,
 ) -> dict[str, Any]:
-    files = files or []
+    files = clean_file_paths(files)
     if text and not files:
         set_clipboard_text(text)
     elif files:
@@ -772,7 +774,7 @@ def _adapter_win_direct_ocr(
 ) -> dict[str, Any]:
     if not IS_WINDOWS:
         return {"adapter": "win_direct_ocr", "state": "not_attempted", "reason": "windows_required"}
-    files = [str(Path(f).resolve()) for f in (files or []) if str(f or "").strip()]
+    files = [str(Path(f).resolve()) for f in clean_file_paths(files)]
     if not text and not files:
         return {"adapter": "win_direct_ocr", "state": "not_attempted", "reason": "empty_content"}
     for f in files:
@@ -1064,7 +1066,7 @@ def send_via_gateway(
 ) -> dict[str, Any]:
     """Single entry point for all real-send actions (manual click, automation, AI reply)."""
     acc = str(account or "").strip()
-    files = [str(f) for f in (files or []) if str(f or "").strip()]
+    files = clean_file_paths(files)
     cfg = get_governor_config(acc, root=root)
     adapter = str(adapter_override or "").strip() or str(cfg.get("adapter_mode") or "win_direct_ocr")
     if adapter not in {"clipboard_only", "win_direct_ocr", "wecom_api"}:
