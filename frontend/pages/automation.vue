@@ -1925,6 +1925,7 @@ const toggleBroadcastGroup = (g) => {
   const idx = list.findIndex((x) => x.username === uname)
   if (idx >= 0) {
     list.splice(idx, 1)
+    if (!list.length) broadcastForm.value.include_groups = false
   } else {
     const displayName = String(g?.displayName || g?.remark || g?.nickname || uname).trim() || uname
     list.push({ username: uname, displayName })
@@ -1934,6 +1935,7 @@ const toggleBroadcastGroup = (g) => {
 }
 const removeBroadcastGroup = (username) => {
   broadcastForm.value.groups = (broadcastForm.value.groups || []).filter((g) => g.username !== username)
+  if (!broadcastForm.value.groups.length) broadcastForm.value.include_groups = false
 }
 const loadBroadcastPanel = async () => {
   if (!selectedAccount.value) return
