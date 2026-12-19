@@ -1737,6 +1737,50 @@ export const useApi = () => {
     return await request('/automation/scheduler/status')
   }
 
+  // ==================== Phase 4 更多微信动作：能力/目录/好友请求 ====================
+  const getActionCapabilities = async () => {
+    return await request('/automation/capabilities')
+  }
+  const listDirectoryGroups = async (account = '', q = '', limit = 300) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (q) p.set('q', q)
+    if (limit) p.set('limit', String(limit))
+    const qs = p.toString()
+    return await request(`/automation/directory/groups${qs ? `?${qs}` : ''}`)
+  }
+  const listDirectoryGroupMembers = async (chatroom, account = '', limit = 500) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (limit) p.set('limit', String(limit))
+    const qs = p.toString()
+    return await request(`/automation/directory/groups/${encodeURIComponent(chatroom)}/members${qs ? `?${qs}` : ''}`)
+  }
+  const searchDirectoryContacts = async (account = '', q = '', limit = 50) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (q) p.set('q', q)
+    if (limit) p.set('limit', String(limit))
+    const qs = p.toString()
+    return await request(`/automation/directory/contacts${qs ? `?${qs}` : ''}`)
+  }
+  const getFriendAutoSettings = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/automation/friend-requests/settings${q}`)
+  }
+  const saveFriendAutoSettings = async (payload = {}) => {
+    return await request('/automation/friend-requests/settings', { method: 'PUT', body: payload })
+  }
+  const scanFriendRequests = async (payload = {}) => {
+    return await request('/automation/friend-requests/scan', { method: 'POST', body: payload })
+  }
+  const acceptFriendRequests = async (payload = {}) => {
+    return await request('/automation/friend-requests/accept', { method: 'POST', body: payload })
+  }
+  const processFriendRequestsNow = async () => {
+    return await request('/automation/friend-requests/process-now', { method: 'POST', body: {} })
+  }
+
   return {
     pickSystemDirectory,
     getImgHelperStatus,
@@ -1963,5 +2007,14 @@ export const useApi = () => {
     updateCalendarTask,
     deleteCalendarTask,
     getAutomationSchedulerStatus,
+    getActionCapabilities,
+    listDirectoryGroups,
+    listDirectoryGroupMembers,
+    searchDirectoryContacts,
+    getFriendAutoSettings,
+    saveFriendAutoSettings,
+    scanFriendRequests,
+    acceptFriendRequests,
+    processFriendRequestsNow,
   }
 }

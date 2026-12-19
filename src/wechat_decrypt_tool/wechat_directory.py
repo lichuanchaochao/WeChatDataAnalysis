@@ -1,0 +1,241 @@
+from __future__ import annotations
+
+import sqlite3
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any
+
+from .app_paths import get_output_databases_dir
+from .crm_store import is_non_customer_account
+
+SYSTEM_PREFIXES = ("filehelper", "weixin", "fmessage", "newsapp", "medianote", "qmessage")
+
+
+def _account_dir(account: str) -> Path | None:
+    acc = str(account or "").strip()
+    if not acc:
+        return None
+    try:
+        p = get_output_databases_dir() / acc
+        return p if p.exists() else p
+    except Exception:
+        return None
+
+
+def _contact_type(username: str) -> str:
+    if username.endswith("@chatroom"):
+        return "group"
+    if username.startswith("gh_"):
+        return "official"
+    if username.startswith(SYSTEM_PREFIXES):
+        return "system"
+    return "friend"
+
+
+def _normalize_contact(raw: dict[str, Any]) -> dict[str, Any]:
+    username = str(
+        raw.get("username")
+        or raw.get("wxid")
+        or raw.get("userName")
+        or raw.get("user_name")
+        or ""
+    ).strip()
+    remark = str(raw.get("remark") or raw.get("remarkName") or "").strip()
+    nickname = str(raw.get("nickname") or raw.get("nick_name") or raw.get("nickName") or "").strip()
+    alias = str(raw.get("alias") or "").strip()
+    display = str(raw.get("displayName") or raw.get("display_name") or remark or nickname or alias or username).strip()
+    return {
+        "username": username,
+        "displayName": display or username,
+        "remark": remark,
+        "nickname": nickname,
+        "alias": alias,
+        "type": _contact_type(username),
+    }
+
+
+def load_live_contacts(account: str) -> tuple[list[dict[str, Any]], str]:
+    """Read-only live contacts from WCDB realtime or contact.db (never writes)."""
+    acc_dir = _account_dir(account)
+    if acc_dir and acc_dir.exists():
+        try:
+            from . import wcdb_realtime as wr
+
+            conn = wr.WCDB_REALTIME.ensure_connected(acc_dir)
+            lock = getattr(conn, "lock", None)
+            ctx = lock if lock is not None else nullcontext()
+            with ctx:
+                rows = wr.get_contacts_compact(conn.handle)
+            if isinstance(rows, list) and rows:
+                return [_normalize_contact(r) for r in rows if isinstance(r, dict)], "live_wcdb"
+        except Exception:
+            pass
+        db_path = acc_dir / "contact.db"
+        if db_path.exists():
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3.0)
+                conn.row_factory = sqlite3.Row
+                cur = conn.cursor()
+                cols = {r[1] for r in cur.execute("PRAGMA table_info(contact)").fetchall()}
+                if cols:
+                    parts = []
+                    for cand in ("username", "remark", "nick_name", "alias", "local_type"):
+                        parts.append(f"{cand} AS {cand}" if cand in cols else f"'' AS {cand}")
+                    rows = [
+                        dict(r)
+                        for r in cur.execute(f"SELECT {', '.join(parts)} FROM contact").fetchall()
+                    ]
+                    conn.close()
+                    return [_normalize_contact(r) for r in rows], "local_contact_db"
+                conn.close()
+            except Exception:
+                pass
+    return [], "local_empty"
+
+
+def list_groups(account: str, *, query: str = "", limit: int = 300) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    rows, source = load_live_contacts(acc)
+    q = str(query or "").strip().lower()
+    groups: list[dict[str, Any]] = []
+    for c in rows:
+        if c.get("type") != "group":
+            continue
+        if q and q not in (c["displayName"] + " " + c["username"]).lower():
+            continue
+        groups.append(
+            {
+                "username": c["username"],
+                "displayName": c["displayName"],
+                "remark": c.get("remark") or "",
+                "nickname": c.get("nickname") or "",
+            }
+        )
+    groups.sort(key=lambda x: x["displayName"])
+    lim = max(1, min(1000, int(limit or 300)))
+    return {
+        "status": "success",
+        "account": acc,
+        "source": source,
+        "total": len(groups),
+        "items": groups[:lim],
+    }
+
+
+def list_group_members(account: str, chatroom: str, *, limit: int = 500) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    chat = str(chatroom or "").strip()
+    if not chat:
+        raise ValueError("缺少群聊 username")
+    acc_dir = _account_dir(acc)
+    if not acc_dir or not acc_dir.exists():
+        return {
+            "status": "success",
+            "account": acc,
+            "chatroom": chat,
+            "source": "unavailable",
+            "total": 0,
+            "members": [],
+            "message": "本地账号数据目录不存在",
+        }
+    try:
+        from . import wcdb_realtime as wr
+
+        conn = wr.WCDB_REALTIME.ensure_connected(acc_dir)
+        lock = getattr(conn, "lock", None)
+        ctx = lock if lock is not None else nullcontext()
+        with ctx:
+            members_raw = wr.get_group_members(conn.handle, chat) or []
+            try:
+                nick_map = wr.get_group_nicknames(conn.handle, chat) or {}
+            except Exception:
+                nick_map = {}
+    except Exception as exc:
+        return {
+            "status": "success",
+            "account": acc,
+            "chatroom": chat,
+            "source": "unavailable",
+            "total": 0,
+            "members": [],
+            "message": f"读取群成员失败：{exc}",
+        }
+    members: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in members_raw if isinstance(members_raw, list) else []:
+        if not isinstance(m, dict):
+            continue
+        uname = str(
+            m.get("username") or m.get("wxid") or m.get("memberUsername") or m.get("user_name") or ""
+        ).strip()
+        if not uname or uname in seen:
+            continue
+        seen.add(uname)
+        group_nick = str((nick_map or {}).get(uname) or m.get("groupNickname") or "").strip()
+        base_nick = ""
+        for key in ("nickname", "displayName", "remark", "originalName"):
+            val = str(m.get(key) or "").strip()
+            if val:
+                base_nick = val
+                break
+        members.append(
+            {
+                "username": uname,
+                "displayName": group_nick or base_nick or uname,
+                "groupNickname": group_nick,
+                "nickname": base_nick,
+            }
+        )
+    lim = max(1, min(2000, int(limit or 500)))
+    return {
+        "status": "success",
+        "account": acc,
+        "chatroom": chat,
+        "source": "live_wcdb",
+        "total": len(members),
+        "members": members[:lim],
+    }
+
+
+def search_contacts(account: str, query: str, *, limit: int = 50) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    q = str(query or "").strip().lower()
+    rows, source = load_live_contacts(acc)
+    lim = max(1, min(200, int(limit or 50)))
+    if not q:
+        return {
+            "status": "success",
+            "account": acc,
+            "source": source,
+            "query": "",
+            "total": 0,
+            "items": [],
+        }
+    matches: list[dict[str, Any]] = []
+    for c in rows:
+        uname = c.get("username") or ""
+        hay = " ".join(
+            [
+                c.get("displayName") or "",
+                c.get("remark") or "",
+                c.get("nickname") or "",
+                c.get("alias") or "",
+                uname,
+            ]
+        ).lower()
+        if q not in hay:
+            continue
+        if c.get("type") == "official":
+            continue
+        if c.get("type") == "friend" and is_non_customer_account(uname, c.get("displayName") or ""):
+            continue
+        matches.append(c)
+    matches.sort(key=lambda x: (0 if q in (x.get("displayName") or "").lower() else 1, x.get("displayName") or ""))
+    return {
+        "status": "success",
+        "account": acc,
+        "source": source,
+        "query": q,
+        "total": len(matches),
+        "items": matches[:lim],
+    }

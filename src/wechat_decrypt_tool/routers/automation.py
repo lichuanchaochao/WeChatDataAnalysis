@@ -105,6 +105,10 @@ class AutomationSendRequest(BaseModel):
     manual: bool = True
     bypass_quiet: bool = False
     wait_idle: Optional[bool] = None
+    message_type: str = ""
+    mention_names: list[str] = []
+    quoted_text: str = ""
+    quoted_sender: str = ""
 
 
 class CircuitResetRequest(BaseModel):
@@ -255,6 +259,25 @@ async def api_automation_send(req: AutomationSendRequest):
     acc = str(req.account or "").strip()
     _ensure_recovered(acc)
     account_dir = _safe_account_dir(req.account)
+    text = req.text
+    files = list(req.files or [])
+    composed: dict[str, Any] | None = None
+    if str(req.message_type or "").strip():
+        from ..message_compose import compose_message
+
+        try:
+            composed = compose_message(
+                req.message_type,
+                req.text,
+                req.files,
+                mention_names=req.mention_names,
+                quoted_text=req.quoted_text,
+                quoted_sender=req.quoted_sender,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        text = str(composed.get("text") or "")
+        files = list(composed.get("files") or [])
     result = await asyncio.to_thread(
         send_via_gateway,
         account=acc,
@@ -262,8 +285,8 @@ async def api_automation_send(req: AutomationSendRequest):
         target_username=req.target_username,
         search_key=req.search_key,
         expect_title=req.expect_title,
-        text=req.text,
-        files=req.files,
+        text=text,
+        files=files,
         operation_id=req.operation_id,
         adapter_override=req.adapter,
         manual=req.manual,
@@ -272,7 +295,11 @@ async def api_automation_send(req: AutomationSendRequest):
     )
     if result.get("status") == "conflict":
         raise HTTPException(409, result.get("message") or "operation_conflict")
-    return {"status": "success", **result}
+    out = {"status": "success", **result}
+    if composed is not None:
+        out["messageType"] = composed.get("messageType")
+        out["messageNote"] = composed.get("note") or ""
+    return out
 
 
 @router.get("/outbox", summary="查询统一动作账本（Outbox）与回执状态")
@@ -859,3 +886,117 @@ def api_scheduler_status():
         },
         "activeJobIds": [j["id"] for j in active[:20]],
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: More WeChat actions — message capabilities, directory & friend requests
+# ---------------------------------------------------------------------------
+
+
+class FriendAutoConfigRequest(BaseModel):
+    account: Optional[str] = None
+    enabled: Optional[bool] = None
+    interval_seconds: Optional[float] = None
+    max_per_round: Optional[int] = None
+    idle_seconds: Optional[float] = None
+
+
+class FriendRequestScanRequest(BaseModel):
+    account: Optional[str] = None
+    restore_focus: bool = True
+
+
+class FriendRequestAcceptRequest(BaseModel):
+    account: Optional[str] = None
+    max_count: int = 3
+    confirm: bool = False
+
+
+@router.get("/capabilities", summary="微信动作能力清单（零 Hook 边界下 supported / page_guard / 不支持）")
+def api_action_capabilities():
+    from ..message_compose import action_capabilities
+
+    return {"status": "success", "capabilities": action_capabilities()}
+
+
+@router.get("/directory/groups", summary="只读读取本地群聊列表（可用于群触达目标）")
+def api_directory_groups(account: Optional[str] = None, q: str = "", limit: int = Query(300, ge=1, le=1000)):
+    from ..wechat_directory import list_groups
+
+    acc = str(account or "").strip()
+    return list_groups(acc, query=q, limit=limit)
+
+
+@router.get("/directory/groups/{chatroom}/members", summary="只读读取指定群聊的成员与群昵称")
+def api_directory_group_members(chatroom: str, account: Optional[str] = None, limit: int = Query(500, ge=1, le=2000)):
+    from ..wechat_directory import list_group_members
+
+    acc = str(account or "").strip()
+    try:
+        return list_group_members(acc, chatroom, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/directory/contacts", summary="按手机号/微信号/备注/昵称只读检索本地联系人")
+def api_directory_contacts(
+    account: Optional[str] = None,
+    q: str = "",
+    limit: int = Query(50, ge=1, le=200),
+):
+    from ..wechat_directory import search_contacts
+
+    acc = str(account or "").strip()
+    return search_contacts(acc, q, limit=limit)
+
+
+@router.get("/friend-requests/settings", summary="获取好友请求自动处理配置（默认关闭）")
+def api_get_friend_auto_settings(account: Optional[str] = None):
+    from ..automation_store import get_friend_auto_config
+
+    acc = str(account or "").strip()
+    return {"status": "success", "account": acc, "config": get_friend_auto_config(acc)}
+
+
+@router.put("/friend-requests/settings", summary="保存好友请求自动处理配置（页面守护 + 键鼠空闲闸门）")
+def api_save_friend_auto_settings(req: FriendAutoConfigRequest):
+    from ..automation_store import save_friend_auto_config
+
+    acc = str(req.account or "").strip()
+    raw = _broadcast_payload(req)
+    raw.pop("account", None)
+    cfg = save_friend_auto_config(acc, raw)
+    return {"status": "success", "account": acc, "config": cfg}
+
+
+@router.post("/friend-requests/scan", summary="OCR 扫描当前微信窗口中的好友请求「接受/通过验证」按钮（不点击）")
+async def api_scan_friend_requests(req: FriendRequestScanRequest):
+    from ..friend_request_service import scan_friend_requests
+
+    acc = str(req.account or "").strip()
+    data = await asyncio.to_thread(
+        scan_friend_requests, acc, restore_focus=bool(req.restore_focus)
+    )
+    return {"status": "success", **data}
+
+
+@router.post("/friend-requests/accept", summary="安全通过好友请求（默认 dry-run，confirm=true 才点击）")
+async def api_accept_friend_requests(req: FriendRequestAcceptRequest):
+    from ..friend_request_service import accept_friend_requests
+
+    acc = str(req.account or "").strip()
+    data = await asyncio.to_thread(
+        accept_friend_requests,
+        acc,
+        max_count=req.max_count,
+        confirm=bool(req.confirm),
+    )
+    return {"status": "success", **data}
+
+
+@router.post("/friend-requests/process-now", summary="立即执行一轮好友请求自动处理（需账号已开启自动处理）")
+async def api_process_friend_requests_now():
+    from ..friend_request_service import process_friend_auto_accounts
+
+    data = await asyncio.to_thread(process_friend_auto_accounts)
+    return {"status": "success", "results": data}

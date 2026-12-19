@@ -255,6 +255,36 @@
               <input v-model="sendForm.expect_title" type="text" placeholder="留空默认同搜索关键词" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
             </label>
           </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label class="flex flex-col gap-1">
+              <span class="text-[11px] text-[var(--app-text-muted,#777)]">消息类型（统一走同一安全网关）</span>
+              <select v-model="sendForm.message_type" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+                <option value="text">文字消息</option>
+                <option value="emoji">表情消息（Emoji / 颜文字文本）</option>
+                <option value="link">链接消息（含 http/https 链接文本）</option>
+                <option value="image">图片消息（CF_HDROP 图片文件）</option>
+                <option value="video">视频消息（CF_HDROP 视频文件）</option>
+                <option value="file">文件消息（CF_HDROP 附件）</option>
+                <option value="multi">混合消息（文字 + 多附件）</option>
+                <option value="mention">群聊 @ 文本</option>
+                <option value="quote">引用回复（文本样式）</option>
+              </select>
+            </label>
+            <label v-if="sendForm.message_type === 'mention'" class="flex flex-col gap-1">
+              <span class="text-[11px] text-[var(--app-text-muted,#777)]">@ 群成员昵称（逗号分隔；文本前缀形式）</span>
+              <input v-model="sendForm.mentionNamesText" type="text" placeholder="如：张三,李四" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <template v-if="sendForm.message_type === 'quote'">
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--app-text-muted,#777)]">被引用人</span>
+                <input v-model="sendForm.quoted_sender" type="text" placeholder="如：张姐" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--app-text-muted,#777)]">被引用原文片段</span>
+                <input v-model="sendForm.quoted_text" type="text" placeholder="如：请问报价是多少" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+              </label>
+            </template>
+          </div>
           <div class="flex items-center gap-2 flex-wrap">
             <button type="button" class="px-2.5 py-1 rounded-md border border-[#07c160]/40 text-[#07c160] bg-[#07c160]/8 text-[11px]" @click="fillFileHelper">
               填入「文件传输助手」安全试发
@@ -929,6 +959,138 @@
           </div>
         </section>
       </div>
+
+      <!-- ==================== 8. 更多动作（能力清单 / 群聊成员 / 找人 / 自动通过好友） ==================== -->
+      <div v-else-if="activeTab === 'actions'" class="max-w-6xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="flex items-start justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-sm font-semibold">微信动作能力清单（零 Hook 边界）</div>
+              <p class="text-[11px] text-[var(--app-text-muted,#777)] mt-1 leading-relaxed">
+                消息类型统一走动作网关（剪贴板 / CF_HDROP + 顶栏 OCR 校验 + 回读）；群聊与联系人只读读取本地实时库；右键菜单/协议类动作不自动化，避免误触与封号风险。
+              </p>
+            </div>
+            <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160]" @click="loadActionCapabilities">刷新能力清单</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            <div v-for="c in actionCapabilities" :key="c.id" class="p-2 rounded-lg border border-[var(--app-border,#eef2f7)] bg-[var(--app-surface-subtle,#f8fafc)] flex flex-col gap-1">
+              <div class="flex items-center justify-between gap-1">
+                <span class="font-medium">{{ c.label }}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] shrink-0" :class="capBadgeClass(c.status)">{{ capStatusLabel(c.status) }}</span>
+              </div>
+              <div class="text-[10.5px] text-[var(--app-text-muted,#888)] leading-relaxed">{{ c.detail }}</div>
+            </div>
+          </div>
+        </section>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+            <div class="text-sm font-semibold">群聊与群成员（只读）</div>
+            <div class="flex gap-2">
+              <input v-model="directoryQuery" type="text" placeholder="搜索群名称 / wxid" class="flex-1 h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" @keyup.enter="loadDirectoryGroups" />
+              <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white font-medium" @click="loadDirectoryGroups">读取群聊</button>
+            </div>
+            <div v-if="directoryGroups.length" class="max-h-52 overflow-y-auto flex flex-col gap-1">
+              <div v-for="g in directoryGroups" :key="g.username" class="flex items-center justify-between gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1.5 last:border-b-0">
+                <div class="min-w-0">
+                  <div class="font-medium truncate">{{ g.displayName }}</div>
+                  <div class="font-mono text-[10px] text-[var(--app-text-muted,#888)] truncate">{{ g.username }}</div>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" @click="loadGroupMembers(g)">查看成员</button>
+                  <button type="button" class="px-2 py-0.5 rounded border border-[#07c160]/40 text-[#07c160] text-[10.5px]" @click="fillGroupTargetForSend(g)">填入直发</button>
+                </div>
+              </div>
+            </div>
+            <div v-else class="text-[11px] text-[var(--app-text-muted,#888)] py-1">点击「读取群聊」加载本地实时群列表</div>
+            <div v-if="selectedGroup" class="border-t border-[var(--app-border,#f1f5f9)] pt-2 flex flex-col gap-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="font-medium">{{ selectedGroup.displayName }}（{{ groupMembers.length }} 人）</div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" @click="loadGroupMembers(selectedGroup)">刷新成员</button>
+                  <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" :disabled="!groupMembers.length" @click="copyGroupMembers">复制成员名单</button>
+                </div>
+              </div>
+              <div class="max-h-44 overflow-y-auto flex flex-wrap gap-1.5">
+                <span v-for="m in groupMembers" :key="m.username" class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] border border-[var(--app-border,#eee)] text-[11px]" :title="m.username">{{ m.displayName }}</span>
+              </div>
+            </div>
+          </section>
+
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+            <div class="text-sm font-semibold">联系人只读查找（手机号 / 微信号 / 备注 / 昵称）</div>
+            <div class="flex gap-2">
+              <input v-model="contactLookupQuery" type="text" placeholder="输入手机号 / wxid / 备注 / 昵称" class="flex-1 h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" @keyup.enter="searchDirectoryContactsNow" />
+              <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white font-medium" @click="searchDirectoryContactsNow">查找</button>
+            </div>
+            <div v-if="!contactLookupResults.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-1">未搜索或暂无匹配联系人</div>
+            <div class="max-h-64 overflow-y-auto flex flex-col gap-1">
+              <div v-for="c in contactLookupResults" :key="c.username" class="flex items-center justify-between gap-2 border-b border-[var(--app-border,#f1f5f9)] py-1.5 last:border-b-0">
+                <div class="min-w-0">
+                  <div class="font-medium truncate">{{ c.displayName }}<span class="ml-1 text-[10px] font-normal text-[var(--app-text-muted,#888)]">{{ contactTypeLabel(c.type) }}</span></div>
+                  <div class="font-mono text-[10px] text-[var(--app-text-muted,#888)] truncate">{{ c.username }}<span v-if="c.alias"> · {{ c.alias }}</span></div>
+                </div>
+                <button type="button" class="px-2 py-0.5 rounded border border-[#07c160]/40 text-[#07c160] text-[10.5px] shrink-0 hover:bg-[#07c160]/8" @click="fillContactForSend(c)">填入直发目标</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3">
+          <div class="flex items-start justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-sm font-semibold">自动通过好友请求（OCR 页面守护）</div>
+              <p class="text-[11px] text-[var(--app-text-muted,#777)] mt-1 leading-relaxed">
+                零 Hook 下需让微信停留在「通讯录 → 新的朋友」页面：扫描只读识别「接受 / 通过验证」按钮；人工确认后才点击。开启自动处理后由调度器按间隔 + 键鼠空闲闸门自动处理（默认关闭）。
+              </p>
+            </div>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1 rounded-lg border" :class="friendAutoCfg.enabled ? 'border-[#07c160] bg-[#07c160]/10 text-[#07c160] font-medium' : 'border-[var(--app-border,#d1d5db)] text-[var(--app-text-secondary,#555)]'">
+              <input v-model="friendAutoCfg.enabled" type="checkbox" class="accent-[#07c160]" />
+              <span>{{ friendAutoCfg.enabled ? '已开启页面守护自动通过' : '未开启自动处理' }}</span>
+            </label>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">扫描间隔（秒）</span>
+              <input v-model.number="friendAutoCfg.interval_seconds" type="number" min="5" max="600" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">每轮最多通过</span>
+              <input v-model.number="friendAutoCfg.max_per_round" type="number" min="1" max="10" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">键鼠空闲闸门（秒）</span>
+              <input v-model.number="friendAutoCfg.idle_seconds" type="number" min="0" max="300" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            </label>
+            <div class="flex items-end">
+              <button type="button" class="w-full h-8 rounded bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="friendBusy" @click="saveFriendAutoCfg">保存好友自动配置</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="friendBusy" @click="scanFriendNow">
+              {{ friendBusy ? '处理中…' : '扫描当前页面（不点击）' }}
+            </button>
+            <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="friendBusy || !friendScan?.candidateCount" @click="acceptFriendNow">
+              确认通过候选（最多 {{ Math.min(10, friendAutoCfg.max_per_round || 3) }} 条）
+            </button>
+            <span v-if="friendScan" class="text-[11px]" :class="friendScan.onFriendRequestsPage ? 'text-emerald-700' : 'text-amber-700'">
+              {{ friendScan.onFriendRequestsPage ? `已识别 ${friendScan.candidateCount || 0} 条待通过请求` : (friendScan.hint || friendScan.reason || '未检测到好友请求页') }}
+            </span>
+          </div>
+          <div v-if="friendScan?.candidates?.length" class="border-t border-[var(--app-border,#f1f5f9)] pt-2 flex flex-col gap-1.5">
+            <div v-for="(c, idx) in friendScan.candidates" :key="idx" class="flex items-center justify-between gap-2 p-2 rounded-lg bg-[var(--app-surface-subtle,#f8fafc)] border border-[var(--app-border,#eef2f7)]">
+              <div class="min-w-0">
+                <div class="font-medium truncate">{{ c.contextText || '未知请求人' }}</div>
+                <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">按钮：{{ c.buttonText }} · 坐标 {{ (c.point || []).join(',') }}</div>
+              </div>
+              <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] shrink-0">待通过</span>
+            </div>
+          </div>
+          <div v-if="friendAcceptResult" class="text-[11px] text-[var(--app-text-muted,#777)]">
+            上次执行：通过 {{ friendAcceptResult.acceptedCount || 0 }} 条<span v-if="friendAcceptResult.hint"> · {{ friendAcceptResult.hint }}</span>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 </template>
@@ -951,6 +1113,7 @@ const tabs = [
   { id: 'ai', label: '🤖 AI 自动回复' },
   { id: 'broadcast', label: '📣 分层群发' },
   { id: 'journey', label: '🧭 旅程与日历' },
+  { id: 'actions', label: '🧩 更多动作' },
   { id: 'outbox', label: '📜 动作账本' },
   { id: 'insights', label: '🔄 联系人变化' },
 ]
@@ -1007,6 +1170,10 @@ const sendForm = ref({
   filesText: '',
   manual: true,
   bypass_quiet: true,
+  message_type: 'text',
+  mentionNamesText: '',
+  quoted_text: '',
+  quoted_sender: '',
 })
 const lastSendResult = ref(null)
 
@@ -1327,6 +1494,7 @@ const refreshCurrent = async () => {
   else if (activeTab.value === 'ai') await loadAutoReply()
   else if (activeTab.value === 'broadcast') await loadBroadcastPanel()
   else if (activeTab.value === 'journey') await loadJourneyPanel()
+  else if (activeTab.value === 'actions') await loadActionsPanel()
   else if (activeTab.value === 'send') await loadSettings()
 }
 
@@ -1765,6 +1933,155 @@ const createCalendarDraft = async () => {
   }
 }
 
+// Phase 4: 更多动作（能力清单 / 群聊成员 / 找人 / 自动通过好友）
+const actionCapabilities = ref([])
+const directoryQuery = ref('')
+const directoryGroups = ref([])
+const selectedGroup = ref(null)
+const groupMembers = ref([])
+const contactLookupQuery = ref('')
+const contactLookupResults = ref([])
+const friendAutoCfg = ref({ enabled: false, interval_seconds: 30, max_per_round: 3, idle_seconds: 10 })
+const friendScan = ref(null)
+const friendAcceptResult = ref(null)
+const friendBusy = ref(false)
+
+const capStatusLabel = (s) => ({ supported: '已支持', supported_page_guard: '页面守护支持', not_supported_zero_hook: '零 Hook 不自动化' }[s] || s)
+const capBadgeClass = (s) => ({ supported: 'bg-emerald-100 text-emerald-700', supported_page_guard: 'bg-blue-100 text-blue-700', not_supported_zero_hook: 'bg-gray-100 text-gray-600' }[s] || 'bg-gray-100 text-gray-600')
+const contactTypeLabel = (t) => ({ friend: '好友', group: '群聊', official: '公众号', system: '系统' }[t] || t || '联系人')
+
+const loadActionCapabilities = async () => {
+  try {
+    const resp = await api.getActionCapabilities()
+    actionCapabilities.value = resp?.capabilities || []
+  } catch (e) {
+    showError(e?.message || '加载能力清单失败')
+  }
+}
+const loadFriendAutoSettings = async () => {
+  if (!selectedAccount.value) return
+  try {
+    const resp = await api.getFriendAutoSettings(selectedAccount.value)
+    if (resp?.config) friendAutoCfg.value = { ...friendAutoCfg.value, ...resp.config }
+  } catch (e) {
+    showError(e?.message || '加载好友自动处理配置失败')
+  }
+}
+const loadActionsPanel = async () => {
+  if (!selectedAccount.value) return
+  await Promise.all([loadActionCapabilities(), loadFriendAutoSettings()])
+}
+const loadDirectoryGroups = async () => {
+  try {
+    const resp = await api.listDirectoryGroups(selectedAccount.value || '', directoryQuery.value.trim(), 300)
+    directoryGroups.value = resp?.items || []
+    if (!directoryGroups.value.length) showNotice('未找到匹配的本地群聊')
+  } catch (e) {
+    showError(e?.message || '读取群聊列表失败')
+  }
+}
+const loadGroupMembers = async (g) => {
+  if (!g?.username) return
+  selectedGroup.value = g
+  groupMembers.value = []
+  try {
+    const resp = await api.listDirectoryGroupMembers(g.username, selectedAccount.value || '', 1000)
+    groupMembers.value = resp?.members || []
+    if (resp?.message) showError(resp.message)
+  } catch (e) {
+    showError(e?.message || '读取群成员失败')
+  }
+}
+const copyGroupMembers = async () => {
+  const text = groupMembers.value.map((m) => m.displayName).filter(Boolean).join('\n')
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    showNotice(`已复制 ${groupMembers.value.length} 位群成员昵称`)
+  } catch (e) {
+    showError('复制失败，请检查剪贴板权限')
+  }
+}
+const fillTargetForSend = (username, displayName) => {
+  sendForm.value.target_username = username
+  sendForm.value.search_key = displayName || username
+  sendForm.value.expect_title = displayName || username
+  switchTab('send')
+  showNotice(`已填入直发目标：${displayName || username}`)
+}
+const fillGroupTargetForSend = (g) => fillTargetForSend(g.username, g.displayName)
+const fillContactForSend = (c) => fillTargetForSend(c.username, c.displayName)
+const searchDirectoryContactsNow = async () => {
+  if (!selectedAccount.value) return
+  const q = contactLookupQuery.value.trim()
+  if (!q) {
+    contactLookupResults.value = []
+    return
+  }
+  try {
+    const resp = await api.searchDirectoryContacts(selectedAccount.value, q, 50)
+    contactLookupResults.value = resp?.items || []
+    showNotice(resp?.total ? `找到 ${resp.total} 位匹配联系人` : '未找到匹配联系人')
+  } catch (e) {
+    showError(e?.message || '查找联系人失败')
+  }
+}
+const saveFriendAutoCfg = async () => {
+  if (friendBusy.value) return
+  friendBusy.value = true
+  try {
+    const resp = await api.saveFriendAutoSettings({
+      account: selectedAccount.value || '',
+      ...friendAutoCfg.value,
+    })
+    if (resp?.config) friendAutoCfg.value = { ...friendAutoCfg.value, ...resp.config }
+    showNotice(friendAutoCfg.value.enabled ? '好友自动处理已保存并开启页面守护' : '好友自动处理已保存（当前关闭）')
+  } catch (e) {
+    showError(e?.message || '保存好友自动处理配置失败')
+  } finally {
+    friendBusy.value = false
+  }
+}
+const scanFriendNow = async () => {
+  if (friendBusy.value) return
+  friendBusy.value = true
+  try {
+    const resp = await api.scanFriendRequests({ account: selectedAccount.value || '', restore_focus: true })
+    friendScan.value = resp
+    if (resp?.onFriendRequestsPage) showNotice(`已识别 ${resp.candidateCount || 0} 条待通过好友请求（未点击）`)
+    else showError(resp?.hint || resp?.reason || '未检测到好友请求页面')
+  } catch (e) {
+    showError(e?.message || '扫描好友请求失败')
+  } finally {
+    friendBusy.value = false
+  }
+}
+const acceptFriendNow = async () => {
+  if (friendBusy.value) return
+  friendBusy.value = true
+  try {
+    const max = Math.min(10, Number(friendAutoCfg.value.max_per_round) || 3)
+    const resp = await api.acceptFriendRequests({
+      account: selectedAccount.value || '',
+      max_count: max,
+      confirm: true,
+    })
+    friendAcceptResult.value = resp
+    friendScan.value = {
+      ...(friendScan.value || {}),
+      candidates: [],
+      candidateCount: 0,
+      onFriendRequestsPage: Boolean(resp?.onFriendRequestsPage),
+    }
+    if (resp?.acceptedCount) showNotice(`已通过 ${resp.acceptedCount} 条好友请求`)
+    else showError(resp?.hint || resp?.reason || '未通过任何好友请求')
+  } catch (e) {
+    showError(e?.message || '通过好友请求失败')
+  } finally {
+    friendBusy.value = false
+  }
+}
+
 const switchTab = (id) => {
   activeTab.value = id
   if (id === 'outbox') void loadOutbox()
@@ -1772,6 +2089,7 @@ const switchTab = (id) => {
   if (id === 'ai') void loadAutoReply()
   if (id === 'broadcast') void loadBroadcastPanel()
   if (id === 'journey') void loadJourneyPanel()
+  if (id === 'actions') void loadActionsPanel()
 }
 
 const selectWindow = (pid, hwnd) => {
@@ -1850,6 +2168,10 @@ const runDirectSend = async () => {
       expect_title: sendForm.value.expect_title.trim() || sendForm.value.search_key.trim(),
       text: sendForm.value.text,
       files,
+      message_type: sendForm.value.message_type || 'text',
+      mention_names: splitTextList(sendForm.value.mentionNamesText),
+      quoted_text: sendForm.value.quoted_text || '',
+      quoted_sender: sendForm.value.quoted_sender || '',
       manual: Boolean(sendForm.value.manual),
       bypass_quiet: Boolean(sendForm.value.bypass_quiet),
     })
@@ -1895,6 +2217,7 @@ watch(selectedAccount, () => {
   if (activeTab.value === 'ai') void loadAutoReply()
   if (activeTab.value === 'broadcast') void loadBroadcastPanel()
   if (activeTab.value === 'journey') void loadJourneyPanel()
+  if (activeTab.value === 'actions') void loadActionsPanel()
 })
 
 onMounted(async () => {

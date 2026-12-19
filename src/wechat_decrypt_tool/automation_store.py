@@ -258,6 +258,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             delay_max_seconds REAL NOT NULL DEFAULT 20.0,
             updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS friend_auto_config (
+            account TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            interval_seconds REAL NOT NULL DEFAULT 30.0,
+            max_per_round INTEGER NOT NULL DEFAULT 3,
+            idle_seconds REAL NOT NULL DEFAULT 10.0,
+            updated_at INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_jobs_account_kind
             ON automation_jobs(account, kind, status);
         CREATE INDEX IF NOT EXISTS idx_runs_job_status_planned
@@ -1303,6 +1311,106 @@ def list_enabled_journey_accounts(root: Path | None = None) -> list[str]:
     with _connect(root) as conn:
         rows = conn.execute(
             "SELECT account FROM journey_auto_config WHERE enabled=1 ORDER BY account ASC"
+        ).fetchall()
+    return [str(r["account"]) for r in rows if str(r["account"] or "").strip()]
+
+
+# ---------------------------------------------------------------------------
+# Friend Request Auto-Accept Configuration (Phase 4)
+# ---------------------------------------------------------------------------
+
+DEFAULT_FRIEND_AUTO_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "interval_seconds": 30.0,
+    "max_per_round": 3,
+    "idle_seconds": 10.0,
+}
+
+
+def _sanitize_friend_auto_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    base = dict(DEFAULT_FRIEND_AUTO_CONFIG)
+    if not isinstance(raw, dict):
+        return base
+    base["enabled"] = bool(raw.get("enabled", False))
+    try:
+        base["interval_seconds"] = max(5.0, float(raw.get("interval_seconds", 30.0)))
+    except (TypeError, ValueError):
+        base["interval_seconds"] = 30.0
+    try:
+        base["max_per_round"] = max(1, min(10, int(raw.get("max_per_round", 3))))
+    except (TypeError, ValueError):
+        base["max_per_round"] = 3
+    try:
+        base["idle_seconds"] = max(0.0, float(raw.get("idle_seconds", 10.0)))
+    except (TypeError, ValueError):
+        base["idle_seconds"] = 10.0
+    return base
+
+
+def get_friend_auto_config(account: str, root: Path | None = None) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT * FROM friend_auto_config WHERE account=?", (acc,)
+        ).fetchone()
+    if not row:
+        return _sanitize_friend_auto_config(None)
+    return _sanitize_friend_auto_config(
+        {
+            "enabled": bool(row["enabled"]),
+            "interval_seconds": float(row["interval_seconds"] or 30.0),
+            "max_per_round": int(row["max_per_round"] or 3),
+            "idle_seconds": 10.0
+            if row["idle_seconds"] is None
+            else float(row["idle_seconds"]),
+        }
+    )
+
+
+def save_friend_auto_config(
+    account: str, raw: dict[str, Any], root: Path | None = None
+) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    cur = get_friend_auto_config(acc, root=root)
+    merged = dict(cur)
+    if isinstance(raw, dict):
+        if "enabled" in raw and raw["enabled"] is not None:
+            merged["enabled"] = bool(raw["enabled"])
+        for key in ("interval_seconds", "max_per_round", "idle_seconds"):
+            if key in raw and raw[key] is not None:
+                merged[key] = raw[key]
+    cfg = _sanitize_friend_auto_config(merged)
+    now = int(time.time())
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO friend_auto_config(
+                account, enabled, interval_seconds, max_per_round, idle_seconds, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account) DO UPDATE SET
+                enabled=excluded.enabled,
+                interval_seconds=excluded.interval_seconds,
+                max_per_round=excluded.max_per_round,
+                idle_seconds=excluded.idle_seconds,
+                updated_at=excluded.updated_at
+            """,
+            (
+                acc,
+                1 if cfg["enabled"] else 0,
+                cfg["interval_seconds"],
+                cfg["max_per_round"],
+                cfg["idle_seconds"],
+                now,
+            ),
+        )
+        conn.commit()
+    return cfg
+
+
+def list_enabled_friend_auto_accounts(root: Path | None = None) -> list[str]:
+    with _connect(root) as conn:
+        rows = conn.execute(
+            "SELECT account FROM friend_auto_config WHERE enabled=1 ORDER BY account ASC"
         ).fetchall()
     return [str(r["account"]) for r in rows if str(r["account"] or "").strip()]
 

@@ -993,8 +993,20 @@ def run_scheduler_tick(
             journey_stats.append(scan_journey_once(acc, now_ts=now, root=root))
         except Exception:
             logger.exception("[scheduler] journey scan failed for %s", acc)
+    friend_stats: list[dict[str, Any]] = []
+    try:
+        from .friend_request_service import process_friend_auto_accounts
+
+        friend_stats = process_friend_auto_accounts(now_ts=now, root=root)
+    except Exception:
+        logger.exception("[scheduler] friend request auto loop failed")
     due_stats = tick_due_runs(now, root=root, send_fn=send_fn)
-    return {"ok": True, "journey": journey_stats, **due_stats}
+    return {
+        "ok": True,
+        "journey": journey_stats,
+        "friendAuto": friend_stats,
+        **due_stats,
+    }
 
 
 class AutomationScheduler:

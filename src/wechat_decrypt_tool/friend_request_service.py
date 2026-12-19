@@ -1,0 +1,349 @@
+from __future__ import annotations
+
+import logging
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .automation_store import (
+    get_friend_auto_config,
+    get_governor_config,
+    list_enabled_friend_auto_accounts,
+)
+from .wechat_sender import (
+    IS_WINDOWS,
+    _DESKTOP_SEND_LOCK,
+    _grab_bbox,
+    activate_window,
+    click_screen_point,
+    normalize_ocr,
+    pick_target_window,
+    run_winrt_ocr_lines,
+    user32,
+)
+
+logger = logging.getLogger(__name__)
+
+ACCEPT_BUTTON_TEXTS = {
+    "接受",
+    "通过验证",
+    "通过",
+    "同意",
+    "通过验证请求",
+    "接受请求",
+    "接受验证",
+}
+NEGATIVE_BUTTON_CONTAINS = ("已接受", "已通过", "已添加", "已拒绝", "忽略", "删除", "撤回")
+PAGE_HINTS = ("新的朋友", "请求添加你为朋友", "等待验证", "通过验证")
+
+_LAST_AUTO_SCAN: dict[tuple[str, str], float] = {}
+_AUTO_LOCK = threading.Lock()
+
+
+def _restore_foreground(prev_hwnd: int, target_hwnd: int) -> None:
+    try:
+        if prev_hwnd and prev_hwnd != target_hwnd and user32.IsWindow(prev_hwnd):
+            user32.SetForegroundWindow(prev_hwnd)
+    except Exception:
+        pass
+
+
+def _capture_window_ocr(
+    win: Any, *, restore_focus: bool = True
+) -> tuple[list[dict[str, Any]], tuple[int, int, int, int]]:
+    """Capture the bound WeChat window and OCR all lines.
+
+    Returns OCR lines with coordinates relative to the window origin (unscaled),
+    plus the window rect (left, top, width, height).
+    """
+    prev_fg = int(user32.GetForegroundWindow() or 0) if IS_WINDOWS else 0
+    rect = activate_window(win.hwnd)
+    left, top, width, height = rect
+    time.sleep(0.22)
+    scale = 1.0 if max(width, height) <= 2400 else 0.5
+    tmp_path = Path(tempfile.gettempdir()) / f"wda_friendreq_{uuid.uuid4().hex[:8]}.png"
+    try:
+        _grab_bbox(left, top, left + width, top + height, tmp_path, scale=scale)
+        raw_lines = run_winrt_ocr_lines(tmp_path)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        if restore_focus:
+            _restore_foreground(prev_fg, int(win.hwnd))
+    lines: list[dict[str, Any]] = []
+    for ln in raw_lines or []:
+        if not isinstance(ln, dict):
+            continue
+        txt = str(ln.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            x = int(round(float(ln.get("x") or 0) / scale))
+            y = int(round(float(ln.get("y") or 0) / scale))
+            w = int(round(float(ln.get("w") or 0) / scale))
+            h = int(round(float(ln.get("h") or 0) / scale))
+        except (TypeError, ValueError):
+            x = y = w = h = 0
+        lines.append({"text": txt, "x": x, "y": y, "w": w, "h": h})
+    return lines, rect
+
+
+def _build_candidates(
+    lines: list[dict[str, Any]], rect: tuple[int, int, int, int]
+) -> tuple[bool, list[dict[str, Any]]]:
+    left, top, _width, _height = rect
+    norm_lines: list[tuple[dict[str, Any], str]] = []
+    for ln in lines:
+        t = normalize_ocr(str(ln.get("text") or ""))
+        if t:
+            norm_lines.append((ln, t))
+    full_text = " ".join(t for _, t in norm_lines)
+
+    candidates: list[dict[str, Any]] = []
+    for ln, t in norm_lines:
+        if any(neg in t for neg in NEGATIVE_BUTTON_CONTAINS):
+            continue
+        is_button = t in ACCEPT_BUTTON_TEXTS or ("通过验证" in t) or t == "接受"
+        if not is_button:
+            continue
+        bx = int(ln.get("x") or 0)
+        by = int(ln.get("y") or 0)
+        bw = int(ln.get("w") or 0)
+        bh = int(ln.get("h") or 0)
+        context: list[str] = []
+        for oln, ot in norm_lines:
+            if oln is ln:
+                continue
+            if not ot or ot in ACCEPT_BUTTON_TEXTS or "通过验证" in ot:
+                continue
+            oy = int(oln.get("y") or 0)
+            ox = int(oln.get("x") or 0)
+            if abs(oy - by) <= max(30, bh + 10) and ox < bx - 4:
+                if ot not in context:
+                    context.append(ot)
+            elif 0 < (by - oy) <= max(90, bh * 4) and abs(ox - bx) <= max(260, bw * 2):
+                if ot not in context and "新的朋友" not in ot:
+                    context.append(ot)
+        if any(
+            abs(int(c["_by"]) - by) <= 20 and abs(int(c["_bx"]) - bx) <= 140
+            for c in candidates
+        ):
+            continue
+        point = [left + bx + max(8, bw // 2), top + by + max(8, bh // 2)]
+        candidates.append(
+            {
+                "buttonText": str(ln.get("text") or "").strip(),
+                "contextText": " | ".join(context)[:200],
+                "point": point,
+                "_bx": bx,
+                "_by": by,
+            }
+        )
+    for c in candidates:
+        c.pop("_bx", None)
+        c.pop("_by", None)
+
+    on_page = bool(candidates) or (
+        "新的朋友" in full_text
+        and any(k in full_text for k in ("等待验证", "请求添加", "通过验证", "暂无"))
+    )
+    if not on_page and not any(k in full_text for k in ("新的朋友", "请求添加你为朋友", "等待验证")):
+        # Buttons alone can still indicate the friend request list page
+        on_page = bool(candidates)
+    return on_page, candidates
+
+
+def scan_friend_requests(
+    account: str, *, root: Path | None = None, restore_focus: bool = True
+) -> dict[str, Any]:
+    """Read-only OCR scan of the bound WeChat window for pending friend request accept buttons.
+
+    This never clicks. For reliable results, keep WeChat on 通讯录 → 新的朋友.
+    """
+    acc = str(account or "").strip()
+    if not IS_WINDOWS:
+        return {"ok": False, "reason": "windows_required", "candidates": [], "candidateCount": 0}
+    cfg = get_governor_config(acc, root=root)
+    win = pick_target_window(int(cfg.get("bound_hwnd") or 0), int(cfg.get("bound_pid") or 0))
+    if not win:
+        return {
+            "ok": False,
+            "reason": "no_weixin_main_window_found",
+            "candidates": [],
+            "candidateCount": 0,
+        }
+    try:
+        lines, rect = _capture_window_ocr(win, restore_focus=restore_focus)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "reason": f"ocr_error:{exc}",
+            "window": win.to_dict(),
+            "candidates": [],
+            "candidateCount": 0,
+        }
+    on_page, candidates = _build_candidates(lines, rect)
+    return {
+        "ok": True,
+        "account": acc,
+        "window": win.to_dict(),
+        "onFriendRequestsPage": bool(on_page),
+        "candidates": candidates,
+        "candidateCount": len(candidates),
+        "ocrLineCount": len(lines),
+        "dryRun": True,
+        "hint": ""
+        if on_page
+        else "请先在微信打开「通讯录 → 新的朋友」页面，再扫描或通过好友请求。",
+    }
+
+
+def _refresh_contact_insights(account: str, root: Path | None) -> None:
+    try:
+        from .automation_store import compute_contact_insights
+        from .wechat_directory import load_live_contacts
+
+        rows, source = load_live_contacts(account)
+        if rows:
+            compute_contact_insights(account, rows, source=source, root=root)
+    except Exception:
+        logger.exception("[friend_request] refresh contact insights failed for %s", account)
+
+
+def accept_friend_requests(
+    account: str,
+    *,
+    max_count: int = 3,
+    confirm: bool = False,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Accept pending friend requests detected by OCR.
+
+    Default is dry-run (confirm=False) returning detected candidates only.
+    With confirm=True, clicks the OCR-verified 接受/通过验证 buttons one by one,
+    re-scanning after each click and never clicking the same point twice.
+    """
+    acc = str(account or "").strip()
+    limit = max(1, min(10, int(max_count or 3)))
+    if not confirm:
+        scan = scan_friend_requests(acc, root=root, restore_focus=True)
+        return {**scan, "dryRun": True, "accepted": [], "acceptedCount": 0}
+
+    if not IS_WINDOWS:
+        return {"ok": False, "reason": "windows_required", "accepted": [], "acceptedCount": 0}
+    cfg = get_governor_config(acc, root=root)
+    win = pick_target_window(int(cfg.get("bound_hwnd") or 0), int(cfg.get("bound_pid") or 0))
+    if not win:
+        return {
+            "ok": False,
+            "reason": "no_weixin_main_window_found",
+            "accepted": [],
+            "acceptedCount": 0,
+        }
+
+    prev_fg = int(user32.GetForegroundWindow() or 0)
+    accepted: list[dict[str, Any]] = []
+    seen_points: set[tuple[int, int]] = set()
+    last_scan: dict[str, Any] = {}
+    with _DESKTOP_SEND_LOCK:
+        for _ in range(limit):
+            scan = scan_friend_requests(acc, root=root, restore_focus=False)
+            last_scan = scan
+            if not scan.get("ok") or not scan.get("onFriendRequestsPage"):
+                break
+            pick = None
+            for cand in scan.get("candidates") or []:
+                p = tuple(int(v) for v in cand.get("point") or [])
+                if len(p) == 2 and p not in seen_points:
+                    pick = cand
+                    break
+            if not pick:
+                break
+            pt = tuple(int(v) for v in pick["point"])
+            seen_points.add(pt)
+            click_screen_point(pt[0], pt[1])
+            accepted.append(
+                {
+                    "contextText": pick.get("contextText") or "",
+                    "buttonText": pick.get("buttonText") or "",
+                    "point": [pt[0], pt[1]],
+                }
+            )
+            time.sleep(1.1)
+    _restore_foreground(prev_fg, int(win.hwnd))
+    if accepted:
+        _refresh_contact_insights(acc, root)
+    return {
+        "ok": True,
+        "dryRun": False,
+        "onFriendRequestsPage": bool(last_scan.get("onFriendRequestsPage")),
+        "accepted": accepted,
+        "acceptedCount": len(accepted),
+        "hint": last_scan.get("hint") or ("" if accepted else "未发现可点击的「接受/通过验证」按钮"),
+    }
+
+
+def process_friend_auto_accounts(
+    *, now_ts: float | None = None, root: Path | None = None
+) -> list[dict[str, Any]]:
+    """Background page-guard loop for auto-accepting friend requests (disabled by default).
+
+    Only runs when the user enabled auto-accept for an account, the configured
+    interval elapsed, and the computer has been idle for cfg.idle_seconds.
+    """
+    now = float(now_ts if now_ts is not None else time.time())
+    results: list[dict[str, Any]] = []
+    for acc in list_enabled_friend_auto_accounts(root=root):
+        cfg = get_friend_auto_config(acc, root=root)
+        if not cfg.get("enabled"):
+            continue
+        key = (str(root or ""), acc)
+        with _AUTO_LOCK:
+            last = _LAST_AUTO_SCAN.get(key, 0.0)
+            if now - last < float(cfg.get("interval_seconds") or 30.0):
+                continue
+            _LAST_AUTO_SCAN[key] = now
+        idle_req = float(cfg.get("idle_seconds") or 0.0)
+        if idle_req > 0:
+            try:
+                from .wechat_sender import get_idle_seconds
+
+                if get_idle_seconds() < idle_req:
+                    results.append(
+                        {"account": acc, "skipped": True, "reason": "user_active_idle_gate"}
+                    )
+                    continue
+            except Exception:
+                pass
+        try:
+            scan = scan_friend_requests(acc, root=root, restore_focus=True)
+        except Exception as exc:
+            results.append({"account": acc, "ok": False, "reason": f"scan_error:{exc}"})
+            continue
+        if not scan.get("ok"):
+            results.append({"account": acc, **{k: scan.get(k) for k in ("ok", "reason")}})
+            continue
+        if not scan.get("onFriendRequestsPage") or not scan.get("candidates"):
+            results.append(
+                {
+                    "account": acc,
+                    "ok": True,
+                    "skipped": True,
+                    "reason": "no_pending_on_page",
+                    "candidateCount": scan.get("candidateCount") or 0,
+                }
+            )
+            continue
+        try:
+            res = accept_friend_requests(
+                acc, max_count=int(cfg.get("max_per_round") or 3), confirm=True, root=root
+            )
+            results.append({"account": acc, **res})
+        except Exception as exc:
+            results.append({"account": acc, "ok": False, "reason": f"accept_error:{exc}"})
+    return results
