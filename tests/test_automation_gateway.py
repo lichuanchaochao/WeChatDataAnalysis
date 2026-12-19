@@ -30,6 +30,7 @@ from wechat_decrypt_tool.automation_governor import (
     compute_args_digest,
     is_quiet_hours,
     record_send_outcome,
+    sample_proactive_interval_seconds,
 )
 
 
@@ -340,3 +341,251 @@ def test_contact_insights_baseline_and_diff(tmp_path: Path) -> None:
     assert events["updated"]["changedFields"] == ["remark"]
     assert events["updated"]["after"]["remark"] == "张总A类"
     assert second["periodSummary"]["today"]["added"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Hardening tests for the 5 safety patches
+# ---------------------------------------------------------------------------
+
+
+def test_patch1_desktop_send_lock_serializes_concurrent_sends(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    active = {"now": 0, "max": 0}
+    guard = threading.Lock()
+
+    def slow_clipboard(**kwargs):
+        with guard:
+            active["now"] += 1
+            active["max"] = max(active["max"], active["now"])
+        time.sleep(0.08)
+        with guard:
+            active["now"] -= 1
+        return {"adapter": "clipboard_only", "state": "clipboard_ready", "attempted": False, "verified": False}
+
+    monkeypatch.setattr(ws, "_adapter_clipboard_only", slow_clipboard)
+
+    results = []
+
+    def worker(idx: int):
+        r = ws.send_via_gateway(
+            account="wxid_lock",
+            target_username=f"u_{idx}",
+            text=f"msg-{idx}",
+            operation_id=f"op-lock-{idx:026d}",
+            adapter_override="clipboard_only",
+            root=tmp_path,
+        )
+        results.append(r)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert len(results) == 3
+    assert all(r["ok"] for r in results)
+    assert active["max"] == 1, "concurrent sends overlapped without desktop mutex!"
+
+
+def test_patch2_readback_direction_and_prev_max_local_id(tmp_path: Path, monkeypatch) -> None:
+    from wechat_decrypt_tool import wcdb_realtime as wr
+
+    assert ws._is_self_sent_row({"sender_username": "wxid_self"}, {"wxid_self"}) is True
+    assert ws._is_self_sent_row({"sender_username": "wxid_other"}, {"wxid_self"}) is False
+    assert ws._is_self_sent_row({"sender_username": "", "real_sender_id": 2}, {"wxid_self"}) is True
+    assert ws._is_self_sent_row({"sender_username": "", "real_sender_id": 5}, {"wxid_self"}) is False
+
+    class FakeConn:
+        native_wxid = "wxid_self"
+        account = "wxid_self"
+        handle = 123
+
+    rows = [
+        # customer just sent "好的" before we hit Enter (local_id=10) -> must be ignored
+        {"local_id": 10, "create_time": int(time.time()), "message_content": "好的", "sender_username": "wxid_target", "real_sender_id": 9},
+        # our old "好的" from before (local_id=9) -> must be ignored
+        {"local_id": 9, "create_time": int(time.time()), "message_content": "好的", "sender_username": "wxid_self", "real_sender_id": 2},
+        # our newly sent "好的" (local_id=11) -> must be accepted
+        {"local_id": 11, "create_time": int(time.time()), "message_content": "好的", "sender_username": "wxid_self", "real_sender_id": 2},
+    ]
+    monkeypatch.setattr(wr.WCDB_REALTIME, "ensure_connected", lambda d: FakeConn())
+    monkeypatch.setattr(wr, "get_messages", lambda handle, target, limit=8, offset=0: rows)
+
+    acc_dir = tmp_path / "acc"
+    acc_dir.mkdir()
+    res = ws.poll_local_readback(acc_dir, "wxid_target", "好的", int(time.time()), prev_max_local_id=10, timeout_sec=0.8)
+    assert res["verified"] is True
+    assert res["localId"] == 11
+
+    # If only customer's message after prev_max exists (no self-sent row), must NOT verify
+    rows_no_self = [
+        {"local_id": 12, "create_time": int(time.time()), "message_content": "好的", "sender_username": "wxid_target", "real_sender_id": 9},
+    ]
+    monkeypatch.setattr(wr, "get_messages", lambda handle, target, limit=8, offset=0: rows_no_self)
+    res2 = ws.poll_local_readback(acc_dir, "wxid_target", "好的", int(time.time()), prev_max_local_id=10, timeout_sec=0.5)
+    assert res2["verified"] is False
+
+
+def test_patch2_search_ambiguity_exact_match_and_title_normalization(tmp_path: Path, monkeypatch) -> None:
+    assert ws.normalize_title_exact("文 件 传 输 助 手") == "文件传输助手"
+    assert ws.normalize_title_exact("张三装修沟通群 (12)") == "张三装修沟通群"
+    assert ws.normalize_title_exact("张三装修沟通群（5）") == "张三装修沟通群"
+    # Critical: '张三' exact match must NOT equal '张三装修沟通群'
+    assert ws.normalize_title_exact("张三") != ws.normalize_title_exact("张三装修沟通群")
+
+    clicked: list[tuple[int, int]] = []
+    monkeypatch.setattr(ws, "click_screen_point", lambda x, y: clicked.append((x, y)))
+    monkeypatch.setattr(ws.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    def fake_grab(x1, y1, x2, y2, save_path, scale=1.0):
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_bytes(b"png")
+        return save_path
+
+    monkeypatch.setattr(ws, "_grab_bbox", fake_grab)
+
+    # Case A: fuzzy appears first, exact appears second -> must pick exact and clean temp PNG
+    def ocr_exact(path):
+        return [
+            {"text": "搜索网络结果", "x": 10, "y": 10, "w": 80, "h": 20},
+            {"text": "联系人", "x": 10, "y": 40, "w": 40, "h": 20},
+            {"text": "张三装修沟通群", "x": 20, "y": 100, "w": 140, "h": 22},
+            {"text": "张三", "x": 20, "y": 200, "w": 40, "h": 22},
+        ]
+
+    monkeypatch.setattr(ws, "run_winrt_ocr_lines", ocr_exact)
+    r_exact = ws.locate_and_click_search_result((0, 0, 1000, 800), "张三", "张三")
+    assert r_exact["clicked"] is True
+    assert r_exact["picked"]["text"] == "张三"
+    assert list(tmp_path.glob("wda_dropdown_*.png")) == []
+
+    # Case B: two fuzzy matches, no exact -> target_ambiguous, no click
+    clicked.clear()
+
+    def ocr_ambiguous(path):
+        return [
+            {"text": "联系人", "x": 10, "y": 40, "w": 40, "h": 20},
+            {"text": "张三装修沟通群", "x": 20, "y": 100, "w": 140, "h": 22},
+            {"text": "张三房产群", "x": 20, "y": 180, "w": 120, "h": 22},
+        ]
+
+    monkeypatch.setattr(ws, "run_winrt_ocr_lines", ocr_ambiguous)
+    r_amb = ws.locate_and_click_search_result((0, 0, 1000, 800), "张三", "张三")
+    assert r_amb["clicked"] is False
+    assert r_amb["ambiguous"] is True
+    assert r_amb["reason"] == "target_ambiguous"
+    assert clicked == []
+    assert list(tmp_path.glob("wda_dropdown_*.png")) == []
+
+    # Case C: two exact rows -> ambiguous too
+    def ocr_two_exact(path):
+        return [
+            {"text": "联系人", "x": 10, "y": 40, "w": 40, "h": 20},
+            {"text": "张三", "x": 20, "y": 100, "w": 40, "h": 22},
+            {"text": "群聊", "x": 10, "y": 140, "w": 40, "h": 20},
+            {"text": "张三", "x": 20, "y": 200, "w": 40, "h": 22},
+        ]
+
+    monkeypatch.setattr(ws, "run_winrt_ocr_lines", ocr_two_exact)
+    r_two = ws.locate_and_click_search_result((0, 0, 1000, 800), "张三", "张三")
+    assert r_two["clicked"] is False
+    assert r_two["reason"] == "target_ambiguous"
+
+
+def test_patch3_min_interval_active_and_random_jitter(tmp_path: Path, monkeypatch) -> None:
+    cfg = {"quiet_hours_enabled": False, "interval_min_seconds": 20.0, "interval_max_seconds": 60.0}
+    now = int(time.time())
+    record_send_outcome("wxid_iv", state_name="accepted", succeeded=True, cfg=cfg, now_ts=now, root=tmp_path)
+
+    gov = check_governor("wxid_iv", "wxid_target", cfg, now_ts=now + 5, manual=False, root=tmp_path)
+    assert gov["allowed"] is False
+    assert gov["code"] == "min_interval_active"
+    assert gov["waitSeconds"] == pytest.approx(15.0)
+    assert gov["intervalRange"] == [20.0, 60.0]
+    assert 20.0 <= sample_proactive_interval_seconds(cfg) <= 60.0
+
+    # Manual click still allowed even inside interval window
+    manual_gov = check_governor("wxid_iv", "wxid_target", cfg, now_ts=now + 5, manual=True, root=tmp_path)
+    assert manual_gov["allowed"] is True
+
+    # Gateway must reject non-manual send with min_interval_active and never invoke adapter
+    called = {"n": 0}
+    monkeypatch.setattr(ws, "_adapter_win_direct_ocr", lambda **k: called.__setitem__("n", called["n"] + 1) or {"adapter": "win_direct_ocr", "state": "accepted"})
+    save_governor_config("wxid_iv", cfg, root=tmp_path)
+    # Temporarily patch time inside governor/sender to be 5s after last sent by setting lastSentAt now
+    res = ws.send_via_gateway(
+        account="wxid_iv",
+        target_username="wxid_target",
+        text="hi",
+        operation_id="op-iv-00000000000000000000000001",
+        adapter_override="win_direct_ocr",
+        manual=False,
+        wait_idle=False,
+        root=tmp_path,
+    )
+    assert res["ok"] is False
+    assert res["status"] == "skipped"
+    assert res["code"] == "min_interval_active"
+    assert res["waitSeconds"] > 0
+    assert called["n"] == 0
+
+
+def test_patch4_outcome_unknown_triggers_circuit_breaker(tmp_path: Path, monkeypatch) -> None:
+    cfg = {"failure_pause_threshold": 3, "quiet_hours_enabled": False}
+    for i in range(2):
+        st = record_send_outcome("wxid_unk", state_name="outcome_unknown", succeeded=False, reason="readback_timeout", cfg=cfg, root=tmp_path)
+        assert st["circuitOpen"] is False
+        assert st["consecutiveFailures"] == i + 1
+    st3 = record_send_outcome("wxid_unk", state_name="outcome_unknown", succeeded=False, reason="readback_timeout", cfg=cfg, root=tmp_path)
+    assert st3["circuitOpen"] is True
+    assert st3["consecutiveFailures"] == 3
+    assert "结果未知" in st3["circuitReason"]
+
+    # End-to-end gateway: 3 outcome_unknown send calls open circuit, 4th is blocked
+    calls = {"n": 0}
+
+    def fake_unknown(*, account_dir=None, target_username="", search_key="", expect_title="", **kwargs):
+        calls["n"] += 1
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "outcome_unknown",
+            "attempted": True,
+            "verified": False,
+            "reason": "readback_timeout",
+            "window": {"pid": 1, "hwnd": 1},
+        }
+
+    monkeypatch.setattr(ws, "_adapter_win_direct_ocr", fake_unknown)
+    save_governor_config("wxid_e2e_unk", {"failure_pause_threshold": 3, "quiet_hours_enabled": False}, root=tmp_path)
+    for i in range(3):
+        r = ws.send_via_gateway(
+            account="wxid_e2e_unk",
+            target_username="wxid_t",
+            text=f"msg-{i}",
+            operation_id=f"op-e2e-{i:026d}",
+            adapter_override="win_direct_ocr",
+            manual=True,
+            bypass_quiet=True,
+            wait_idle=False,
+            root=tmp_path,
+        )
+        assert r["status"] == "outcome_unknown" or r["item"]["state"] == "outcome_unknown"
+    assert calls["n"] == 3
+    assert get_account_state("wxid_e2e_unk", root=tmp_path)["circuitOpen"] is True
+
+    r4 = ws.send_via_gateway(
+        account="wxid_e2e_unk",
+        target_username="wxid_t",
+        text="msg-3",
+        operation_id="op-e2e-00000000000000000000000003",
+        adapter_override="win_direct_ocr",
+        manual=True,
+        bypass_quiet=True,
+        wait_idle=False,
+        root=tmp_path,
+    )
+    assert r4["status"] == "skipped"
+    assert r4["code"] == "circuit_open"
+    assert calls["n"] == 3
+

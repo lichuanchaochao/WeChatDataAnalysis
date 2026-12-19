@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import time
 from datetime import datetime
 from pathlib import Path
@@ -105,6 +106,18 @@ def check_active_conversation(
     if last_ts and (now - last_ts) < skip_minutes * 60:
         return True, last_ts
     return False, last_ts
+
+
+def sample_proactive_interval_seconds(cfg: dict[str, Any] | None = None) -> float:
+    """Return a random delay in [interval_min_seconds, interval_max_seconds] for proactive sends."""
+    merged = dict(DEFAULT_GOVERNOR_CONFIG)
+    if isinstance(cfg, dict):
+        merged.update(cfg)
+    lo = max(0.0, float(merged.get("interval_min_seconds") or 0.0))
+    hi = max(lo, float(merged.get("interval_max_seconds") or lo))
+    if hi <= 0:
+        return 0.0
+    return round(random.uniform(lo, hi), 2)
 
 
 def check_governor(
@@ -238,10 +251,25 @@ def check_governor(
                     "details": {"sendsSinceRest": sends_since_rest, "restMinSeconds": rest_min},
                 }
         interval_min = float(merged.get("interval_min_seconds") or 0.0)
+        interval_max = float(merged.get("interval_max_seconds") or interval_min)
         if interval_min > 0 and last_sent_at > 0:
             elapsed = now - last_sent_at
             if elapsed < interval_min:
-                wait_seconds = interval_min - elapsed
+                # Never silently ignore pacing: reject with min_interval_active so
+                # schedulers / AI reply runners sleep a random delay in [min, max] and retry.
+                remaining = max(0.0, interval_min - elapsed)
+                return {
+                    "allowed": False,
+                    "code": "min_interval_active",
+                    "reason": (
+                        f"距离上次发送仅 {int(elapsed)} 秒，处于随机间隔保护期"
+                        f"（{int(max(remaining, 1))}~{int(max(interval_max - elapsed, remaining, 1))} 秒后重试）"
+                    ),
+                    "waitSeconds": round(remaining, 2),
+                    "intervalRange": [interval_min, interval_max],
+                    "details": {"elapsed": round(elapsed, 2), "intervalMin": interval_min, "intervalMax": interval_max},
+                }
+            wait_seconds = 0.0
     return {
         "allowed": True,
         "code": "ok",
@@ -274,13 +302,25 @@ def record_send_outcome(
     sends_since_rest = int(state.get("sendsSinceRest") or 0)
 
     threshold = max(1, int(merged.get("failure_pause_threshold") or 3))
-    if succeeded and state_name in {"accepted", "outcome_unknown"}:
+    if succeeded and state_name == "accepted":
         if sends_since_rest >= int(merged.get("rest_every_n") or 0) > 0 and last_sent_at > 0:
             if now - last_sent_at >= float(merged.get("rest_min_seconds") or 0.0):
                 sends_since_rest = 0
         consecutive = 0
         last_sent_at = now
         sends_since_rest += 1
+    elif state_name == "outcome_unknown":
+        # Unknown outcome must count toward the consecutive failure circuit breaker so
+        # locked-screen / DB-disconnect loops can never spin forever.
+        consecutive += 1
+        last_sent_at = now
+        sends_since_rest += 1
+        if consecutive >= threshold:
+            circuit_open = True
+            circuit_reason = (
+                f"连续发送异常（含结果未知）达到 {threshold} 次，已自动熔断暂停所有自动任务。"
+                f"最近原因：{reason or 'outcome_unknown'}"
+            )
     elif state_name in {"failed", "target_mismatch", "not_attempted"}:
         consecutive += 1
         if consecutive >= threshold:

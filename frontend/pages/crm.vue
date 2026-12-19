@@ -1037,6 +1037,28 @@
               <input v-model="crmTagsInput" type="text" placeholder="如：89平刚需, 怕甲醛, 高客单意向" class="w-full h-7 px-2 text-xs rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" @blur="saveCrmForm" />
             </div>
 
+            <!-- Phase 2：本地互斥意向分层 + 人工锁定保护 + AI 自动打标 -->
+            <div class="pt-2 border-t border-[var(--app-border,#f1f5f9)] flex items-center gap-2 flex-wrap text-[11px]">
+              <span class="text-[10px] text-[var(--app-text-muted,#888)]">本地意向分层</span>
+              <select v-model="crmForm.intentTier" class="h-7 px-1.5 rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)]" @change="saveCrmForm">
+                <option value="">未分层</option>
+                <option v-for="t in intentTiers" :key="t.id" :value="t.id">{{ t.label }}</option>
+              </select>
+              <label class="inline-flex items-center gap-1 cursor-pointer select-none" title="人工锁定后 AI 只能给建议，不能覆盖分层">
+                <input type="checkbox" :checked="intentLocked" class="accent-[#07c160]" @change="toggleTagLock('intent_tier')" />
+                <span>锁定分层</span>
+              </label>
+              <label class="inline-flex items-center gap-1 cursor-pointer select-none" title="人工锁定后 AI 不会修改此客户标签">
+                <input type="checkbox" :checked="tagsLocked" class="accent-[#07c160]" @change="toggleTagLock('tags')" />
+                <span>锁定标签</span>
+              </label>
+              <button type="button" class="px-2 py-0.5 rounded border border-indigo-300 text-indigo-700 bg-indigo-50 disabled:opacity-50" :disabled="taggingAi" @click="runAiAutoTag">
+                {{ taggingAi ? '打标中…' : 'AI 自动分层打标' }}
+              </button>
+              <span v-if="activeCrmContact?.aiTags?.length" class="text-[10px] text-indigo-700">AI标签：{{ activeCrmContact.aiTags.map((t) => '#' + t).join(' ') }}</span>
+              <span v-if="tagAuditNote" class="text-[10px] text-[var(--app-text-muted,#777)]">{{ tagAuditNote }}</span>
+            </div>
+
             <!-- 当前阶段旅途 SOP 进度条（把死下拉框盘活：一眼看到下一步发什么） -->
             <div v-if="activeCustomerSopSteps.length" class="pt-2 border-t border-[var(--app-border,#f1f5f9)] flex flex-col gap-1.5">
               <div class="flex items-center justify-between text-[11px]">
@@ -1730,8 +1752,15 @@ const classifyPromptDraft = ref('')
 const activeCustomer = ref(null)
 const activePersona = ref(null)
 const personaNotesDraft = ref('')
-const crmForm = ref({ pool: 'nurture', journeyStage: 'new_icebreak', milestoneText: '', milestoneDate: '' })
+const crmForm = ref({ pool: 'nurture', journeyStage: 'new_icebreak', intentTier: '', milestoneText: '', milestoneDate: '' })
 const crmTagsInput = ref('')
+const intentTiers = ref([])
+const activeTagLocks = ref({ fields: {}, tags: [] })
+const taggingAi = ref(false)
+const tagAuditNote = ref('')
+const intentLocked = computed(() => Boolean(activeTagLocks.value?.fields?.intent_tier))
+const tagsLocked = computed(() => Boolean(activeTagLocks.value?.fields?.tags))
+const activeCrmContact = computed(() => crmContacts.value.find((c) => c.username === activeCustomer.value?.username) || null)
 const classifying = ref(false)
 const analyzingPersona = ref(false)
 const generatingIcebreaker = ref(false)
@@ -2038,6 +2067,7 @@ const loadWorkspace = async () => {
     ])
     customerPools.value = ws?.pools || []
     journeyStages.value = ws?.stages || []
+    intentTiers.value = ws?.intentTiers || intentTiers.value
     if (Array.isArray(ws?.rejectReasons) && ws.rejectReasons.length) rejectReasons.value = ws.rejectReasons
     poolCounts.value = ws?.poolCounts || {}
     stageCounts.value = ws?.stageCounts || {}
@@ -2356,11 +2386,15 @@ const selectCustomer = async (item) => {
     avatar: String(item?.avatar || ''),
   }
   icebreakerResult.value = null
+  tagAuditNote.value = ''
+  activeTagLocks.value = { fields: {}, tags: [] }
+  void loadTagLocks(u)
   void loadCustomerMemories(u)
   const existingCrm = crmContacts.value.find((c) => c.username === u)
   crmForm.value = {
     pool: existingCrm?.pool || item?.pool || 'nurture',
     journeyStage: existingCrm?.journeyStage || item?.journeyStage || 'new_icebreak',
+    intentTier: existingCrm?.intentTier || item?.intentTier || '',
     milestoneText: existingCrm?.milestoneText || item?.milestoneText || '',
     milestoneDate: existingCrm?.milestoneDate || item?.milestoneDate || '',
   }
@@ -2391,6 +2425,7 @@ const saveCrmForm = async () => {
       avatar: activeCustomer.value.avatar,
       pool: crmForm.value.pool,
       journey_stage: crmForm.value.journeyStage,
+      intent_tier: crmForm.value.intentTier,
       tags,
       milestone_text: crmForm.value.milestoneText,
       milestone_date: crmForm.value.milestoneDate,
@@ -2399,6 +2434,67 @@ const saveCrmForm = async () => {
     flashNotice('客户分层与时间节点已保存')
   } catch (e) {
     globalError.value = e?.message || '保存分层失败'
+  }
+}
+
+const loadTagLocks = async (username) => {
+  if (!username || !selectedAccount.value) return
+  try {
+    const resp = await api.getCrmTagLocks(username, selectedAccount.value)
+    activeTagLocks.value = resp?.locks || { fields: {}, tags: [] }
+  } catch {
+    activeTagLocks.value = { fields: {}, tags: [] }
+  }
+}
+
+const toggleTagLock = async (field) => {
+  const u = activeCustomer.value?.username
+  if (!u || !selectedAccount.value) return
+  const currentlyLocked = field === 'tags' ? tagsLocked.value : intentLocked.value
+  try {
+    const resp = await api.setCrmTagLock(u, {
+      account: selectedAccount.value,
+      field,
+      locked: !currentlyLocked,
+    })
+    activeTagLocks.value = resp?.locks || activeTagLocks.value
+    flashNotice(!currentlyLocked ? `已锁定「${field === 'tags' ? '标签' : '分层'}」，AI 将不能自动覆盖` : '已解除锁定，允许 AI 自动更新')
+  } catch (e) {
+    globalError.value = e?.message || '切换锁定失败'
+  }
+}
+
+const runAiAutoTag = async () => {
+  if (!activeCustomer.value || taggingAi.value) return
+  taggingAi.value = true
+  tagAuditNote.value = ''
+  globalError.value = ''
+  try {
+    const resp = await api.aiAutoTagCrmContact(activeCustomer.value.username, {
+      account: selectedAccount.value,
+      display_name: activeCustomer.value.displayName,
+      avatar: activeCustomer.value.avatar,
+    })
+    const c = resp?.contact
+    if (c) {
+      crmForm.value = {
+        ...crmForm.value,
+        pool: c.pool || crmForm.value.pool,
+        journeyStage: c.journeyStage || crmForm.value.journeyStage,
+        intentTier: c.intentTier || '',
+      }
+      crmTagsInput.value = (c.tags || []).join(', ')
+    }
+    const skippedCount = (resp?.skipped || []).length
+    const appliedCount = (resp?.changes || []).length
+    tagAuditNote.value = `AI 判断：${resp?.reason || '完成'}（应用 ${appliedCount} 项${skippedCount ? `，锁定跳过 ${skippedCount} 项` : ''}）`
+    await loadWorkspace()
+    await loadTagLocks(activeCustomer.value.username)
+    flashNotice(resp?.reason ? `AI 自动打标完成：${resp.reason}` : 'AI 自动分层打标已完成并写入审计日志')
+  } catch (e) {
+    globalError.value = e?.data?.detail || e?.message || 'AI 自动打标失败'
+  } finally {
+    taggingAi.value = false
   }
 }
 
@@ -2637,6 +2733,7 @@ const runAiClassify = async () => {
       crmForm.value = {
         pool: c.pool,
         journeyStage: c.journeyStage,
+        intentTier: c.intentTier || crmForm.value.intentTier || '',
         milestoneText: c.milestoneText || '',
         milestoneDate: c.milestoneDate || '',
       }

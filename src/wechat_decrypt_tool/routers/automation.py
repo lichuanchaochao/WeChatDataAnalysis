@@ -11,15 +11,26 @@ from pydantic import BaseModel
 
 from ..automation_governor import compute_args_digest, get_recent_conversation_last_ts
 from ..automation_store import (
+    AUTO_REPLY_MODES,
     _sanitize_config,
+    cancel_pending_events_for_account,
+    clear_auto_reply_takeover,
     compute_contact_insights,
     get_account_state,
+    get_auto_reply_config,
+    get_auto_reply_event,
     get_contact_insights,
     get_governor_config,
+    list_auto_reply_contact_settings,
+    list_auto_reply_events,
+    list_auto_reply_takeovers,
     list_outbox,
     recover_interrupted_state,
     reset_account_circuit,
+    save_auto_reply_config,
     save_governor_config,
+    set_auto_reply_contact_setting,
+    update_auto_reply_event,
 )
 from ..chat_helpers import _resolve_account_dir
 from .ai import local_only
@@ -109,6 +120,36 @@ class OcrCalibrateRequest(BaseModel):
 class ContactInsightsRefreshRequest(BaseModel):
     account: Optional[str] = None
     contacts: Optional[list[dict[str, Any]]] = None
+
+
+class AutoReplyConfigRequest(BaseModel):
+    account: Optional[str] = None
+    enabled: Optional[bool] = None
+    quiet_seconds: Optional[float] = None
+    countdown_seconds: Optional[float] = None
+    delay_min_seconds: Optional[float] = None
+    delay_max_seconds: Optional[float] = None
+    human_delay_enabled: Optional[bool] = None
+    default_mode: Optional[str] = None
+    tier_mode_map: Optional[dict[str, str]] = None
+    include_groups: Optional[bool] = None
+    auto_tag_enabled: Optional[bool] = None
+    auto_tag_quiet_seconds: Optional[float] = None
+
+
+class AutoReplyContactRequest(BaseModel):
+    account: Optional[str] = None
+    enabled: Optional[bool] = None
+    mode: Optional[str] = None
+
+
+class AutoReplyApproveRequest(BaseModel):
+    account: Optional[str] = None
+    text: Optional[str] = None
+
+
+class AutoReplyProcessRequest(BaseModel):
+    account: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -313,3 +354,169 @@ def api_refresh_contact_insights(req: ContactInsightsRefreshRequest):
         }
     data = compute_contact_insights(acc, rows, source=source)
     return {"status": "success", "ok": True, **data}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: 1v1 AI Auto-Reply (coalesce + 3 modes + redline handoff)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/auto-reply/settings", summary="获取 1v1 AI 自动回复配置、联系人覆盖设置与人工接管列表")
+def api_get_auto_reply_settings(account: Optional[str] = None):
+    acc = str(account or "").strip()
+    cfg = get_auto_reply_config(acc)
+    return {
+        "status": "success",
+        "account": acc,
+        "config": cfg,
+        "contactSettings": list_auto_reply_contact_settings(acc),
+        "takeovers": list_auto_reply_takeovers(acc),
+    }
+
+
+@router.put("/auto-reply/settings", summary="保存 1v1 AI 自动回复配置（秒合并/倒计时/拟人延迟/自动打标）")
+def api_save_auto_reply_settings(req: AutoReplyConfigRequest):
+    acc = str(req.account or "").strip()
+    patch = req.model_dump(exclude_none=True)
+    patch.pop("account", None)
+    saved = save_auto_reply_config(acc, patch)
+    if patch.get("enabled") is False:
+        try:
+            cancel_pending_events_for_account(acc, reason="auto_reply_disabled")
+        except Exception:
+            pass
+    return {
+        "status": "success",
+        "account": acc,
+        "config": saved,
+        "contactSettings": list_auto_reply_contact_settings(acc),
+        "takeovers": list_auto_reply_takeovers(acc),
+    }
+
+
+@router.get("/auto-reply/events", summary="查询 1v1 AI 自动回复队列/草稿/倒计时/历史记录")
+def api_list_auto_reply_events(
+    account: Optional[str] = None,
+    status: str = "",
+    limit: int = Query(100, ge=1, le=300),
+    offset: int = Query(0, ge=0),
+):
+    data = list_auto_reply_events(account=account, status=status.strip(), limit=limit, offset=offset)
+    return {"status": "success", "account": account or "", **data}
+
+
+@router.post("/auto-reply/events/{event_id}/approve", summary="人工通过 AI 草稿（或倒计时）并立即真实发送")
+async def api_approve_auto_reply_event(event_id: str, req: AutoReplyApproveRequest):
+    from ..crm_store import record_touch_log
+    from ..wechat_sender import send_via_gateway
+
+    ev = get_auto_reply_event(event_id)
+    if not ev:
+        raise HTTPException(404, "自动回复记录不存在。")
+    if ev["status"] in {"sent", "rejected", "cancelled"}:
+        return {"status": "success", "skipped": True, "message": f"该记录已处于 {ev['status']} 状态，无需重复发送", "item": ev}
+    acc = str(ev.get("account") or req.account or "").strip()
+    text = (req.text if req.text is not None else ev.get("draftText")) or ""
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "回复内容不能为空。")
+    account_dir = _safe_account_dir(acc)
+    update_auto_reply_event(event_id, draftText=text, status="sending")
+    send_res = await asyncio.to_thread(
+        send_via_gateway,
+        account=acc,
+        account_dir=account_dir,
+        target_username=ev["username"],
+        search_key=ev.get("displayName") or ev["username"],
+        expect_title=ev.get("displayName") or ev["username"],
+        text=text,
+        operation_id=ev.get("operationId") or f"ar-{event_id}",
+        manual=True,
+        bypass_quiet=True,
+    )
+    item_state = str((send_res.get("item") or {}).get("state") or "")
+    st = str(send_res.get("status") or "")
+    if send_res.get("ok") and (item_state in {"accepted", "clipboard_ready"} or st in {"success", "replayed"}):
+        updated = update_auto_reply_event(event_id, status="sent", sentAt=time.time(), reason="")
+        try:
+            record_touch_log(
+                acc,
+                ev["username"],
+                display_name=ev.get("displayName") or ev["username"],
+                channel="1v1",
+                action_type="auto_reply",
+                content_snapshot=text[:240],
+                outcome="sent",
+            )
+        except Exception:
+            pass
+    elif item_state == "outcome_unknown" or st == "outcome_unknown":
+        updated = update_auto_reply_event(
+            event_id,
+            status="outcome_unknown",
+            reason=str(send_res.get("message") or send_res.get("code") or "outcome_unknown"),
+        )
+    else:
+        updated = update_auto_reply_event(
+            event_id,
+            status="failed",
+            reason=str(send_res.get("message") or send_res.get("code") or st or "send_failed"),
+        )
+    return {"status": "success", "ok": bool(send_res.get("ok")), "item": updated, "sendResult": send_res}
+
+
+@router.post("/auto-reply/events/{event_id}/reject", summary="驳回/放弃一条 AI 自动回复草稿或倒计时")
+def api_reject_auto_reply_event(event_id: str):
+    ev = get_auto_reply_event(event_id)
+    if not ev:
+        raise HTTPException(404, "自动回复记录不存在。")
+    if ev["status"] == "sent":
+        return {"status": "success", "skipped": True, "item": ev}
+    updated = update_auto_reply_event(event_id, status="rejected", reason="manual_rejected")
+    return {"status": "success", "item": updated}
+
+
+@router.post("/auto-reply/events/{event_id}/cancel", summary="取消正在倒计时或排队中的自动回复")
+def api_cancel_auto_reply_event(event_id: str):
+    ev = get_auto_reply_event(event_id)
+    if not ev:
+        raise HTTPException(404, "自动回复记录不存在。")
+    if ev["status"] == "sent":
+        return {"status": "success", "skipped": True, "item": ev}
+    updated = update_auto_reply_event(event_id, status="cancelled", reason="manual_cancelled")
+    return {"status": "success", "item": updated}
+
+
+@router.put("/auto-reply/contacts/{username}", summary="设置单个联系人的 1v1 自动回复开关与模式覆盖")
+def api_set_auto_reply_contact(username: str, req: AutoReplyContactRequest):
+    acc = str(req.account or "").strip()
+    if req.mode is not None and req.mode not in (AUTO_REPLY_MODES | {"inherit"}):
+        raise HTTPException(400, f"无效模式：{req.mode}")
+    try:
+        saved = set_auto_reply_contact_setting(acc, username, enabled=req.enabled, mode=req.mode)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "setting": saved}
+
+
+@router.get("/auto-reply/takeovers", summary="列出处于人工接管锁定的会话")
+def api_list_auto_reply_takeovers(account: Optional[str] = None):
+    acc = str(account or "").strip()
+    return {"status": "success", "account": acc, "takeovers": list_auto_reply_takeovers(acc)}
+
+
+@router.post("/auto-reply/takeovers/{username}/clear", summary="解除人工接管锁定，恢复该会话 AI 自动处理")
+def api_clear_auto_reply_takeover(username: str, req: AutoReplyProcessRequest):
+    acc = str(req.account or "").strip()
+    cleared = clear_auto_reply_takeover(acc, username)
+    return {"status": "success", "account": acc, "username": username, "cleared": cleared}
+
+
+@router.post("/auto-reply/process-now", summary="立即执行一轮自动回复扫描（调试/手动触发）")
+async def api_process_auto_reply_now(req: AutoReplyProcessRequest):
+    from ..auto_reply_service import process_account_once
+
+    acc = str(req.account or "").strip()
+    account_dir = _safe_account_dir(req.account)
+    stats = await asyncio.to_thread(process_account_once, acc, account_dir=account_dir)
+    return {"status": "success", **stats}

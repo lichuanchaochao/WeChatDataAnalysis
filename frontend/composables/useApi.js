@@ -1597,6 +1597,68 @@ export const useApi = () => {
     return await request('/contacts/insights/refresh', { method: 'POST', body: { account } })
   }
 
+  // ==================== Phase 2 1v1 AI 自动回复 & AI 自动分层标签 ====================
+  const getAutoReplySettings = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/automation/auto-reply/settings${q}`)
+  }
+  const saveAutoReplySettings = async (payload = {}) => {
+    return await request('/automation/auto-reply/settings', { method: 'PUT', body: payload })
+  }
+  const listAutoReplyEvents = async (account = '', status = '', limit = 100, offset = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (status) p.set('status', status)
+    if (limit) p.set('limit', String(limit))
+    if (offset) p.set('offset', String(offset))
+    const qs = p.toString()
+    return await request(`/automation/auto-reply/events${qs ? `?${qs}` : ''}`)
+  }
+  const approveAutoReplyEvent = async (eventId, payload = {}) => {
+    return await request(`/automation/auto-reply/events/${encodeURIComponent(eventId)}/approve`, { method: 'POST', body: payload })
+  }
+  const rejectAutoReplyEvent = async (eventId) => {
+    return await request(`/automation/auto-reply/events/${encodeURIComponent(eventId)}/reject`, { method: 'POST', body: {} })
+  }
+  const cancelAutoReplyEvent = async (eventId) => {
+    return await request(`/automation/auto-reply/events/${encodeURIComponent(eventId)}/cancel`, { method: 'POST', body: {} })
+  }
+  const setAutoReplyContact = async (username, payload = {}) => {
+    return await request(`/automation/auto-reply/contacts/${encodeURIComponent(username)}`, { method: 'PUT', body: payload })
+  }
+  const listAutoReplyTakeovers = async (account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/automation/auto-reply/takeovers${q}`)
+  }
+  const clearAutoReplyTakeover = async (username, account = '') => {
+    return await request(`/automation/auto-reply/takeovers/${encodeURIComponent(username)}/clear`, { method: 'POST', body: { account } })
+  }
+  const processAutoReplyNow = async (account = '') => {
+    return await request('/automation/auto-reply/process-now', { method: 'POST', body: { account } })
+  }
+  const aiAutoTagCrmContact = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/ai-auto-tag`, { method: 'POST', body: payload })
+  }
+  const updateCrmManualTags = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/manual-tags`, { method: 'PUT', body: payload })
+  }
+  const getCrmTagLocks = async (username, account = '') => {
+    const q = account ? `?account=${encodeURIComponent(account)}` : ''
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/tag-locks${q}`)
+  }
+  const setCrmTagLock = async (username, payload = {}) => {
+    return await request(`/crm/contacts/${encodeURIComponent(username)}/tag-locks`, { method: 'PUT', body: payload })
+  }
+  const listCrmTagAudit = async (account = '', username = '', limit = 80, offset = 0) => {
+    const p = new URLSearchParams()
+    if (account) p.set('account', account)
+    if (username) p.set('username', username)
+    if (limit) p.set('limit', String(limit))
+    if (offset) p.set('offset', String(offset))
+    const qs = p.toString()
+    return await request(`/crm/tag-audit${qs ? `?${qs}` : ''}`)
+  }
+
 
   return {
     pickSystemDirectory,
@@ -1789,5 +1851,20 @@ export const useApi = () => {
     getAutomationOutbox,
     getContactInsights,
     refreshContactInsights,
+    getAutoReplySettings,
+    saveAutoReplySettings,
+    listAutoReplyEvents,
+    approveAutoReplyEvent,
+    rejectAutoReplyEvent,
+    cancelAutoReplyEvent,
+    setAutoReplyContact,
+    listAutoReplyTakeovers,
+    clearAutoReplyTakeover,
+    processAutoReplyNow,
+    aiAutoTagCrmContact,
+    updateCrmManualTags,
+    getCrmTagLocks,
+    setCrmTagLock,
+    listCrmTagAudit,
   }
 }

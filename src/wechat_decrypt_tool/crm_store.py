@@ -33,6 +33,16 @@ JOURNEY_STAGES: list[dict[str, str]] = [
 ]
 VALID_STAGE_IDS = {s["id"] for s in JOURNEY_STAGES}
 
+# 互斥意向分层（与 7 大客户池 / 6 阶段旅途正交，供 AI 自动分层与标签体系使用）
+INTENT_TIERS: list[dict[str, str]] = [
+    {"id": "A_high", "label": "A类高意向", "desc": "预算与时间明确，近期可推进成交"},
+    {"id": "B_following", "label": "B类跟进中", "desc": "有需求正在了解，持续培育信任"},
+    {"id": "C_observing", "label": "C类观望", "desc": "需求模糊或价格敏感，低频案例种草"},
+    {"id": "won", "label": "D已成交", "desc": "已成交客户，售后关怀与复购转介绍"},
+    {"id": "invalid", "label": "E无效/勿扰", "desc": "非客户/明确拒绝/勿扰，停止自动触达"},
+]
+VALID_INTENT_TIER_IDS = {t["id"] for t in INTENT_TIERS}
+
 MEMORY_CATEGORIES: list[dict[str, str]] = [
     {"id": "fact", "label": "硬事实", "desc": "身份、户型、行业、预算、家庭成员等客观背景"},
     {"id": "concern", "label": "顾虑痛点", "desc": "客户明确表达过的担心、异议或卡点"},
@@ -223,6 +233,32 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             completed_at INTEGER NOT NULL,
             PRIMARY KEY (account, username, stage, step_id)
         );
+
+        CREATE TABLE IF NOT EXISTS crm_tag_locks (
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            field TEXT NOT NULL,
+            locked INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account, username, field)
+        );
+
+        CREATE TABLE IF NOT EXISTS crm_tag_audit (
+            id TEXT PRIMARY KEY,
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            field TEXT NOT NULL,
+            source TEXT NOT NULL,
+            before_json TEXT NOT NULL DEFAULT '{}',
+            after_json TEXT NOT NULL DEFAULT '{}',
+            reason TEXT NOT NULL DEFAULT '',
+            evidence_quote TEXT NOT NULL DEFAULT '',
+            confidence TEXT NOT NULL DEFAULT '',
+            applied INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_crm_tag_audit_account_time
+            ON crm_tag_audit(account, created_at DESC);
         """
     )
     # 增量迁移：为 crm_guardrails 补充自定义分层提示词字段
@@ -233,6 +269,14 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     c_cols = {r["name"] for r in conn.execute("PRAGMA table_info(crm_contacts)").fetchall()}
     if "stage_entered_at" not in c_cols:
         conn.execute("ALTER TABLE crm_contacts ADD COLUMN stage_entered_at INTEGER NOT NULL DEFAULT 0")
+    # Phase 2 增量迁移：互斥意向分层 + 人工标签 / AI 标签双层存储
+    if "intent_tier" not in c_cols:
+        conn.execute("ALTER TABLE crm_contacts ADD COLUMN intent_tier TEXT NOT NULL DEFAULT ''")
+    if "manual_tags_json" not in c_cols:
+        conn.execute("ALTER TABLE crm_contacts ADD COLUMN manual_tags_json TEXT NOT NULL DEFAULT '[]'")
+    if "ai_tags_json" not in c_cols:
+        conn.execute("ALTER TABLE crm_contacts ADD COLUMN ai_tags_json TEXT NOT NULL DEFAULT '[]'")
+    conn.commit()
 
 
 DEFAULT_JOURNEY_SOPS: dict[str, list[dict[str, Any]]] = {
@@ -347,12 +391,33 @@ def _compute_milestone_days(date_str: str, now_ts: int | None = None) -> int | N
 
 
 def _row_to_contact(row: sqlite3.Row, now_ts: int | None = None) -> dict[str, Any]:
+    keys = row.keys()
     try:
         tags = json.loads(row["tags_json"] or "[]")
         if not isinstance(tags, list):
             tags = []
     except Exception:
         tags = []
+    manual_tags: list[str] = []
+    ai_tags: list[str] = []
+    if "manual_tags_json" in keys:
+        try:
+            manual_tags = json.loads(row["manual_tags_json"] or "[]")
+            if not isinstance(manual_tags, list):
+                manual_tags = []
+        except Exception:
+            manual_tags = []
+    if "ai_tags_json" in keys:
+        try:
+            ai_tags = json.loads(row["ai_tags_json"] or "[]")
+            if not isinstance(ai_tags, list):
+                ai_tags = []
+        except Exception:
+            ai_tags = []
+    if not manual_tags and not ai_tags and tags:
+        # Legacy rows before Phase 2: treat existing tags as manual
+        manual_tags = tags
+    intent = str(row["intent_tier"] or "").strip() if "intent_tier" in keys else ""
     m_date = str(row["milestone_date"] or "")
     return {
         "account": row["account"],
@@ -361,13 +426,16 @@ def _row_to_contact(row: sqlite3.Row, now_ts: int | None = None) -> dict[str, An
         "avatar": row["avatar"] or "",
         "pool": row["pool"] if row["pool"] in VALID_POOL_IDS else "nurture",
         "journeyStage": row["journey_stage"] if row["journey_stage"] in VALID_STAGE_IDS else "new_icebreak",
+        "intentTier": intent if intent in VALID_INTENT_TIER_IDS else "",
         "tags": [str(t).strip() for t in tags if str(t).strip()],
+        "manualTags": [str(t).strip() for t in manual_tags if str(t).strip()],
+        "aiTags": [str(t).strip() for t in ai_tags if str(t).strip()],
         "milestoneText": row["milestone_text"] or "",
         "milestoneDate": m_date,
         "milestoneDaysLeft": _compute_milestone_days(m_date, now_ts=now_ts),
         "nextTouchAt": int(row["next_touch_at"] or 0),
         "lastTouchAt": int(row["last_touch_at"] or 0),
-        "stageEnteredAt": int(row["stage_entered_at"] or row["updated_at"] or 0) if "stage_entered_at" in row.keys() else int(row["updated_at"] or 0),
+        "stageEnteredAt": int(row["stage_entered_at"] or row["updated_at"] or 0) if "stage_entered_at" in keys else int(row["updated_at"] or 0),
         "updatedAt": int(row["updated_at"] or 0),
     }
 
@@ -507,7 +575,10 @@ def upsert_crm_contact(
     avatar: str | None = None,
     pool: str | None = None,
     journey_stage: str | None = None,
+    intent_tier: str | None = None,
     tags: list[str] | None = None,
+    manual_tags: list[str] | None = None,
+    ai_tags: list[str] | None = None,
     milestone_text: str | None = None,
     milestone_date: str | None = None,
     next_touch_at: int | None = None,
@@ -527,11 +598,33 @@ def upsert_crm_contact(
             if (journey_stage and journey_stage in VALID_STAGE_IDS)
             else cur_dict.get("journeyStage", "new_icebreak")
         )
-        next_tags = (
-            [str(t).strip() for t in tags if str(t).strip()][:20]
-            if tags is not None
-            else cur_dict.get("tags", [])
+        prev_tier = cur_dict.get("intentTier", "")
+        if intent_tier is not None:
+            clean_tier = str(intent_tier or "").strip()
+            next_tier = clean_tier if clean_tier in VALID_INTENT_TIER_IDS else ""
+        else:
+            next_tier = prev_tier
+
+        # Dual-layer tags: manual tags & AI tags stored separately, merged into tags_json
+        prev_manual = list(cur_dict.get("manualTags", []) or [])
+        prev_ai = list(cur_dict.get("aiTags", []) or [])
+        if manual_tags is not None:
+            next_manual = [str(t).strip() for t in manual_tags if str(t).strip()][:20]
+        elif tags is not None:
+            next_manual = [str(t).strip() for t in tags if str(t).strip()][:20]
+        else:
+            next_manual = prev_manual
+        next_ai = (
+            [str(t).strip() for t in ai_tags if str(t).strip()][:20]
+            if ai_tags is not None
+            else prev_ai
         )
+        merged_tags: list[str] = []
+        for t in [*next_manual, *next_ai]:
+            if t and t not in merged_tags:
+                merged_tags.append(t)
+        next_tags = merged_tags[:24]
+
         next_name = (
             str(display_name).strip()
             if display_name is not None and str(display_name).strip()
@@ -550,15 +643,19 @@ def upsert_crm_contact(
             """
             INSERT INTO crm_contacts (
                 account, username, display_name, avatar, pool, journey_stage,
-                tags_json, milestone_text, milestone_date, next_touch_at, last_touch_at, stage_entered_at, updated_at
+                intent_tier, tags_json, manual_tags_json, ai_tags_json,
+                milestone_text, milestone_date, next_touch_at, last_touch_at, stage_entered_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account, username) DO UPDATE SET
                 display_name=excluded.display_name,
                 avatar=excluded.avatar,
                 pool=excluded.pool,
                 journey_stage=excluded.journey_stage,
+                intent_tier=excluded.intent_tier,
                 tags_json=excluded.tags_json,
+                manual_tags_json=excluded.manual_tags_json,
+                ai_tags_json=excluded.ai_tags_json,
                 milestone_text=excluded.milestone_text,
                 milestone_date=excluded.milestone_date,
                 next_touch_at=excluded.next_touch_at,
@@ -573,7 +670,10 @@ def upsert_crm_contact(
                 next_avatar,
                 next_pool,
                 next_stage,
+                next_tier,
                 json.dumps(next_tags, ensure_ascii=False),
+                json.dumps(next_manual, ensure_ascii=False),
+                json.dumps(next_ai, ensure_ascii=False),
                 next_m_text,
                 next_m_date,
                 next_nt,

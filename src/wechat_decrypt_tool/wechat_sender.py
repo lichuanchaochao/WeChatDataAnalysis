@@ -4,12 +4,15 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,11 @@ from .automation_store import (
 )
 
 IS_WINDOWS = sys.platform == "win32"
+
+# Global desktop send mutex: guarantees strict serial execution of clipboard / keyboard /
+# mouse actions on this machine so concurrent AI replies or manual clicks can never interleave
+# and send A's message to B.
+_DESKTOP_SEND_LOCK = threading.Lock()
 
 CF_UNICODETEXT = 13
 CF_HDROP = 15
@@ -373,6 +381,18 @@ def normalize_ocr(s: str) -> str:
     return "".join((s or "").split()).lower()
 
 
+def normalize_title_exact(s: str) -> str:
+    """Normalize an OCR title line for exact matching:
+    - strip all whitespace & lowercase
+    - strip leading punctuation/noise symbols (not CJK/alnum)
+    - strip trailing group member count suffix like (12) or （12）
+    """
+    t = normalize_ocr(s)
+    t = re.sub(r"^[^0-9a-z\u4e00-\u9fff]+", "", t)
+    t = re.sub(r"[（(]\d+[）)]$", "", t)
+    return t
+
+
 def run_winrt_ocr_lines(image_path: Path, lang: str = "zh-Hans-CN") -> list[dict[str, Any]]:
     img_escaped = str(image_path.resolve()).replace("'", "''")
     ps_script = f"""
@@ -490,18 +510,27 @@ def locate_and_click_search_result(
     x2 = left + int(width * 0.34)
     y2 = top + int(height * 0.68)
     tmp_path = drop_path or (Path(tempfile.gettempdir()) / f"wda_dropdown_{uuid.uuid4().hex[:8]}.png")
-    _grab_bbox(x1, y1, x2, y2, tmp_path, scale=1.0)
-
-    lines = run_winrt_ocr_lines(tmp_path)
+    try:
+        _grab_bbox(x1, y1, x2, y2, tmp_path, scale=1.0)
+        lines = run_winrt_ocr_lines(tmp_path)
+    finally:
+        # Never leave customer-name screenshots behind in %TEMP%
+        if drop_path is None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
     lines.sort(key=lambda item: int(item.get("y") or 0))
 
     section = "unknown"
     valid_sections = {"联系人", "最常使用", "群聊", "功能"}
     stop_sections = {"聊天记录", "公众号", "视频号", "小程序"}
-    needles = [normalize_ocr(expect_title), normalize_ocr(target)]
-    needles = [n for n in needles if n]
+    raw_needles = [normalize_ocr(expect_title), normalize_ocr(target)]
+    needles = [n for n in raw_needles if n]
+    exact_needle_set = {normalize_title_exact(x) for x in (expect_title, target) if normalize_title_exact(x)}
 
-    picked = None
+    # Collect EVERY candidate row in valid local sections (not just the first hit!)
+    candidates: list[dict[str, Any]] = []
     for ln in lines:
         norm = normalize_ocr(str(ln.get("text") or ""))
         if not norm:
@@ -517,11 +546,46 @@ def locate_and_click_search_result(
             continue
         if section in {"network", "stop"}:
             continue
-        if any(n in norm for n in needles):
-            picked = ln
-            break
+        if not any(n in norm for n in needles):
+            continue
+        ln_title = normalize_title_exact(str(ln.get("text") or ""))
+        is_exact = ln_title in exact_needle_set or norm in raw_needles
+        # Deduplicate lines belonging to the same visual row (same y band)
+        y_val = int(ln.get("y") or 0)
+        merged = False
+        for prev in candidates:
+            if abs(int(prev["y"]) - y_val) <= 14:
+                prev["exact"] = bool(prev.get("exact") or is_exact)
+                if norm not in prev.get("variants", []):
+                    prev.setdefault("variants", []).append(norm)
+                merged = True
+                break
+        if not merged:
+            candidates.append({**ln, "exact": is_exact, "variants": [norm]})
 
-    if not picked:
+    exact_candidates = [c for c in candidates if c.get("exact")]
+    if exact_candidates:
+        # If two distinct rows both exactly match the target name, it's ambiguous -> abort
+        if len(exact_candidates) > 1:
+            return {
+                "clicked": False,
+                "ambiguous": True,
+                "reason": "target_ambiguous",
+                "candidates": [c.get("text") for c in exact_candidates],
+                "lines": [l.get("text") for l in lines],
+            }
+        picked = exact_candidates[0]
+    elif len(candidates) == 1:
+        picked = candidates[0]
+    elif len(candidates) > 1:
+        return {
+            "clicked": False,
+            "ambiguous": True,
+            "reason": "target_ambiguous",
+            "candidates": [c.get("text") for c in candidates],
+            "lines": [l.get("text") for l in lines],
+        }
+    else:
         return {"clicked": False, "lines": [l.get("text") for l in lines]}
 
     click_x = x1 + int(picked["x"]) + max(20, int(picked["w"]) // 2)
@@ -549,12 +613,50 @@ def _decode_live_content(raw: Any) -> str:
     return str(raw or "")
 
 
+def get_latest_local_id(account_dir: Path | None, target_username: str) -> int:
+    """Return max local_id for target_username before sending (0 if unavailable)."""
+    if not account_dir or not target_username or not Path(account_dir).exists():
+        return 0
+    try:
+        from . import wcdb_realtime as wr
+
+        conn = wr.WCDB_REALTIME.ensure_connected(Path(account_dir))
+        rows = wr.get_messages(conn.handle, target_username, limit=5, offset=0)
+        best = 0
+        for r in rows or []:
+            try:
+                lid = int(r.get("local_id") or 0)
+                if lid > best:
+                    best = lid
+            except (TypeError, ValueError):
+                continue
+        return best
+    except Exception:
+        return 0
+
+
+def _is_self_sent_row(row: dict[str, Any], self_ids: set[str]) -> bool:
+    """Determine whether a live message row was sent by the current logged-in account."""
+    sender = str(row.get("sender_username") or "").strip()
+    if sender and self_ids:
+        return sender in self_ids
+    # Fallback when sender_username is absent: in WeChat 4.x PC DB real_sender_id==2 is self
+    try:
+        rsid = row.get("real_sender_id")
+        if rsid is not None:
+            return int(rsid) == 2
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
 def poll_local_readback(
     account_dir: Path | None,
     target_username: str,
     needle_text: str,
     since_ts: int,
     *,
+    prev_max_local_id: int = 0,
     has_files: bool = False,
     timeout_sec: float = 6.0,
 ) -> dict[str, Any]:
@@ -570,8 +672,26 @@ def poll_local_readback(
     while time.time() < deadline:
         try:
             conn = wr.WCDB_REALTIME.ensure_connected(Path(account_dir))
-            rows = wr.get_messages(conn.handle, target_username, limit=6, offset=0)
+            self_ids = {
+                x.strip()
+                for x in (
+                    str(getattr(conn, "native_wxid", "") or ""),
+                    str(getattr(conn, "account", "") or ""),
+                    Path(account_dir).name,
+                )
+                if x and x.strip()
+            }
+            rows = wr.get_messages(conn.handle, target_username, limit=8, offset=0)
             for r in rows or []:
+                try:
+                    lid = int(r.get("local_id") or 0)
+                except (TypeError, ValueError):
+                    lid = 0
+                # Strictly exclude any message that existed before we hit Enter
+                if prev_max_local_id and lid <= prev_max_local_id:
+                    continue
+                if not _is_self_sent_row(r, self_ids):
+                    continue
                 ctime = int(r.get("create_time") or 0)
                 if ctime < since_ts - 15:
                     continue
@@ -724,12 +844,13 @@ def _adapter_win_direct_ocr(
     pick_info = locate_and_click_search_result(rect, search_str, expect)
     if not pick_info.get("clicked"):
         send_hotkey(VK_ESCAPE)
+        abort_reason = str(pick_info.get("reason") or "search_result_not_found_in_dropdown")
         return {
             "adapter": "win_direct_ocr",
             "state": "target_mismatch",
             "attempted": False,
             "verified": False,
-            "reason": "search_result_not_found_in_dropdown",
+            "reason": abort_reason,
             "pickInfo": pick_info,
             "window": win.to_dict(),
         }
@@ -737,11 +858,13 @@ def _adapter_win_direct_ocr(
 
     # Title strip OCR verification (hard guard against sending to wrong person)
     ocr_text = ""
+    ocr_lines: list[str] = []
     for _attempt in range(2):
         crop_path = capture_title_strip(rect, merged.get("title_region"))
         try:
             lines = run_winrt_ocr_lines(crop_path)
-            ocr_text = "\n".join(str(x.get("text") or "") for x in lines).strip()
+            ocr_lines = [str(x.get("text") or "") for x in lines]
+            ocr_text = "\n".join(ocr_lines).strip()
         finally:
             try:
                 crop_path.unlink(missing_ok=True)
@@ -750,7 +873,11 @@ def _adapter_win_direct_ocr(
         if ocr_text:
             break
         time.sleep(0.45)
-    if normalize_ocr(expect) not in normalize_ocr(ocr_text):
+    expect_norm = normalize_title_exact(expect)
+    title_matched = any(normalize_title_exact(line) == expect_norm for line in ocr_lines) or (
+        normalize_title_exact(ocr_text) == expect_norm
+    ) if expect_norm else False
+    if not title_matched:
         send_hotkey(VK_ESCAPE)
         return {
             "adapter": "win_direct_ocr",
@@ -759,6 +886,7 @@ def _adapter_win_direct_ocr(
             "verified": False,
             "reason": "title_mismatch_aborted",
             "ocrRaw": ocr_text,
+            "ocrLines": ocr_lines,
             "expectTitle": expect,
             "window": win.to_dict(),
         }
@@ -780,6 +908,8 @@ def _adapter_win_direct_ocr(
         click_screen_point(input_x, input_y)
         time.sleep(0.15)
 
+    # Record the latest local_id BEFORE sending so readback only accepts genuinely new self-sent rows
+    prev_max_local_id = get_latest_local_id(account_dir, target_username)
     sent_ts = int(time.time())
     send_results: list[dict[str, Any]] = []
     if text:
@@ -806,6 +936,7 @@ def _adapter_win_direct_ocr(
         target_username,
         text,
         sent_ts,
+        prev_max_local_id=prev_max_local_id,
         has_files=bool(files),
         timeout_sec=readback_timeout,
     )
@@ -1038,99 +1169,108 @@ def send_via_gateway(
             "adapterResult": item.get("adapterResult") or {},
         }
 
-    # Governor guards (clipboard_only never touches WeChat so it bypasses governor)
-    if adapter != "clipboard_only":
-        gov = check_governor(
-            acc,
-            target_username,
-            cfg,
-            manual=manual,
-            bypass_quiet=bypass_quiet,
-            account_dir=account_dir,
-            exclude_operation_id=op_id,
-            root=root,
-        )
-        if not gov.get("allowed"):
-            updated = update_outbox_state(
-                op_id,
-                "skipped",
-                adapter_result={"adapter": adapter, "state": "skipped", "reason": gov.get("reason"), "code": gov.get("code")},
-                error=str(gov.get("reason") or gov.get("code") or "governor_blocked"),
+    # Serialize ALL desktop clipboard/keyboard/mouse operations (and governor check + state
+    # update) under a single module-level mutex so concurrent AI replies / manual clicks /
+    # journey tasks can never interleave and send A's message to B.
+    lock_ctx = _DESKTOP_SEND_LOCK if adapter in {"clipboard_only", "win_direct_ocr"} else nullcontext()
+    with lock_ctx:
+        # Governor guards (clipboard_only never touches WeChat so it bypasses governor)
+        if adapter != "clipboard_only":
+            gov = check_governor(
+                acc,
+                target_username,
+                cfg,
+                manual=manual,
+                bypass_quiet=bypass_quiet,
+                account_dir=account_dir,
+                exclude_operation_id=op_id,
                 root=root,
             )
-            return {
-                "ok": False,
-                "status": "skipped",
-                "code": gov.get("code") or "governor_blocked",
-                "message": gov.get("reason") or "被防风控总控台拦截",
-                "allowed": False,
-                "governor": gov,
-                "item": updated,
+            if not gov.get("allowed"):
+                updated = update_outbox_state(
+                    op_id,
+                    "skipped",
+                    adapter_result={"adapter": adapter, "state": "skipped", "reason": gov.get("reason"), "code": gov.get("code")},
+                    error=str(gov.get("reason") or gov.get("code") or "governor_blocked"),
+                    root=root,
+                )
+                return {
+                    "ok": False,
+                    "status": "skipped",
+                    "code": gov.get("code") or "governor_blocked",
+                    "message": gov.get("reason") or "被防风控总控台拦截",
+                    "allowed": False,
+                    "waitSeconds": float(gov.get("waitSeconds") or 0.0),
+                    "intervalRange": gov.get("intervalRange"),
+                    "governor": gov,
+                    "item": updated,
+                }
+
+        # Mark dispatched right before invoking adapter (so crash mid-flight -> outcome_unknown on recovery)
+        if adapter != "clipboard_only":
+            update_outbox_state(op_id, "dispatched", root=root)
+
+        final_wait_idle = (not manual) if wait_idle is None else bool(wait_idle)
+        try:
+            if adapter == "clipboard_only":
+                res = _adapter_clipboard_only(text=text, files=files)
+            elif adapter == "win_direct_ocr":
+                res = _adapter_win_direct_ocr(
+                    account=acc,
+                    account_dir=account_dir,
+                    target_username=target_username,
+                    search_key=search_key,
+                    expect_title=expect_title,
+                    text=text,
+                    files=files,
+                    cfg=cfg,
+                    wait_idle=final_wait_idle,
+                )
+            else:
+                res = _adapter_wecom_api(
+                    operation_id=op_id,
+                    target_username=target_username,
+                    text=text,
+                    files=files,
+                    cfg=cfg,
+                )
+        except Exception as exc:
+            res = {
+                "adapter": adapter,
+                "state": "outcome_unknown" if adapter != "clipboard_only" else "failed",
+                "attempted": adapter != "clipboard_only",
+                "verified": False,
+                "reason": f"adapter_exception:{exc}",
             }
 
-    # Mark dispatched right before invoking adapter (so crash mid-flight -> outcome_unknown on recovery)
-    if adapter != "clipboard_only":
-        update_outbox_state(op_id, "dispatched", root=root)
-
-    final_wait_idle = (not manual) if wait_idle is None else bool(wait_idle)
-    try:
-        if adapter == "clipboard_only":
-            res = _adapter_clipboard_only(text=text, files=files)
-        elif adapter == "win_direct_ocr":
-            res = _adapter_win_direct_ocr(
-                account=acc,
-                account_dir=account_dir,
-                target_username=target_username,
-                search_key=search_key,
-                expect_title=expect_title,
-                text=text,
-                files=files,
-                cfg=cfg,
-                wait_idle=final_wait_idle,
-            )
-        else:
-            res = _adapter_wecom_api(
-                operation_id=op_id,
-                target_username=target_username,
-                text=text,
-                files=files,
-                cfg=cfg,
-            )
-    except Exception as exc:
-        res = {
-            "adapter": adapter,
-            "state": "outcome_unknown" if adapter != "clipboard_only" else "failed",
-            "attempted": adapter != "clipboard_only",
-            "verified": False,
-            "reason": f"adapter_exception:{exc}",
-        }
-
-    state = str(res.get("state") or "failed")
-    readback_id = 0
-    if isinstance(res.get("readback"), dict):
-        try:
-            readback_id = int(res["readback"].get("localId") or 0)
-        except (TypeError, ValueError):
-            readback_id = 0
-    updated = update_outbox_state(
-        op_id,
-        state,
-        adapter_result=res,
-        readback_msg_id=readback_id,
-        error=str(res.get("reason") or ""),
-        root=root,
-    )
-
-    if adapter != "clipboard_only":
-        succeeded = state in {"accepted", "outcome_unknown"} and bool(res.get("attempted", True))
-        record_send_outcome(
-            acc,
-            state_name=state,
-            succeeded=succeeded,
-            reason=str(res.get("reason") or ""),
-            cfg=cfg,
+        state = str(res.get("state") or "failed")
+        readback_id = 0
+        if isinstance(res.get("readback"), dict):
+            try:
+                readback_id = int(res["readback"].get("localId") or 0)
+            except (TypeError, ValueError):
+                readback_id = 0
+        updated = update_outbox_state(
+            op_id,
+            state,
+            adapter_result=res,
+            readback_msg_id=readback_id,
+            error=str(res.get("reason") or ""),
             root=root,
         )
+
+        if adapter != "clipboard_only":
+            # Only genuine accepted sends reset consecutive failures; outcome_unknown counts
+            # as an anomaly toward the circuit breaker.
+            succeeded = state == "accepted" and bool(res.get("attempted", True))
+            record_send_outcome(
+                acc,
+                state_name=state,
+                succeeded=succeeded,
+                reason=str(res.get("reason") or ""),
+                cfg=cfg,
+                root=root,
+            )
 
     ok = state in {"accepted", "clipboard_ready"}
     msg_map = {

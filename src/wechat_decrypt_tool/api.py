@@ -402,6 +402,12 @@ async def _startup_background_jobs() -> None:
             "[sns.incremental-sync] status=error phase=service-start error_type=%s",
             type(exc).__name__,
         )
+    try:
+        from .auto_reply_service import AUTO_REPLY_SERVICE
+
+        AUTO_REPLY_SERVICE.start()
+    except Exception:
+        logger.exception("Failed to start auto-reply service")
 
 
 @app.on_event("shutdown")
@@ -414,6 +420,12 @@ async def _shutdown_wcdb_realtime() -> None:
         pass
     try:
         SNS_REALTIME_AUTOSYNC.stop()
+    except Exception:
+        pass
+    try:
+        from .auto_reply_service import AUTO_REPLY_SERVICE
+
+        await AUTO_REPLY_SERVICE.stop()
     except Exception:
         pass
     try:

@@ -16,6 +16,7 @@ from ..copilot_store import list_promises
 from ..crm_store import (
     CUSTOMER_POOLS,
     DEFAULT_CLASSIFY_PROMPT,
+    INTENT_TIERS,
     JOURNEY_STAGES,
     MEMORY_CATEGORIES,
     REJECT_REASONS,
@@ -55,6 +56,15 @@ from ..crm_store import (
     upsert_crm_contact,
 )
 from ..persona_store import extract_json_object, list_subjects
+from ..tag_store import (
+    apply_ai_tag_update,
+    apply_manual_tag_update,
+    get_tag_locks,
+    list_intent_tiers,
+    list_tag_audit,
+    set_tag_lock,
+)
+from ..auto_tag_service import auto_tag_contact
 from .ai import local_only
 from .ai_copilot import _list_recent_sessions_for_copilot
 
@@ -67,11 +77,29 @@ class UpsertCrmContactRequest(BaseModel):
     avatar: Optional[str] = None
     pool: Optional[str] = None
     journey_stage: Optional[str] = None
+    intent_tier: Optional[str] = None
     tags: Optional[list[str]] = None
     milestone_text: Optional[str] = None
     milestone_date: Optional[str] = None
     next_touch_at: Optional[int] = None
     last_touch_at: Optional[int] = None
+
+
+class ManualTagUpdateRequest(BaseModel):
+    account: Optional[str] = None
+    display_name: str = ""
+    intent_tier: Optional[str] = None
+    journey_stage: Optional[str] = None
+    pool: Optional[str] = None
+    manual_tags: Optional[list[str]] = None
+    note: str = ""
+    lock_changed: bool = False
+
+
+class TagLockRequest(BaseModel):
+    account: Optional[str] = None
+    field: str
+    locked: bool = True
 
 
 class BatchPoolRequest(BaseModel):
@@ -442,6 +470,7 @@ def api_get_crm_workspace(account: Optional[str] = None):
         "account": acc,
         "pools": CUSTOMER_POOLS,
         "stages": JOURNEY_STAGES,
+        "intentTiers": list_intent_tiers(),
         "memoryCategories": MEMORY_CATEGORIES,
         "rejectReasons": REJECT_REASONS,
         "poolCounts": pool_counts,
@@ -483,6 +512,7 @@ def api_upsert_crm_contact(username: str, req: UpsertCrmContactRequest):
         avatar=req.avatar,
         pool=req.pool,
         journey_stage=req.journey_stage,
+        intent_tier=req.intent_tier,
         tags=req.tags,
         milestone_text=req.milestone_text,
         milestone_date=req.milestone_date,
@@ -751,18 +781,128 @@ async def api_ai_classify_contact(username: str, req: AiClassifyRequest):
     except Exception as exc:
         raise HTTPException(400, f"AI 分层失败，请先在「设置 → AI 服务」配置可用模型：{exc}") from exc
 
-    saved = upsert_crm_contact(
+    suggestion = {
+        "pool": str(parsed.get("pool") or ""),
+        "journey_stage": str(parsed.get("journeyStage") or parsed.get("journey_stage") or ""),
+        "intent_tier": str(parsed.get("intent_tier") or parsed.get("intentTier") or ""),
+        "add_tags": parsed.get("add_tags") if isinstance(parsed.get("add_tags"), list) else None,
+        "remove_tags": parsed.get("remove_tags") if isinstance(parsed.get("remove_tags"), list) else None,
+        "tags": parsed.get("tags") if isinstance(parsed.get("tags"), list) else None,
+        "reason": str(parsed.get("reason") or "").strip(),
+        "evidence_quote": str(parsed.get("evidence_quote") or parsed.get("evidenceQuote") or "").strip(),
+        "confidence": str(parsed.get("confidence") or "medium").strip(),
+    }
+    # Remove None delta keys so legacy 'tags' full-list path works correctly
+    if suggestion["add_tags"] is None:
+        suggestion.pop("add_tags", None)
+    if suggestion["remove_tags"] is None:
+        suggestion.pop("remove_tags", None)
+    if suggestion["tags"] is None:
+        suggestion.pop("tags", None)
+    applied = apply_ai_tag_update(
         acc,
         username,
+        suggestion,
         display_name=req.display_name or username,
         avatar=req.avatar or "",
-        pool=str(parsed.get("pool") or "nurture"),
-        journey_stage=str(parsed.get("journeyStage") or "new_icebreak"),
-        tags=[str(t).strip() for t in (parsed.get("tags") or []) if str(t).strip()][:8],
-        milestone_text=str(parsed.get("milestoneText") or "").strip(),
-        milestone_date=str(parsed.get("milestoneDate") or "").strip()[:10],
+        source="ai",
+        reason=suggestion.get("reason") or "",
+        evidence_quote=suggestion.get("evidence_quote") or "",
+        confidence=suggestion.get("confidence") or "",
     )
-    return {"status": "success", "contact": saved, "reason": str(parsed.get("reason") or "").strip()}
+    saved = applied["contact"]
+    milestone_text = str(parsed.get("milestoneText") or "").strip()
+    milestone_date = str(parsed.get("milestoneDate") or "").strip()[:10]
+    if milestone_text or milestone_date:
+        saved = upsert_crm_contact(
+            acc,
+            username,
+            display_name=saved.get("displayName") or req.display_name or username,
+            milestone_text=milestone_text,
+            milestone_date=milestone_date,
+        )
+    _invalidate_nba_cache(acc)
+    return {
+        "status": "success",
+        "contact": saved,
+        "reason": str(parsed.get("reason") or "").strip(),
+        "applied": applied["applied"],
+        "changes": applied["changes"],
+        "skipped": applied["skipped"],
+        "audits": applied["audits"],
+    }
+
+
+@router.post("/contacts/{username}/ai-auto-tag", summary="AI 对话静默自动分层打标（双层标签 + 人工锁定保护 + 审计日志）")
+async def api_ai_auto_tag_contact(username: str, req: AiClassifyRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        res = await asyncio.to_thread(
+            auto_tag_contact,
+            acc,
+            username,
+            display_name=req.display_name or username,
+            avatar=req.avatar or "",
+            profile_id=req.profile_id,
+            model_id=req.model_id,
+        )
+    except ProviderFailure as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(400, f"AI 自动分层打标失败，请先检查 AI 模型设置：{exc}") from exc
+    _invalidate_nba_cache(acc)
+    return {"status": "success", **res}
+
+
+@router.put("/contacts/{username}/manual-tags", summary="人工修改本地意向分层/标签（可自动锁定并从 AI 覆盖中保护）")
+def api_manual_tag_update(username: str, req: ManualTagUpdateRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        res = apply_manual_tag_update(
+            acc,
+            username,
+            display_name=req.display_name or "",
+            intent_tier=req.intent_tier,
+            journey_stage=req.journey_stage,
+            pool=req.pool,
+            manual_tags=req.manual_tags,
+            note=req.note or "人工修改",
+            lock_changed=bool(req.lock_changed),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    _invalidate_nba_cache(acc)
+    return {"status": "success", **res}
+
+
+@router.get("/contacts/{username}/tag-locks", summary="读取联系人人工锁定字段与锁定标签")
+def api_get_tag_locks(username: str, account: Optional[str] = None):
+    acc = _resolve_account_dir(account).name
+    return {"status": "success", "account": acc, "username": username, "locks": get_tag_locks(acc, username)}
+
+
+@router.put("/contacts/{username}/tag-locks", summary="设置/解除人工锁定字段或标签（防止 AI 自动覆盖）")
+def api_set_tag_lock(username: str, req: TagLockRequest):
+    acc = _resolve_account_dir(req.account).name
+    try:
+        locks = set_tag_lock(acc, username, req.field, bool(req.locked))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"status": "success", "account": acc, "username": username, "locks": locks}
+
+
+@router.get("/tag-audit", summary="查询 AI/人工标签与分层变更审计日志")
+def api_list_tag_audit(
+    account: Optional[str] = None,
+    username: str = "",
+    limit: int = Query(80, ge=1, le=300),
+    offset: int = Query(0, ge=0),
+):
+    acc = _resolve_account_dir(account).name
+    data = list_tag_audit(acc, username=username.strip(), limit=limit, offset=offset)
+    return {"status": "success", "account": acc, **data}
 
 
 @router.post("/contacts/{username}/icebreaker", summary="「四零件记忆破冰」生成器（带代码级禁句拦截与已确认记忆引用）")

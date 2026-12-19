@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .app_paths import get_output_dir
 
@@ -63,12 +65,33 @@ def _db_path(root: Path | None = None) -> Path:
     return path
 
 
-def _connect(root: Path | None = None) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(_db_path(root)), timeout=15.0)
+_DB_INIT_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[str] = set()
+
+
+@contextmanager
+def _connect(root: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Thread-safe SQLite connection context manager that closes after use and only
+    runs WAL/schema initialization once per database file (avoids WAL lock storms)."""
+    path = _db_path(root)
+    key = str(path.resolve())
+    conn = sqlite3.connect(str(path), timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    _ensure_schema(conn)
-    return conn
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+        if key not in _INITIALIZED_DB_PATHS or not path.exists():
+            with _DB_INIT_LOCK:
+                if key not in _INITIALIZED_DB_PATHS or not path.exists():
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    _ensure_schema(conn)
+                    conn.commit()
+                    _INITIALIZED_DB_PATHS.add(key)
+        yield conn
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
@@ -152,6 +175,79 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             first_baseline_at INTEGER NOT NULL DEFAULT 0,
             last_refreshed_at INTEGER NOT NULL DEFAULT 0
         );
+
+        CREATE TABLE IF NOT EXISTS auto_reply_config (
+            account TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            quiet_seconds REAL NOT NULL DEFAULT 8.0,
+            countdown_seconds REAL NOT NULL DEFAULT 20.0,
+            delay_min_seconds REAL NOT NULL DEFAULT 5.0,
+            delay_max_seconds REAL NOT NULL DEFAULT 20.0,
+            human_delay_enabled INTEGER NOT NULL DEFAULT 1,
+            default_mode TEXT NOT NULL DEFAULT 'draft',
+            tier_mode_map_json TEXT NOT NULL DEFAULT '{}',
+            include_groups INTEGER NOT NULL DEFAULT 0,
+            auto_tag_enabled INTEGER NOT NULL DEFAULT 0,
+            auto_tag_quiet_seconds REAL NOT NULL DEFAULT 60.0,
+            updated_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS auto_reply_contacts (
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            mode TEXT NOT NULL DEFAULT 'inherit',
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account, username)
+        );
+
+        CREATE TABLE IF NOT EXISTS auto_reply_takeovers (
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (account, username)
+        );
+
+        CREATE TABLE IF NOT EXISTS auto_reply_state (
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            last_local_id INTEGER NOT NULL DEFAULT 0,
+            pending_texts_json TEXT NOT NULL DEFAULT '[]',
+            pending_first_at REAL NOT NULL DEFAULT 0,
+            pending_updated_at REAL NOT NULL DEFAULT 0,
+            pending_msg_key TEXT NOT NULL DEFAULT '',
+            pending_local_id INTEGER NOT NULL DEFAULT 0,
+            last_tag_local_id INTEGER NOT NULL DEFAULT 0,
+            last_tag_at REAL NOT NULL DEFAULT 0,
+            last_incoming_at REAL NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (account, username)
+        );
+
+        CREATE TABLE IF NOT EXISTS auto_reply_events (
+            id TEXT PRIMARY KEY,
+            account TEXT NOT NULL,
+            username TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            message_key TEXT NOT NULL,
+            incoming_text TEXT NOT NULL DEFAULT '',
+            draft_text TEXT NOT NULL DEFAULT '',
+            bubbles_json TEXT NOT NULL DEFAULT '[]',
+            mode TEXT NOT NULL DEFAULT 'draft',
+            status TEXT NOT NULL DEFAULT 'pending_approval',
+            redline_json TEXT NOT NULL DEFAULT 'null',
+            reason TEXT NOT NULL DEFAULT '',
+            operation_id TEXT NOT NULL DEFAULT '',
+            scheduled_at REAL NOT NULL DEFAULT 0,
+            sent_at REAL NOT NULL DEFAULT 0,
+            created_at REAL NOT NULL DEFAULT 0,
+            updated_at REAL NOT NULL DEFAULT 0,
+            UNIQUE(account, username, message_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_reply_events_account_status
+            ON auto_reply_events(account, status, created_at DESC);
         """
     )
 
@@ -874,6 +970,555 @@ def _build_insights_response(
         "firstBaselineAt": first_baseline_at,
         "lastRefreshedAt": last_refreshed_at,
     }
+
+
+DEFAULT_AUTO_REPLY_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "quiet_seconds": 8.0,
+    "countdown_seconds": 20.0,
+    "delay_min_seconds": 5.0,
+    "delay_max_seconds": 20.0,
+    "human_delay_enabled": True,
+    "default_mode": "draft",
+    "tier_mode_map": {
+        "A_high": "draft",
+        "B_following": "countdown",
+        "C_observing": "draft",
+        "won": "draft",
+        "invalid": "off",
+        "default": "draft",
+    },
+    "include_groups": False,
+    "auto_tag_enabled": False,
+    "auto_tag_quiet_seconds": 60.0,
+}
+
+AUTO_REPLY_MODES = {"off", "draft", "countdown", "auto"}
+AUTO_REPLY_EVENT_STATUSES = {
+    "pending_approval",
+    "countdown",
+    "auto_queued",
+    "sending",
+    "sent",
+    "outcome_unknown",
+    "blocked_redline",
+    "human_takeover",
+    "rejected",
+    "cancelled",
+    "skipped",
+    "failed",
+}
+
+
+def _sanitize_auto_reply_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = dict(DEFAULT_AUTO_REPLY_CONFIG)
+    cfg["tier_mode_map"] = dict(DEFAULT_AUTO_REPLY_CONFIG["tier_mode_map"])
+    if not isinstance(raw, dict):
+        return cfg
+    for k, v in raw.items():
+        if k not in DEFAULT_AUTO_REPLY_CONFIG:
+            continue
+        if k == "tier_mode_map" and isinstance(v, dict):
+            tmap = dict(DEFAULT_AUTO_REPLY_CONFIG["tier_mode_map"])
+            for tk, tv in v.items():
+                m = str(tv or "").strip()
+                if tk in {"A_high", "B_following", "C_observing", "won", "invalid", "default"} and m in AUTO_REPLY_MODES:
+                    tmap[tk] = m
+            cfg["tier_mode_map"] = tmap
+            continue
+        if k == "default_mode":
+            m = str(v or "").strip()
+            cfg[k] = m if m in AUTO_REPLY_MODES and m != "off" else "draft"
+        elif isinstance(DEFAULT_AUTO_REPLY_CONFIG[k], bool):
+            cfg[k] = bool(v)
+        elif isinstance(DEFAULT_AUTO_REPLY_CONFIG[k], (int, float)):
+            try:
+                num = float(v)
+                cfg[k] = max(0.0, round(num, 2))
+            except (TypeError, ValueError):
+                pass
+    if cfg["delay_max_seconds"] < cfg["delay_min_seconds"]:
+        cfg["delay_max_seconds"] = cfg["delay_min_seconds"]
+    cfg["countdown_seconds"] = max(5.0, min(120.0, float(cfg["countdown_seconds"] or 20.0)))
+    cfg["quiet_seconds"] = max(0.0, min(60.0, float(cfg["quiet_seconds"] or 8.0)))
+    return cfg
+
+
+def get_auto_reply_config(account: str, root: Path | None = None) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    with _connect(root) as conn:
+        row = conn.execute("SELECT * FROM auto_reply_config WHERE account=?", (acc,)).fetchone()
+    if not row:
+        return _sanitize_auto_reply_config({})
+    raw = {
+        "enabled": bool(row["enabled"]),
+        "quiet_seconds": float(row["quiet_seconds"] or 0.0),
+        "countdown_seconds": float(row["countdown_seconds"] or 0.0),
+        "delay_min_seconds": float(row["delay_min_seconds"] or 0.0),
+        "delay_max_seconds": float(row["delay_max_seconds"] or 0.0),
+        "human_delay_enabled": bool(row["human_delay_enabled"]),
+        "default_mode": str(row["default_mode"] or "draft"),
+        "include_groups": bool(row["include_groups"]),
+        "auto_tag_enabled": bool(row["auto_tag_enabled"]),
+        "auto_tag_quiet_seconds": float(row["auto_tag_quiet_seconds"] or 0.0),
+    }
+    try:
+        raw["tier_mode_map"] = json.loads(row["tier_mode_map_json"] or "{}")
+    except Exception:
+        raw["tier_mode_map"] = {}
+    return _sanitize_auto_reply_config(raw)
+
+
+def save_auto_reply_config(
+    account: str, patch: dict[str, Any], root: Path | None = None
+) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    cur = get_auto_reply_config(acc, root=root)
+    merged = dict(cur)
+    if isinstance(patch, dict):
+        for k, v in patch.items():
+            if k in DEFAULT_AUTO_REPLY_CONFIG and v is not None:
+                if k == "tier_mode_map" and isinstance(v, dict):
+                    tm = dict(cur.get("tier_mode_map") or {})
+                    tm.update(v)
+                    merged[k] = tm
+                else:
+                    merged[k] = v
+    cfg = _sanitize_auto_reply_config(merged)
+    now = int(time.time())
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO auto_reply_config(
+                account, enabled, quiet_seconds, countdown_seconds, delay_min_seconds, delay_max_seconds,
+                human_delay_enabled, default_mode, tier_mode_map_json, include_groups,
+                auto_tag_enabled, auto_tag_quiet_seconds, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account) DO UPDATE SET
+                enabled=excluded.enabled,
+                quiet_seconds=excluded.quiet_seconds,
+                countdown_seconds=excluded.countdown_seconds,
+                delay_min_seconds=excluded.delay_min_seconds,
+                delay_max_seconds=excluded.delay_max_seconds,
+                human_delay_enabled=excluded.human_delay_enabled,
+                default_mode=excluded.default_mode,
+                tier_mode_map_json=excluded.tier_mode_map_json,
+                include_groups=excluded.include_groups,
+                auto_tag_enabled=excluded.auto_tag_enabled,
+                auto_tag_quiet_seconds=excluded.auto_tag_quiet_seconds,
+                updated_at=excluded.updated_at
+            """,
+            (
+                acc,
+                1 if cfg["enabled"] else 0,
+                float(cfg["quiet_seconds"]),
+                float(cfg["countdown_seconds"]),
+                float(cfg["delay_min_seconds"]),
+                float(cfg["delay_max_seconds"]),
+                1 if cfg["human_delay_enabled"] else 0,
+                str(cfg["default_mode"]),
+                json.dumps(cfg["tier_mode_map"], ensure_ascii=False),
+                1 if cfg["include_groups"] else 0,
+                1 if cfg["auto_tag_enabled"] else 0,
+                float(cfg["auto_tag_quiet_seconds"]),
+                now,
+            ),
+        )
+        conn.commit()
+    return get_auto_reply_config(acc, root=root)
+
+
+def list_enabled_auto_reply_accounts(root: Path | None = None) -> list[str]:
+    with _connect(root) as conn:
+        rows = conn.execute("SELECT account FROM auto_reply_config WHERE enabled=1").fetchall()
+    return [str(r["account"]) for r in rows if str(r["account"] or "").strip()]
+
+
+def list_auto_reply_contact_settings(account: str, root: Path | None = None) -> dict[str, dict[str, Any]]:
+    with _connect(root) as conn:
+        rows = conn.execute(
+            "SELECT username, enabled, mode FROM auto_reply_contacts WHERE account=?",
+            (str(account or "").strip(),),
+        ).fetchall()
+    return {
+        str(r["username"]): {"enabled": bool(r["enabled"]), "mode": str(r["mode"] or "inherit")}
+        for r in rows
+    }
+
+
+def set_auto_reply_contact_setting(
+    account: str,
+    username: str,
+    *,
+    enabled: bool | None = None,
+    mode: str | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    if not acc or not uname:
+        raise ValueError("缺少 account 或 username")
+    now = int(time.time())
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT enabled, mode FROM auto_reply_contacts WHERE account=? AND username=?",
+            (acc, uname),
+        ).fetchone()
+        cur_enabled = bool(row["enabled"]) if row else True
+        cur_mode = str(row["mode"] or "inherit") if row else "inherit"
+        next_enabled = cur_enabled if enabled is None else bool(enabled)
+        next_mode = cur_mode
+        if mode is not None:
+            m = str(mode or "").strip()
+            next_mode = m if m in (AUTO_REPLY_MODES | {"inherit"}) else "inherit"
+        conn.execute(
+            """
+            INSERT INTO auto_reply_contacts(account, username, enabled, mode, updated_at)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(account, username) DO UPDATE SET
+                enabled=excluded.enabled, mode=excluded.mode, updated_at=excluded.updated_at
+            """,
+            (acc, uname, 1 if next_enabled else 0, next_mode, now),
+        )
+        conn.commit()
+    return {"account": acc, "username": uname, "enabled": next_enabled, "mode": next_mode}
+
+
+def list_auto_reply_takeovers(account: str, root: Path | None = None) -> list[dict[str, Any]]:
+    with _connect(root) as conn:
+        rows = conn.execute(
+            "SELECT * FROM auto_reply_takeovers WHERE account=? ORDER BY created_at DESC",
+            (str(account or "").strip(),),
+        ).fetchall()
+    return [
+        {
+            "username": r["username"],
+            "reason": r["reason"],
+            "source": r["source"],
+            "createdAt": int(r["created_at"] or 0),
+        }
+        for r in rows
+    ]
+
+
+def add_auto_reply_takeover(
+    account: str, username: str, reason: str, *, source: str = "auto_reply", root: Path | None = None
+) -> None:
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    if not acc or not uname:
+        return
+    now = int(time.time())
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO auto_reply_takeovers(account, username, reason, source, created_at)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(account, username) DO UPDATE SET reason=excluded.reason, source=excluded.source, created_at=excluded.created_at
+            """,
+            (acc, uname, str(reason or "")[:240], str(source or "auto_reply"), now),
+        )
+        conn.commit()
+
+
+def clear_auto_reply_takeover(account: str, username: str, root: Path | None = None) -> bool:
+    with _connect(root) as conn:
+        cur = conn.execute(
+            "DELETE FROM auto_reply_takeovers WHERE account=? AND username=?",
+            (str(account or "").strip(), str(username or "").strip()),
+        )
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def get_auto_reply_state(account: str, username: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute(
+            "SELECT * FROM auto_reply_state WHERE account=? AND username=?",
+            (str(account or "").strip(), str(username or "").strip()),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        texts = json.loads(row["pending_texts_json"] or "[]")
+        if not isinstance(texts, list):
+            texts = []
+    except Exception:
+        texts = []
+    return {
+        "account": row["account"],
+        "username": row["username"],
+        "lastLocalId": int(row["last_local_id"] or 0),
+        "pendingTexts": texts,
+        "pendingFirstAt": float(row["pending_first_at"] or 0.0),
+        "pendingUpdatedAt": float(row["pending_updated_at"] or 0.0),
+        "pendingMsgKey": str(row["pending_msg_key"] or ""),
+        "pendingLocalId": int(row["pending_local_id"] or 0),
+        "lastTagLocalId": int(row["last_tag_local_id"] or 0),
+        "lastTagAt": float(row["last_tag_at"] or 0.0),
+        "lastIncomingAt": float(row["last_incoming_at"] or 0.0),
+        "updatedAt": int(row["updated_at"] or 0),
+    }
+
+
+def upsert_auto_reply_state(
+    account: str, username: str, *, root: Path | None = None, **fields: Any
+) -> dict[str, Any]:
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    now = int(time.time())
+    cur = get_auto_reply_state(acc, uname, root=root) or {
+        "lastLocalId": 0,
+        "pendingTexts": [],
+        "pendingFirstAt": 0.0,
+        "pendingUpdatedAt": 0.0,
+        "pendingMsgKey": "",
+        "pendingLocalId": 0,
+        "lastTagLocalId": 0,
+        "lastTagAt": 0.0,
+        "lastIncomingAt": 0.0,
+    }
+    cur.update(fields)
+    with _connect(root) as conn:
+        conn.execute(
+            """
+            INSERT INTO auto_reply_state(
+                account, username, last_local_id, pending_texts_json, pending_first_at,
+                pending_updated_at, pending_msg_key, pending_local_id, last_tag_local_id, last_tag_at,
+                last_incoming_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(account, username) DO UPDATE SET
+                last_local_id=excluded.last_local_id,
+                pending_texts_json=excluded.pending_texts_json,
+                pending_first_at=excluded.pending_first_at,
+                pending_updated_at=excluded.pending_updated_at,
+                pending_msg_key=excluded.pending_msg_key,
+                pending_local_id=excluded.pending_local_id,
+                last_tag_local_id=excluded.last_tag_local_id,
+                last_tag_at=excluded.last_tag_at,
+                last_incoming_at=excluded.last_incoming_at,
+                updated_at=excluded.updated_at
+            """,
+            (
+                acc,
+                uname,
+                int(cur.get("lastLocalId") or 0),
+                json.dumps(list(cur.get("pendingTexts") or []), ensure_ascii=False),
+                float(cur.get("pendingFirstAt") or 0.0),
+                float(cur.get("pendingUpdatedAt") or 0.0),
+                str(cur.get("pendingMsgKey") or ""),
+                int(cur.get("pendingLocalId") or 0),
+                int(cur.get("lastTagLocalId") or 0),
+                float(cur.get("lastTagAt") or 0.0),
+                float(cur.get("lastIncomingAt") or 0.0),
+                now,
+            ),
+        )
+        conn.commit()
+    return get_auto_reply_state(acc, uname, root=root) or cur
+
+
+def _row_to_auto_reply_event(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        bubbles = json.loads(row["bubbles_json"] or "[]")
+        if not isinstance(bubbles, list):
+            bubbles = []
+    except Exception:
+        bubbles = []
+    try:
+        redline = json.loads(row["redline_json"] or "null")
+    except Exception:
+        redline = None
+    return {
+        "id": row["id"],
+        "account": row["account"],
+        "username": row["username"],
+        "displayName": row["display_name"],
+        "messageKey": row["message_key"],
+        "incomingText": row["incoming_text"],
+        "draftText": row["draft_text"],
+        "bubbles": bubbles,
+        "mode": row["mode"],
+        "status": row["status"],
+        "redline": redline,
+        "reason": row["reason"],
+        "operationId": row["operation_id"],
+        "scheduledAt": float(row["scheduled_at"] or 0.0),
+        "sentAt": float(row["sent_at"] or 0.0),
+        "createdAt": float(row["created_at"] or 0.0),
+        "updatedAt": float(row["updated_at"] or 0.0),
+    }
+
+
+def create_auto_reply_event(
+    *,
+    account: str,
+    username: str,
+    display_name: str,
+    message_key: str,
+    incoming_text: str,
+    draft_text: str = "",
+    bubbles: list[str] | None = None,
+    mode: str = "draft",
+    status: str = "pending_approval",
+    redline: Any = None,
+    reason: str = "",
+    scheduled_at: float = 0.0,
+    operation_id: str = "",
+    created_at: float | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    eid = uuid.uuid4().hex
+    now = float(created_at if created_at is not None else time.time())
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    with _connect(root) as conn:
+        existing = conn.execute(
+            "SELECT * FROM auto_reply_events WHERE account=? AND username=? AND message_key=?",
+            (acc, uname, str(message_key)),
+        ).fetchone()
+        if existing:
+            return _row_to_auto_reply_event(existing)
+        conn.execute(
+            """
+            INSERT INTO auto_reply_events(
+                id, account, username, display_name, message_key, incoming_text,
+                draft_text, bubbles_json, mode, status, redline_json, reason,
+                operation_id, scheduled_at, sent_at, created_at, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            """,
+            (
+                eid,
+                acc,
+                uname,
+                str(display_name or uname),
+                str(message_key or ""),
+                str(incoming_text or "")[:2000],
+                str(draft_text or "")[:2000],
+                json.dumps(list(bubbles or []), ensure_ascii=False),
+                str(mode or "draft"),
+                str(status or "pending_approval"),
+                json.dumps(redline, ensure_ascii=False),
+                str(reason or "")[:500],
+                str(operation_id or f"ar-{eid}"),
+                float(scheduled_at or 0.0),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM auto_reply_events WHERE id=?", (eid,)).fetchone()
+    return _row_to_auto_reply_event(row)
+
+
+def get_auto_reply_event(event_id: str, root: Path | None = None) -> dict[str, Any] | None:
+    with _connect(root) as conn:
+        row = conn.execute("SELECT * FROM auto_reply_events WHERE id=?", (str(event_id),)).fetchone()
+    return _row_to_auto_reply_event(row) if row else None
+
+
+def update_auto_reply_event(event_id: str, *, root: Path | None = None, **fields: Any) -> dict[str, Any] | None:
+    mapping = {
+        "draftText": "draft_text",
+        "bubbles": "bubbles_json",
+        "status": "status",
+        "reason": "reason",
+        "scheduledAt": "scheduled_at",
+        "sentAt": "sent_at",
+        "operationId": "operation_id",
+        "displayName": "display_name",
+        "redline": "redline_json",
+        "incomingText": "incoming_text",
+    }
+    sets = ["updated_at=?"]
+    params: list[Any] = [float(time.time())]
+    for k, v in fields.items():
+        col = mapping.get(k)
+        if not col:
+            continue
+        if k in {"bubbles", "redline"}:
+            v = json.dumps(v, ensure_ascii=False)
+        sets.append(f"{col}=?")
+        params.append(v)
+    params.append(str(event_id))
+    with _connect(root) as conn:
+        conn.execute(f"UPDATE auto_reply_events SET {', '.join(sets)} WHERE id=?", params)
+        conn.commit()
+    return get_auto_reply_event(event_id, root=root)
+
+
+def list_auto_reply_events(
+    account: str | None = None,
+    *,
+    status: str = "",
+    limit: int = 100,
+    offset: int = 0,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    lim = max(1, min(300, int(limit or 100)))
+    off = max(0, int(offset or 0))
+    clauses: list[str] = []
+    params: list[Any] = []
+    if account:
+        clauses.append("account=?")
+        params.append(str(account))
+    if status:
+        clauses.append("status=?")
+        params.append(str(status))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with _connect(root) as conn:
+        total = int(conn.execute(f"SELECT COUNT(*) FROM auto_reply_events {where}", params).fetchone()[0])
+        rows = conn.execute(
+            f"SELECT * FROM auto_reply_events {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+            [*params, lim, off],
+        ).fetchall()
+    return {"items": [_row_to_auto_reply_event(r) for r in rows], "total": total}
+
+
+def list_due_auto_reply_events(now_ts: float, account: str | None = None, root: Path | None = None) -> list[dict[str, Any]]:
+    clauses = ["status IN ('countdown', 'auto_queued')", "scheduled_at <= ?"]
+    params: list[Any] = [float(now_ts)]
+    if account:
+        clauses.append("account=?")
+        params.append(str(account))
+    with _connect(root) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM auto_reply_events WHERE {' AND '.join(clauses)} ORDER BY scheduled_at ASC LIMIT 50",
+            params,
+        ).fetchall()
+    return [_row_to_auto_reply_event(r) for r in rows]
+
+
+def cancel_pending_events_for_contact(
+    account: str, username: str, *, reason: str = "already_replied", root: Path | None = None
+) -> int:
+    now = float(time.time())
+    with _connect(root) as conn:
+        cur = conn.execute(
+            """
+            UPDATE auto_reply_events
+            SET status='cancelled', reason=?, updated_at=?
+            WHERE account=? AND username=? AND status IN ('countdown', 'auto_queued')
+            """,
+            (str(reason), now, str(account or "").strip(), str(username or "").strip()),
+        )
+        conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def cancel_pending_events_for_account(account: str, *, reason: str = "auto_reply_disabled", root: Path | None = None) -> int:
+    now = float(time.time())
+    with _connect(root) as conn:
+        cur = conn.execute(
+            """
+            UPDATE auto_reply_events
+            SET status='cancelled', reason=?, updated_at=?
+            WHERE account=? AND status IN ('pending_approval', 'countdown', 'auto_queued')
+            """,
+            (str(reason), now, str(account or "").strip()),
+        )
+        conn.commit()
+    return int(cur.rowcount or 0)
 
 
 def get_contact_insights(
