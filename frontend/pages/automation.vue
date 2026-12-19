@@ -2170,6 +2170,8 @@ const searchSendTargets = async () => {
 }
 const onSendTargetQueryInput = () => {
   sendTargetDropdownOpen.value = true
+  sendTargetOptions.value = []
+  sendTargetLoading.value = true
   if (sendTargetSearchTimer) clearTimeout(sendTargetSearchTimer)
   sendTargetSearchTimer = setTimeout(() => {
     sendTargetSearchTimer = null
@@ -2184,7 +2186,13 @@ const onSendTargetFocus = () => {
 }
 const onSendTargetFocusOut = (e) => {
   if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return
+  if (sendTargetSearchTimer) {
+    clearTimeout(sendTargetSearchTimer)
+    sendTargetSearchTimer = null
+  }
+  sendTargetSearchSeq += 1
   sendTargetDropdownOpen.value = false
+  sendTargetLoading.value = false
 }
 const selectSendTarget = (opt) => {
   if (!opt?.username) return
@@ -2201,6 +2209,13 @@ const selectSendTarget = (opt) => {
   showNotice(`已选择发送目标：${displayName}`)
 }
 const selectFirstSendTarget = () => {
+  if (sendTargetSearchTimer) {
+    clearTimeout(sendTargetSearchTimer)
+    sendTargetSearchTimer = null
+    void searchSendTargets()
+    return
+  }
+  if (sendTargetLoading.value) return
   if (sendTargetOptions.value.length) selectSendTarget(sendTargetOptions.value[0])
   else void searchSendTargets()
 }
