@@ -287,6 +287,15 @@
               标已完成
             </button>
             <button
+              v-if="ev.type === 'automation_task'"
+              type="button"
+              class="px-2 py-1 rounded border border-purple-300 text-purple-700 bg-purple-50 text-[11px]"
+              @click="navigateTo('/automation')"
+            >
+              去自动化中心
+            </button>
+            <button
+              v-else
               type="button"
               class="px-2 py-1 rounded border border-[#07c160]/40 text-[#07c160] bg-[#07c160]/8 text-[11px]"
               @click="emit('open-customer', { username: ev.username, displayName: ev.displayName, avatar: ev.avatar })"
@@ -416,11 +425,13 @@ const selectedEvents = computed(() => props.eventsByDate?.[selectedDate.value] |
 const eventChipClass = (type) => {
   if (type === 'journey_sop') return 'bg-[#07c160]/14 text-[#07c160]'
   if (type === 'milestone') return 'bg-blue-100 text-blue-700'
+  if (type === 'automation_task') return 'bg-purple-100 text-purple-700'
   return 'bg-amber-100 text-amber-800'
 }
 const eventDotClass = (type) => {
   if (type === 'journey_sop') return 'bg-[#07c160]'
   if (type === 'milestone') return 'bg-blue-500'
+  if (type === 'automation_task') return 'bg-purple-500'
   return 'bg-amber-500'
 }
 

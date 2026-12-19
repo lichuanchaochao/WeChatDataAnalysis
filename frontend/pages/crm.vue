@@ -2232,7 +2232,30 @@ const loadCalendar = async (y = calendarYear.value, m = calendarMonth.value, spa
     calendarYear.value = Number(resp?.year || y)
     calendarMonth.value = Number(resp?.month || m)
     calendarSpanMonths.value = Number(resp?.spanMonths || spanMonths || 1)
-    calendarEventsByDate.value = resp?.eventsByDate || {}
+    calendarEventsByDate.value = (() => {
+      const base = { ...(resp?.eventsByDate || {}) }
+      const pad = (x) => String(x).padStart(2, '0')
+      for (const t of resp?.automationTasks || []) {
+        const ts = Number(t.scheduledAt || 0)
+        if (!Number.isFinite(ts) || ts <= 0) continue
+        const d = new Date(ts * 1000)
+        const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+        if (!base[ds]) base[ds] = []
+        base[ds] = [
+          ...base[ds],
+          {
+            type: 'automation_task',
+            badge: '自动排期',
+            username: `auto:${t.id}`,
+            displayName: t.title || '自动排期触达',
+            title: `${t.title || '自动排期触达'}（${t.status || 'draft'}）`,
+            content: '',
+            automationTaskId: t.id,
+          },
+        ]
+      }
+      return base
+    })()
   } catch (e) {
     globalError.value = e?.message || '加载运营日历失败'
   }
