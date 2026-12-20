@@ -189,6 +189,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             include_groups INTEGER NOT NULL DEFAULT 0,
             auto_tag_enabled INTEGER NOT NULL DEFAULT 0,
             auto_tag_quiet_seconds REAL NOT NULL DEFAULT 60.0,
+            knowledge_base_id TEXT NOT NULL DEFAULT '',
+            crm_contacts_only INTEGER NOT NULL DEFAULT 1,
             updated_at INTEGER NOT NULL
         );
 
@@ -281,6 +283,17 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if "branch_rules_json" not in j_cols:
         conn.execute(
             "ALTER TABLE journey_auto_config ADD COLUMN branch_rules_json TEXT NOT NULL DEFAULT '[]'"
+        )
+    ar_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(auto_reply_config)").fetchall()
+    }
+    if "knowledge_base_id" not in ar_cols:
+        conn.execute(
+            "ALTER TABLE auto_reply_config ADD COLUMN knowledge_base_id TEXT NOT NULL DEFAULT ''"
+        )
+    if "crm_contacts_only" not in ar_cols:
+        conn.execute(
+            "ALTER TABLE auto_reply_config ADD COLUMN crm_contacts_only INTEGER NOT NULL DEFAULT 1"
         )
 
 
@@ -1762,6 +1775,8 @@ DEFAULT_AUTO_REPLY_CONFIG: dict[str, Any] = {
     "include_groups": False,
     "auto_tag_enabled": False,
     "auto_tag_quiet_seconds": 60.0,
+    "knowledge_base_id": "",
+    "crm_contacts_only": True,
 }
 
 AUTO_REPLY_MODES = {"off", "draft", "countdown", "auto"}
@@ -1800,6 +1815,8 @@ def _sanitize_auto_reply_config(raw: dict[str, Any] | None) -> dict[str, Any]:
         if k == "default_mode":
             m = str(v or "").strip()
             cfg[k] = m if m in AUTO_REPLY_MODES and m != "off" else "draft"
+        elif k == "knowledge_base_id":
+            cfg[k] = str(v or "").strip()[:120]
         elif isinstance(DEFAULT_AUTO_REPLY_CONFIG[k], bool):
             cfg[k] = bool(v)
         elif isinstance(DEFAULT_AUTO_REPLY_CONFIG[k], (int, float)):
@@ -1821,6 +1838,7 @@ def get_auto_reply_config(account: str, root: Path | None = None) -> dict[str, A
         row = conn.execute("SELECT * FROM auto_reply_config WHERE account=?", (acc,)).fetchone()
     if not row:
         return _sanitize_auto_reply_config({})
+    row_keys = set(row.keys())
     raw = {
         "enabled": bool(row["enabled"]),
         "quiet_seconds": float(row["quiet_seconds"] or 0.0),
@@ -1832,6 +1850,8 @@ def get_auto_reply_config(account: str, root: Path | None = None) -> dict[str, A
         "include_groups": bool(row["include_groups"]),
         "auto_tag_enabled": bool(row["auto_tag_enabled"]),
         "auto_tag_quiet_seconds": float(row["auto_tag_quiet_seconds"] or 0.0),
+        "knowledge_base_id": str(row["knowledge_base_id"] or "") if "knowledge_base_id" in row_keys else "",
+        "crm_contacts_only": bool(row["crm_contacts_only"]) if "crm_contacts_only" in row_keys else True,
     }
     try:
         raw["tier_mode_map"] = json.loads(row["tier_mode_map_json"] or "{}")
@@ -1863,8 +1883,8 @@ def save_auto_reply_config(
             INSERT INTO auto_reply_config(
                 account, enabled, quiet_seconds, countdown_seconds, delay_min_seconds, delay_max_seconds,
                 human_delay_enabled, default_mode, tier_mode_map_json, include_groups,
-                auto_tag_enabled, auto_tag_quiet_seconds, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                auto_tag_enabled, auto_tag_quiet_seconds, knowledge_base_id, crm_contacts_only, updated_at
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account) DO UPDATE SET
                 enabled=excluded.enabled,
                 quiet_seconds=excluded.quiet_seconds,
@@ -1877,6 +1897,8 @@ def save_auto_reply_config(
                 include_groups=excluded.include_groups,
                 auto_tag_enabled=excluded.auto_tag_enabled,
                 auto_tag_quiet_seconds=excluded.auto_tag_quiet_seconds,
+                knowledge_base_id=excluded.knowledge_base_id,
+                crm_contacts_only=excluded.crm_contacts_only,
                 updated_at=excluded.updated_at
             """,
             (
@@ -1892,6 +1914,8 @@ def save_auto_reply_config(
                 1 if cfg["include_groups"] else 0,
                 1 if cfg["auto_tag_enabled"] else 0,
                 float(cfg["auto_tag_quiet_seconds"]),
+                str(cfg.get("knowledge_base_id") or ""),
+                1 if cfg.get("crm_contacts_only", True) else 0,
                 now,
             ),
         )

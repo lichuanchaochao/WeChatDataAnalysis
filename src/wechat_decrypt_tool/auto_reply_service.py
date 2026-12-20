@@ -26,6 +26,7 @@ from .automation_store import (
 )
 from .auto_tag_service import auto_tag_contact
 from .crm_store import (
+    HARD_ISOLATED_POOLS,
     detect_redlines,
     get_crm_contact,
     get_guardrails,
@@ -35,6 +36,7 @@ from .crm_store import (
     split_into_human_bubbles,
     strip_forbidden_opening_phrases,
 )
+from .knowledge_store import search_chunks
 from .persona_store import extract_json_object
 from .wechat_sender import _decode_live_content, _is_self_sent_row, send_via_gateway
 
@@ -115,6 +117,19 @@ def resolve_contact_mode(
     return default_mode if default_mode in {"off", "draft", "countdown", "auto"} else "draft"
 
 
+def _is_contact_isolated_for_auto_reply(
+    contact: dict[str, Any] | None, cfg: dict[str, Any]
+) -> bool:
+    """Enforce hard isolation (acquaintance/dnd/invalid) and optional CRM-only scope."""
+    if contact:
+        pool = str(contact.get("pool") or "").strip()
+        tier = str(contact.get("intentTier") or "").strip()
+        if pool in HARD_ISOLATED_POOLS or tier == "invalid":
+            return True
+        return False
+    return bool(cfg.get("crm_contacts_only", True))
+
+
 def default_generate_reply(
     *,
     account: str,
@@ -122,6 +137,7 @@ def default_generate_reply(
     display_name: str = "",
     incoming_texts: list[str] | None = None,
     recent_messages: list[dict[str, Any]] | None = None,
+    knowledge_base_id: str = "",
     profile_id: str = "",
     model_id: str = "",
     root: Path | None = None,
@@ -162,6 +178,30 @@ def default_generate_reply(
         )
 
     incoming_block = "\n".join(f"- {t}" for t in (incoming_texts or [])[-8:] if str(t).strip())
+    kb_id = str(knowledge_base_id or "").strip()
+    if not kb_id:
+        try:
+            kb_id = str(get_auto_reply_config(acc, root=root).get("knowledge_base_id") or "").strip()
+        except Exception:
+            kb_id = ""
+    kb_block = ""
+    if kb_id:
+        query_seed = " ".join(str(t).strip() for t in (incoming_texts or [])[-4:] if str(t).strip())
+        if not query_seed:
+            query_seed = " ".join(
+                str(m.get("text") or "").strip() for m in msgs[-5:] if not m.get("is_self")
+            ).strip()
+        if query_seed:
+            try:
+                kb_hits = search_chunks(kb_id, query_seed, limit=3)
+                if kb_hits:
+                    kb_block = "\n".join(
+                        f"- [{h.get('title')}] {str(h.get('content') or '')[:260]}"
+                        for h in kb_hits
+                    )
+            except Exception:
+                kb_block = ""
+
     prompt = (
         f"你是用户的微信私域销冠真人副驾驶。现在客户「{dname}」刚发来消息，请为『我』生成一条可直接回复对方的自然中文微信回复。\n"
         "【写作硬要求】：\n"
@@ -170,6 +210,7 @@ def default_generate_reply(
         "3. 严禁以「在吗/忙吗/考虑得怎么样/最近有优惠」开头。\n"
         "4. 若客户情绪激动/投诉、明确砍价逼近底价、问退款/合同/付款、要求见面电话、或者你不确定如何回答，请将 need_human 设为 true 并返回空 reply。\n"
         f"【企业红线】：价格底线：{guardrails.get('priceFloorRule') or '严禁擅自编造优惠'}；严禁承诺：{guardrails.get('forbiddenPromises') or '不确定就说我确认一下再回您'}\n"
+        + (("【知识库参考】\n" + kb_block + "\n") if kb_block else "")
         + (("【客户档案】\n" + "\n".join(context_parts) + "\n") if context_parts else "")
         + "\n<最近聊天记录>\n"
         + "\n".join(lines[-14:])
@@ -351,8 +392,9 @@ def process_account_once(
                 raw_rows = []
             rows_sorted = sorted(raw_rows, key=lambda r: int(r.get("local_id") or 0))
             new_rows = [r for r in rows_sorted if int(r.get("local_id") or 0) > state["lastLocalId"]]
-            is_disabled = (cs.get("mode") == "off") or (cs.get("enabled") is False)
             contact = get_crm_contact(acc, uname, root=root)
+            is_isolated = _is_contact_isolated_for_auto_reply(contact, cfg)
+            is_disabled = (cs.get("mode") == "off") or (cs.get("enabled") is False) or is_isolated
             display_name = str((contact or {}).get("displayName") or s.get("last_sender_display_name") or uname)
 
             if new_rows:
@@ -490,7 +532,7 @@ def process_account_once(
             mode = resolve_contact_mode(acc, uname, contact, cfg, cs)
             pending_texts = list(state.get("pendingTexts") or [])
             burst_key = str(state.get("pendingMsgKey") or f"{uname}|{state['lastLocalId']}")
-            if mode == "off" or uname in takeover_users:
+            if mode == "off" or uname in takeover_users or _is_contact_isolated_for_auto_reply(contact, cfg):
                 upsert_auto_reply_state(acc, uname, root=root, **_clear_pending_fields())
                 state = get_auto_reply_state(acc, uname, root=root) or state
             else:

@@ -177,6 +177,7 @@ def test_auto_reply_coalesce_draft_redline_countdown_media_and_tag(tmp_path: Pat
     uname = "wxid_cust"
     acc_dir = tmp_path / "acc"
     acc_dir.mkdir()
+    upsert_crm_contact(acc, uname, display_name="张姐", pool="nurture", root=tmp_path)
 
     sessions_state = {"last_lid": 5, "last_ts": 900, "unread": 0}
     messages: list[dict] = [
@@ -434,6 +435,7 @@ def test_auto_reply_burst_tail_not_self_cancelled_wait_idle_and_placeholder_down
     uname = "wxid_cust"
     acc_dir = tmp_path / "acc"
     acc_dir.mkdir()
+    upsert_crm_contact(acc, uname, display_name="张姐", pool="nurture", root=tmp_path)
 
     sessions_state = {"last_lid": 100, "last_ts": 900, "unread": 0}
     messages: list[dict] = [
@@ -628,3 +630,146 @@ def test_tag_audit_keeps_lock_skip_reason(tmp_path: Path) -> None:
     locked = [a for a in audits if a["field"] == "intent_tier" and not a["applied"]]
     assert locked
     assert locked[0]["reason"] == "人工已锁定，AI 建议未覆盖"
+
+
+def test_default_generate_reply_injects_knowledge_base_chunks(tmp_path: Path, monkeypatch) -> None:
+    from wechat_decrypt_tool import auto_reply_service as ars
+
+    acc = "wxid_me"
+    uname = "wxid_kb_cust"
+    upsert_crm_contact(acc, uname, display_name="赵姐", pool="nurture", root=tmp_path)
+    saved = save_auto_reply_config(acc, {"knowledge_base_id": "kb_sales_01"}, root=tmp_path)
+    assert saved["knowledge_base_id"] == "kb_sales_01"
+    assert saved["crm_contacts_only"] is True
+
+    captured: dict[str, object] = {}
+
+    def fake_search_chunks(kb_id: str, query: str, limit: int = 3):
+        captured["kb_id"] = kb_id
+        captured["query"] = query
+        captured["limit"] = limit
+        return [
+            {"title": "环保板材标准", "content": "全系标配 ENF 级无醛添加板材，质保 5 年。"},
+            {"title": "工期说明", "content": "89 平标准整装工期 45 个工作日。"},
+        ]
+
+    class FakeClient:
+        def invoke(self, prompt: str):
+            captured["prompt"] = prompt
+            return json.dumps(
+                {"reply": "我们标配 ENF 级板材质保 5 年，89 平大约 45 个工作日。", "bubbles": [], "need_human": False},
+                ensure_ascii=False,
+            )
+
+    class FakeModels:
+        def resolve_for_task(self, task: str, **kwargs):
+            return {"task": task}
+
+        def client(self, profile):
+            return FakeClient()
+
+    class FakeAISvc:
+        models = FakeModels()
+
+    monkeypatch.setattr(ars, "search_chunks", fake_search_chunks)
+    monkeypatch.setattr(ars, "get_ai_service", lambda: FakeAISvc())
+
+    res = ars.default_generate_reply(
+        account=acc,
+        username=uname,
+        display_name="赵姐",
+        incoming_texts=["你们板材环保吗？89平工期多久？"],
+        recent_messages=[{"text": "你们板材环保吗？", "time": "10:00", "is_self": False}],
+        root=tmp_path,
+    )
+    assert captured["kb_id"] == "kb_sales_01"
+    assert "环保" in str(captured["query"])
+    assert captured["limit"] == 3
+    prompt_text = str(captured["prompt"])
+    assert "【知识库参考】" in prompt_text
+    assert "ENF 级无醛添加板材" in prompt_text
+    assert "45 个工作日" in prompt_text
+    assert "ENF" in res["text"]
+
+
+def test_auto_reply_hard_isolates_acquaintance_dnd_invalid_and_non_crm(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from wechat_decrypt_tool import wcdb_realtime as wr
+
+    acc = "wxid_me"
+    acc_dir = tmp_path / "acc"
+    acc_dir.mkdir()
+
+    # 1) acquaintance pool (hard isolated)
+    upsert_crm_contact(acc, "wxid_mom", display_name="老妈", pool="acquaintance", root=tmp_path)
+    # 2) dnd pool (hard isolated)
+    upsert_crm_contact(acc, "wxid_dnd", display_name="勿扰客户", pool="dnd", root=tmp_path)
+    # 3) invalid intent tier (hard isolated)
+    upsert_crm_contact(acc, "wxid_inv", display_name="无效客户", pool="nurture", intent_tier="invalid", root=tmp_path)
+    # 4) valid CRM nurture contact
+    upsert_crm_contact(acc, "wxid_ok", display_name="意向客户", pool="nurture", root=tmp_path)
+    # 5) wxid_stranger is NOT in CRM at all
+
+    users = ["wxid_mom", "wxid_dnd", "wxid_inv", "wxid_ok", "wxid_stranger"]
+    msgs_by_user: dict[str, list[dict]] = {
+        u: [{"local_id": 10, "create_time": 900, "local_type": 1, "message_content": "历史", "sender_username": u, "real_sender_id": 9}]
+        for u in users
+    }
+    last_lid = {u: 10 for u in users}
+
+    class FakeConn:
+        native_wxid = acc
+        account = acc
+        handle = 1
+
+    monkeypatch.setattr(wr.WCDB_REALTIME, "ensure_connected", lambda d: FakeConn())
+    monkeypatch.setattr(
+        wr,
+        "get_sessions",
+        lambda handle: [
+            {"username": u, "last_msg_locald_id": last_lid[u], "last_timestamp": 1000, "unread_count": 1, "last_sender_display_name": u}
+            for u in users
+        ],
+    )
+    monkeypatch.setattr(wr, "get_messages", lambda handle, target, limit=8, offset=0: list(msgs_by_user[target]))
+
+    # Default crm_contacts_only=True
+    save_auto_reply_config(
+        acc,
+        {"enabled": True, "quiet_seconds": 0.0, "default_mode": "draft"},
+        root=tmp_path,
+    )
+    ai_seen: list[str] = []
+
+    def fake_ai(**kwargs):
+        ai_seen.append(kwargs["username"])
+        return {"text": "收到，马上帮您核对。", "bubbles": [], "need_human": False}
+
+    # Baseline scan
+    process_account_once(acc, account_dir=acc_dir, now_ts=1000.0, root=tmp_path, ai_reply_fn=fake_ai)
+
+    # All 5 send a new message
+    for u in users:
+        msgs_by_user[u].append(
+            {"local_id": 11, "create_time": 1005, "local_type": 1, "message_content": "在吗咨询一下", "sender_username": u, "real_sender_id": 9}
+        )
+        last_lid[u] = 11
+
+    process_account_once(acc, account_dir=acc_dir, now_ts=1010.0, root=tmp_path, ai_reply_fn=fake_ai)
+    process_account_once(acc, account_dir=acc_dir, now_ts=1020.0, root=tmp_path, ai_reply_fn=fake_ai)
+    # Only wxid_ok should get an AI draft; acquaintance, dnd, invalid, and non-CRM stranger must all be skipped
+    assert ai_seen == ["wxid_ok"]
+
+    # Now disable crm_contacts_only -> stranger should be allowed, while acquaintance/dnd/invalid stay hard-isolated
+    save_auto_reply_config(acc, {"crm_contacts_only": False}, root=tmp_path)
+    for u in users:
+        msgs_by_user[u].append(
+            {"local_id": 12, "create_time": 1025, "local_type": 1, "message_content": "再问一句", "sender_username": u, "real_sender_id": 9}
+        )
+        last_lid[u] = 12
+
+    ai_seen.clear()
+    process_account_once(acc, account_dir=acc_dir, now_ts=1026.0, root=tmp_path, ai_reply_fn=fake_ai)
+    process_account_once(acc, account_dir=acc_dir, now_ts=1036.0, root=tmp_path, ai_reply_fn=fake_ai)
+    assert set(ai_seen) == {"wxid_ok", "wxid_stranger"}

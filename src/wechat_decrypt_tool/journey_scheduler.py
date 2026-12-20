@@ -173,20 +173,28 @@ def _has_contact_replied_since(account: str, username: str, since_ts: int) -> bo
         if not acc_dir.exists():
             return None
         from . import wcdb_realtime as wr
+        from .wechat_sender import _is_self_sent_row
 
         conn = wr.WCDB_REALTIME.ensure_connected(acc_dir)
         rows = wr.get_messages(conn.handle, uname, limit=30, offset=0)
         if not isinstance(rows, list):
             return None
+        self_ids = {
+            str(x).strip()
+            for x in (
+                getattr(conn, "native_wxid", ""),
+                getattr(conn, "account", ""),
+                acc,
+            )
+            if str(x or "").strip()
+        }
         for r in rows:
             if not isinstance(r, dict):
                 continue
             ctime = int(r.get("create_time") or r.get("createTime") or 0)
             if ctime <= since_ts:
                 continue
-            sender = str(r.get("sender_username") or r.get("senderUsername") or "").strip()
-            is_self = bool(r.get("is_sender") == 1 or (sender and sender == acc))
-            if not is_self:
+            if not _is_self_sent_row(r, self_ids):
                 return True
         return False
     except Exception:

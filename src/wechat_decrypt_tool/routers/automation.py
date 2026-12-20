@@ -139,6 +139,8 @@ class AutoReplyConfigRequest(BaseModel):
     include_groups: Optional[bool] = None
     auto_tag_enabled: Optional[bool] = None
     auto_tag_quiet_seconds: Optional[float] = None
+    knowledge_base_id: Optional[str] = None
+    crm_contacts_only: Optional[bool] = None
 
 
 class AutoReplyContactRequest(BaseModel):

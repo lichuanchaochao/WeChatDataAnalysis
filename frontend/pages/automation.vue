@@ -12,11 +12,18 @@
             v-for="tab in tabs"
             :key="tab.id"
             type="button"
-            class="px-3 py-1 rounded-md transition"
+            class="px-3 py-1 rounded-md transition inline-flex items-center gap-1.5"
             :class="activeTab === tab.id ? 'bg-[var(--app-surface,#fff)] text-[#07c160] font-semibold shadow-xs' : 'text-[var(--app-text-secondary,#666)] hover:text-[var(--app-text-primary,#111)]'"
             @click="switchTab(tab.id)"
           >
-            {{ tab.label }}
+            <span>{{ tab.label }}</span>
+            <span
+              v-if="tab.id === 'inbox' && inboxPendingCount > 0"
+              class="px-1.5 py-0.2 rounded-full text-[10px] font-semibold leading-tight"
+              :class="accountState.circuitOpen ? 'bg-rose-600 text-white' : 'bg-amber-500 text-white'"
+            >
+              {{ inboxPendingCount }}
+            </span>
           </button>
         </nav>
       </div>
@@ -36,8 +43,199 @@
     </div>
 
     <div class="flex-1 min-h-0 overflow-y-auto p-4">
+      <!-- ==================== 主区 1：📥 待审与接管（运营每日首屏） ==================== -->
+      <div v-if="activeTab === 'inbox'" class="max-w-5xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+        <!-- 熔断告警横幅 / 正常状态条 -->
+        <div v-if="accountState.circuitOpen" class="rounded-xl border border-rose-300 bg-rose-50 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <div class="text-sm font-semibold text-rose-700">⚠️ 账号发送已被自动熔断暂停</div>
+            <div class="text-xs text-rose-600 mt-0.5">{{ accountState.circuitReason || '连续失败或结果未知达到阈值，请先在微信端核对' }}</div>
+          </div>
+          <button type="button" class="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-medium shrink-0" @click="onResetCircuit">
+            人工检查完毕，重置熔断
+          </button>
+        </div>
+        <div v-else class="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5 text-xs text-emerald-800 flex items-center justify-between gap-2 flex-wrap">
+          <span>
+            执行器正常 · 绑定窗口：{{ boundWindowLabel }} · 待审 AI 回复 {{ inboxAiPendingCount }} · 待审旅程 {{ pendingJourneyRuns.length }} · 人工接管 {{ takeovers.length }}
+          </span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" class="px-2.5 py-1 rounded-md border border-emerald-300 bg-white text-emerald-700 hover:border-[#07c160] disabled:opacity-50" :disabled="processingAi" @click="runProcessNow">
+              {{ processingAi ? '扫描中…' : '扫描 AI 回复' }}
+            </button>
+            <button type="button" class="px-2.5 py-1 rounded-md border border-emerald-300 bg-white text-emerald-700 hover:border-[#07c160] disabled:opacity-50" :disabled="journeyBusy" @click="runJourneyScan">
+              {{ journeyBusy ? '扫描中…' : '扫描 T+N 旅程' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- 1v1 AI 自动回复待审与倒计时队列 -->
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2">
+              <h2 class="text-sm font-semibold">1v1 AI 自动回复队列 / 草稿审批 / 倒计时</h2>
+              <button type="button" class="text-[11px] text-[#07c160] hover:underline" @click="switchTab('ai')">配置规则 →</button>
+            </div>
+            <div class="flex items-center gap-1 flex-wrap">
+              <button
+                v-for="f in eventFilters"
+                :key="f.id"
+                type="button"
+                class="px-2 py-0.5 rounded-full border text-[10.5px]"
+                :class="eventFilter === f.id ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-semibold' : 'border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#666)]'"
+                @click="setEventFilter(f.id)"
+              >
+                {{ f.label }}
+              </button>
+            </div>
+          </div>
+          <div v-if="!autoReplyEvents.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-6 border border-dashed border-[var(--app-border,#e5e7eb)] rounded-lg">
+            暂无待处理的 1v1 自动回复记录。可在「🤖 AI 自动回复」开启并配置知识库与私域客户池范围。
+          </div>
+          <div v-for="ev in autoReplyEvents" :key="ev.id" class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="font-semibold">{{ ev.displayName || ev.username }}</span>
+                <span class="px-1.5 py-0.2 rounded text-[10px] bg-gray-100 text-gray-700">{{ eventModeLabel(ev.mode) }}</span>
+                <span class="px-1.5 py-0.2 rounded text-[10px] font-medium" :class="eventStatusClass(ev.status)">{{ eventStatusLabel(ev.status) }}</span>
+                <span v-if="ev.scheduledAt && (ev.status === 'countdown' || ev.status === 'auto_queued')" class="text-[10.5px] text-amber-700">
+                  计划 {{ formatTs(ev.scheduledAt) }} 自动发出
+                </span>
+              </div>
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">{{ formatTs(ev.createdAt) }}</span>
+            </div>
+            <div v-if="ev.incomingText" class="px-2.5 py-1.5 rounded-lg bg-white border border-[var(--app-border,#eee)] text-[11.5px] text-[var(--app-text-secondary,#555)] whitespace-pre-wrap">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)] mr-1.5">客户：</span>{{ ev.incomingText }}
+            </div>
+            <div v-if="ev.reason || ev.redline?.length" class="text-[11px] text-rose-600">
+              {{ ev.reason || '' }}<span v-if="ev.redline?.length"> [{{ ev.redline.map((r) => r.label || r.id).join('、') }}]</span>
+            </div>
+            <div v-if="ev.draftText || ['pending_approval','countdown','auto_queued','human_takeover'].includes(ev.status)" class="flex flex-col gap-1.5">
+              <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">AI 拟回复（可修改后再通过）：</div>
+              <textarea
+                :value="eventEdits[ev.id] ?? ev.draftText"
+                rows="2"
+                class="w-full p-2 rounded-lg border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
+                :readonly="!['pending_approval','countdown','auto_queued'].includes(ev.status)"
+                @input="eventEdits[ev.id] = $event.target.value"
+              />
+            </div>
+            <div class="flex items-center justify-end gap-1.5 flex-wrap">
+              <template v-if="ev.status === 'pending_approval'">
+                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="rejectEvent(ev)">驳回</button>
+                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === ev.id" @click="approveEvent(ev)">
+                  {{ actionBusyId === ev.id ? '发送中…' : '通过并真实发送' }}
+                </button>
+              </template>
+              <template v-else-if="ev.status === 'countdown' || ev.status === 'auto_queued'">
+                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="cancelEvent(ev)">取消自动发送</button>
+                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === ev.id" @click="approveEvent(ev)">
+                  {{ actionBusyId === ev.id ? '发送中…' : '立即发送' }}
+                </button>
+              </template>
+              <template v-else-if="ev.status === 'human_takeover' || ev.status === 'blocked_redline'">
+                <button type="button" class="px-2.5 py-1 rounded border border-[var(--app-border,#d1d5db)] text-[11px] hover:border-[#07c160]" @click="clearTakeover(ev.username)">解除人工接管</button>
+              </template>
+            </div>
+          </div>
+        </section>
+
+        <!-- T+N 旅程待确认草稿 -->
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="text-sm font-semibold">T+N 旅程待确认草稿（{{ pendingJourneyRuns.length }}）</div>
+            <button type="button" class="text-[11px] text-[#07c160] hover:underline" @click="switchSettingsSubTab('journey')">配置旅程与分支 →</button>
+          </div>
+          <div v-if="!pendingJourneyRuns.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无待确认旅程草稿</div>
+          <div v-for="r in pendingJourneyRuns" :key="r.id" class="flex flex-col gap-1.5 border-b border-[var(--app-border,#f1f5f9)] py-2 last:border-b-0">
+            <div class="flex items-center justify-between gap-2">
+              <div class="font-medium">{{ r.target.displayName }} · {{ stageLabel(r.target.journeyStage) }} · {{ r.target.stepTitle || r.target.stepId }}</div>
+              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">{{ runStatusLabel(r.status) }}</span>
+            </div>
+            <textarea
+              :value="journeyRunEdits[r.id] ?? r.target.renderedText"
+              rows="2"
+              class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
+              @input="journeyRunEdits[r.id] = $event.target.value"
+            />
+            <div class="flex items-center justify-between gap-2">
+              <span v-if="r.target.skipReason === 'unfilled_placeholder'" class="text-rose-600 text-[10.5px]">含未填占位符，请先补全后再通过</span>
+              <span v-else class="text-[10.5px] text-[var(--app-text-muted,#888)]">批准后走统一动作网关真实发送，并推进旅途 SOP 进度</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="rejectJourneyRun(r)">驳回</button>
+                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === r.id" @click="approveJourneyRun(r)">
+                  {{ actionBusyId === r.id ? '发送中…' : '通过并真实发送' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 人工接管锁定 + 好友申请快捷入口 -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
+            <div class="text-sm font-semibold">人工接管锁定（{{ takeovers.length }}）</div>
+            <div v-if="!takeovers.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-3">暂无人工接管锁定会话</div>
+            <div v-for="t in takeovers" :key="t.username" class="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--app-border,#f1f5f9)] last:border-b-0">
+              <div class="min-w-0">
+                <div class="font-medium truncate font-mono">{{ t.username }}</div>
+                <div class="text-[10.5px] text-rose-600 truncate">{{ t.reason }}</div>
+              </div>
+              <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160] shrink-0" @click="clearTakeover(t.username)">解除接管</button>
+            </div>
+          </section>
+
+          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="text-sm font-semibold">好友申请快捷处理（OCR 页面守护）</div>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none px-2 py-0.5 rounded-lg border text-[10.5px]" :class="friendAutoCfg.enabled ? 'border-[#07c160] bg-[#07c160]/10 text-[#07c160] font-medium' : 'border-[var(--app-border,#d1d5db)] text-[var(--app-text-secondary,#555)]'">
+                <input v-model="friendAutoCfg.enabled" type="checkbox" class="accent-[#07c160]" @change="saveFriendAutoCfg" />
+                <span>{{ friendAutoCfg.enabled ? '自动守护中' : '自动处理关' }}</span>
+              </label>
+            </div>
+            <p class="text-[10.5px] text-[var(--app-text-muted,#777)] leading-relaxed">
+              微信停留在「通讯录 → 新的朋友」时可扫描并确认通过；检测到二次确认弹窗自动拦截转人工。
+            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160] disabled:opacity-50" :disabled="friendBusy" @click="scanFriendNow">
+                {{ friendBusy ? '处理中…' : '扫描当前页面' }}
+              </button>
+              <button type="button" class="px-2.5 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="friendBusy || !friendScan?.candidateCount" @click="acceptFriendNow">
+                确认通过（最多 {{ Math.min(10, friendAutoCfg.max_per_round || 3) }} 条）
+              </button>
+            </div>
+            <div v-if="friendScan" class="text-[11px]" :class="friendScan.onFriendRequestsPage ? 'text-emerald-700' : 'text-amber-700'">
+              {{ friendScan.onFriendRequestsPage ? `已识别 ${friendScan.candidateCount || 0} 条待通过请求` : (friendScan.hint || friendScan.reason || '未检测到好友请求页') }}
+            </div>
+            <div v-if="friendAcceptResult?.secondaryDialogDetected" class="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
+              检测到微信原生「通过朋友验证」二次确认弹窗<template v-if="friendAcceptResult.secondaryDialogText">（{{ friendAcceptResult.secondaryDialogText }}）</template>，已停止自动点击，请到微信窗口人工确认。
+            </div>
+            <div v-if="friendAcceptResult" class="text-[10.5px] text-[var(--app-text-muted,#777)]">
+              上次执行：通过 {{ friendAcceptResult.acceptedCount || 0 }} 条<template v-if="friendAcceptResult.enrolled?.length"> · 自动入旅程 {{ friendAcceptResult.enrolled.length }} 位</template>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ==================== 主区 2/3/4 容器 ==================== -->
+      <div v-else :class="activeTab === 'settings' ? 'max-w-6xl mx-auto flex flex-col md:flex-row gap-4 pb-8' : ''">
+        <aside v-if="activeTab === 'settings'" class="w-full md:w-48 shrink-0">
+          <div class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-1.5 flex md:flex-col gap-1 overflow-x-auto md:sticky md:top-0">
+            <button
+              v-for="sub in settingsSubTabs"
+              :key="sub.id"
+              type="button"
+              class="px-2.5 py-2 rounded-lg text-xs text-left whitespace-nowrap transition flex items-center justify-between gap-1.5"
+              :class="settingsSubTab === sub.id ? 'bg-[#07c160]/12 text-[#07c160] font-semibold' : 'text-[var(--app-text-secondary,#555)] hover:bg-[var(--app-surface-subtle,#f8fafc)]'"
+              @click="switchSettingsSubTab(sub.id)"
+            >
+              <span>{{ sub.label }}</span>
+            </button>
+          </div>
+        </aside>
+        <div :class="activeTab === 'settings' ? 'flex-1 min-w-0' : ''">
       <!-- ==================== 1. 执行器与防风控总控 ==================== -->
-      <div v-if="activeTab === 'governor'" class="max-w-4xl mx-auto flex flex-col gap-4 pb-8">
+      <div v-if="activeTab === 'settings' && settingsSubTab === 'governor'" class="max-w-4xl mx-auto flex flex-col gap-4 pb-8">
         <!-- 熔断告警 -->
         <div v-if="accountState.circuitOpen" class="rounded-xl border border-rose-300 bg-rose-50 p-3.5 flex items-center justify-between gap-3">
           <div>
@@ -227,7 +425,7 @@
       </div>
 
       <!-- ==================== 2. 真实发送（安全试跑 / 单发） ==================== -->
-      <div v-else-if="activeTab === 'send'" class="max-w-3xl mx-auto flex flex-col gap-4 pb-8">
+      <div v-else-if="activeTab === 'settings' && settingsSubTab === 'send'" class="max-w-3xl mx-auto flex flex-col gap-4 pb-8">
         <div class="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900">
           <strong>发送安全护栏：</strong>所有动作先落 Outbox 账本，生成唯一 operation_id；<code>Ctrl+F</code> 后由 WinRT OCR 跳过搜一搜并点击本地结果 → 顶栏 OCR 强校验目标名防发错人 → 剪贴板 / <code>CF_HDROP</code> 粘贴 → 本地实时库回读验真。回读超时标为「结果未知」绝不自动重发。
         </div>
@@ -403,7 +601,7 @@
       </div>
 
       <!-- ==================== 3. 动作账本 Outbox ==================== -->
-      <div v-else-if="activeTab === 'outbox'" class="max-w-5xl mx-auto flex flex-col gap-3 pb-8">
+      <div v-else-if="activeTab === 'settings' && settingsSubTab === 'outbox'" class="max-w-5xl mx-auto flex flex-col gap-3 pb-8">
         <div class="flex items-center justify-between gap-2 flex-wrap text-xs">
           <div class="text-[var(--app-text-muted,#777)]">共 {{ outboxTotal }} 条操作记录 · 结果未知 / 已阻断记录绝不会自动重发</div>
           <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] hover:border-[#07c160]" @click="loadOutbox">刷新账本</button>
@@ -443,7 +641,7 @@
       </div>
 
       <!-- ==================== 4. 联系人变化记录 ==================== -->
-      <div v-else-if="activeTab === 'insights'" class="max-w-5xl mx-auto flex flex-col gap-4 pb-8">
+      <div v-else-if="activeTab === 'settings' && settingsSubTab === 'insights'" class="max-w-5xl mx-auto flex flex-col gap-4 pb-8">
         <div class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div>
@@ -539,6 +737,32 @@
             </div>
           </div>
 
+          <div class="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 flex flex-col gap-2">
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-start">
+              <label class="flex flex-col gap-1 cursor-pointer">
+                <span class="inline-flex items-center gap-1.5 font-medium text-emerald-900">
+                  <input v-model="aiCfg.crm_contacts_only" type="checkbox" class="accent-[#07c160]" />
+                  <span>仅对已纳入私域客户池的 1v1 联系人触发（默认开启）</span>
+                </span>
+                <span class="text-[10.5px] text-emerald-800/80 leading-relaxed">
+                  已强制硬隔离「熟人池」「勿扰池」与「E无效/勿扰」客户，绝不给家人/熟人/勿扰对象弹自动回复或倒计时；关闭此项时才会对非硬隔离的全量 1v1 好友生效。
+                </span>
+              </label>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] font-medium text-emerald-900">关联本地知识库（自动检索业务资料注入回复）</span>
+                <select v-model="aiCfg.knowledge_base_id" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-white text-xs">
+                  <option value="">不关联知识库（仅参考聊天记录与客户记忆）</option>
+                  <option v-for="kb in knowledgeBases" :key="kb.id" :value="kb.id">
+                    {{ kb.name }}（{{ kb.chunkCount ?? kb.chunk_count ?? 0 }} 片段）
+                  </option>
+                </select>
+                <span class="text-[10.5px] text-emerald-800/80">
+                  绑定后客户发来业务问题会自动检索 Top 3 知识片段作为【知识库参考】，避免业务问答失明。
+                </span>
+              </label>
+            </div>
+          </div>
+
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <label class="flex flex-col gap-1">
               <span class="text-[11px] text-[var(--app-text-muted,#777)]">连续消息合并静默窗口（秒）</span>
@@ -598,114 +822,40 @@
           </div>
         </section>
 
-        <!-- 队列与草稿批准 -->
-        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3 text-xs">
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="text-sm font-semibold">自动回复队列 / 草稿审批 / 倒计时</div>
-            <div class="flex items-center gap-1 flex-wrap">
-              <button
-                v-for="f in eventFilters"
-                :key="f.id"
-                type="button"
-                class="px-2 py-0.5 rounded-full border text-[10.5px]"
-                :class="eventFilter === f.id ? 'border-[#07c160] bg-[#07c160]/12 text-[#07c160] font-semibold' : 'border-[var(--app-border,#e5e7eb)] text-[var(--app-text-secondary,#666)]'"
-                @click="setEventFilter(f.id)"
-              >
-                {{ f.label }}
-              </button>
-            </div>
-          </div>
+        <!-- 快捷入口 + 单联系人覆盖 -->
+        <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-4 py-2.5 text-xs flex-wrap">
+          <span class="text-[var(--app-text-secondary,#555)]">
+            待审草稿 / 倒计时队列（{{ inboxAiPendingCount }}）与人工接管（{{ takeovers.length }}）已统一汇流至「📥 待审与接管」首屏。
+          </span>
+          <button type="button" class="px-2.5 py-1 rounded-md border border-[#07c160]/40 text-[#07c160] hover:bg-[#07c160]/8" @click="switchTab('inbox')">
+            前往待审与接管 →
+          </button>
+        </div>
 
-          <div v-if="!autoReplyEvents.length" class="text-xs text-center text-[var(--app-text-muted,#888)] py-8 border border-dashed border-[var(--app-border,#e5e7eb)] rounded-lg">
-            暂无自动回复记录。开启配置后，客户发来新消息会先合并静默再出现在这里。
+        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5 text-xs">
+          <div class="text-sm font-semibold">单联系人自动回复覆盖设置</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input v-model="contactOverrideForm.username" type="text" placeholder="联系人 username（wxid_xxx）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <select v-model="contactOverrideForm.mode" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+              <option value="inherit">跟随意向分层模板</option>
+              <option value="draft">草稿审批</option>
+              <option value="countdown">倒计时自动发</option>
+              <option value="auto">无人值守全自动</option>
+              <option value="off">关闭此联系人</option>
+            </select>
           </div>
-          <div v-for="ev in autoReplyEvents" :key="ev.id" class="p-3 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] flex flex-col gap-2">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="font-semibold">{{ ev.displayName || ev.username }}</span>
-                <span class="px-1.5 py-0.2 rounded text-[10px] bg-gray-100 text-gray-700">{{ eventModeLabel(ev.mode) }}</span>
-                <span class="px-1.5 py-0.2 rounded text-[10px] font-medium" :class="eventStatusClass(ev.status)">{{ eventStatusLabel(ev.status) }}</span>
-                <span v-if="ev.scheduledAt && (ev.status === 'countdown' || ev.status === 'auto_queued')" class="text-[10.5px] text-amber-700">
-                  计划 {{ formatTs(ev.scheduledAt) }} 自动发出
-                </span>
-              </div>
-              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">{{ formatTs(ev.createdAt) }}</span>
-            </div>
-            <div v-if="ev.incomingText" class="px-2.5 py-1.5 rounded-lg bg-white border border-[var(--app-border,#eee)] text-[11.5px] text-[var(--app-text-secondary,#555)] whitespace-pre-wrap">
-              <span class="text-[10.5px] text-[var(--app-text-muted,#888)] mr-1.5">客户：</span>{{ ev.incomingText }}
-            </div>
-            <div v-if="ev.reason || ev.redline?.length" class="text-[11px] text-rose-600">
-              {{ ev.reason || '' }}<span v-if="ev.redline?.length"> [{{ ev.redline.map((r) => r.label || r.id).join('、') }}]</span>
-            </div>
-            <div v-if="ev.draftText || ['pending_approval','countdown','auto_queued','human_takeover'].includes(ev.status)" class="flex flex-col gap-1.5">
-              <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">AI 拟回复（可修改后再通过）：</div>
-              <textarea
-                :value="eventEdits[ev.id] ?? ev.draftText"
-                rows="2"
-                class="w-full p-2 rounded-lg border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
-                :readonly="!['pending_approval','countdown','auto_queued'].includes(ev.status)"
-                @input="eventEdits[ev.id] = $event.target.value"
-              />
-            </div>
-            <div class="flex items-center justify-end gap-1.5 flex-wrap">
-              <template v-if="ev.status === 'pending_approval'">
-                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="rejectEvent(ev)">驳回</button>
-                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === ev.id" @click="approveEvent(ev)">
-                  {{ actionBusyId === ev.id ? '发送中…' : '通过并真实发送' }}
-                </button>
-              </template>
-              <template v-else-if="ev.status === 'countdown' || ev.status === 'auto_queued'">
-                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="cancelEvent(ev)">取消自动发送</button>
-                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === ev.id" @click="approveEvent(ev)">
-                  {{ actionBusyId === ev.id ? '发送中…' : '立即发送' }}
-                </button>
-              </template>
-              <template v-else-if="ev.status === 'human_takeover' || ev.status === 'blocked_redline'">
-                <button type="button" class="px-2.5 py-1 rounded border border-[var(--app-border,#d1d5db)] text-[11px] hover:border-[#07c160]" @click="clearTakeover(ev.username)">解除人工接管</button>
-              </template>
-            </div>
+          <div class="flex items-center justify-between gap-2">
+            <label class="inline-flex items-center gap-1.5"><input v-model="contactOverrideForm.enabled" type="checkbox" class="accent-[#07c160]" /><span>允许处理该联系人</span></label>
+            <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="!contactOverrideForm.username.trim()" @click="saveContactOverride">
+              保存覆盖设置
+            </button>
+          </div>
+          <div v-if="contactSettingEntries.length" class="flex flex-wrap gap-1 pt-1 border-t border-[var(--app-border,#f1f5f9)]">
+            <span v-for="[u, st] in contactSettingEntries" :key="u" class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f8fafc)] border border-[var(--app-border,#eee)] text-[10px] font-mono">
+              {{ u }} · {{ st.mode }}{{ st.enabled ? '' : ' · off' }}
+            </span>
           </div>
         </section>
-
-        <!-- 人工接管锁定 & 联系人覆盖 -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2">
-            <div class="text-sm font-semibold">人工接管锁定（{{ takeovers.length }}）</div>
-            <div v-if="!takeovers.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-3">暂无人工接管锁定会话</div>
-            <div v-for="t in takeovers" :key="t.username" class="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--app-border,#f1f5f9)] last:border-b-0">
-              <div class="min-w-0">
-                <div class="font-medium truncate font-mono">{{ t.username }}</div>
-                <div class="text-[10.5px] text-rose-600 truncate">{{ t.reason }}</div>
-              </div>
-              <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160] shrink-0" @click="clearTakeover(t.username)">解除接管</button>
-            </div>
-          </section>
-
-          <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
-            <div class="text-sm font-semibold">单联系人自动回复覆盖设置</div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input v-model="contactOverrideForm.username" type="text" placeholder="联系人 username（wxid_xxx）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-              <select v-model="contactOverrideForm.mode" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
-                <option value="inherit">跟随意向分层模板</option>
-                <option value="draft">草稿审批</option>
-                <option value="countdown">倒计时自动发</option>
-                <option value="auto">无人值守全自动</option>
-                <option value="off">关闭此联系人</option>
-              </select>
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <label class="inline-flex items-center gap-1.5"><input v-model="contactOverrideForm.enabled" type="checkbox" class="accent-[#07c160]" /><span>允许处理该联系人</span></label>
-              <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="!contactOverrideForm.username.trim()" @click="saveContactOverride">
-                保存覆盖设置
-              </button>
-            </div>
-            <div v-if="contactSettingEntries.length" class="flex flex-wrap gap-1 pt-1 border-t border-[var(--app-border,#f1f5f9)]">
-              <span v-for="[u, st] in contactSettingEntries" :key="u" class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f8fafc)] border border-[var(--app-border,#eee)] text-[10px] font-mono">
-                {{ u }} · {{ st.mode }}{{ st.enabled ? '' : ' · off' }}
-              </span>
-            </div>
-          </section>
-        </div>
       </div>
 
       <!-- ==================== 6. 分层群发（草稿预览室） ==================== -->
@@ -850,9 +1000,34 @@
               <label class="inline-flex items-center gap-1.5 cursor-pointer"><input v-model="broadcastForm.ai_variant_enabled" type="checkbox" class="accent-[#07c160]" /><span>启用 AI 话术微变体（失败自动回退模板）</span></label>
               <select v-model="broadcastForm.schedule_mode" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
                 <option value="immediate">立即排期</option>
-                <option value="calendar">指定日期时间</option>
+                <option value="calendar">指定日期时间 / 周期排期</option>
               </select>
               <input v-if="broadcastForm.schedule_mode === 'calendar'" v-model="broadcastForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+              <select v-if="broadcastForm.schedule_mode === 'calendar'" v-model="broadcastForm.recurrence_type" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+                <option value="none">一次性（不重复）</option>
+                <option value="weekly">每周重复</option>
+                <option value="monthly">每月重复</option>
+              </select>
+            </div>
+            <div v-if="broadcastForm.schedule_mode === 'calendar' && broadcastForm.recurrence_type !== 'none'" class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-wrap items-center gap-3 text-[11px]">
+              <label class="inline-flex items-center gap-1">
+                <span>每隔</span>
+                <input v-model.number="broadcastForm.recurrence_interval" type="number" min="1" max="12" class="h-7 w-14 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+                <span>{{ broadcastForm.recurrence_type === 'weekly' ? '周' : '个月' }}</span>
+              </label>
+              <label class="inline-flex items-center gap-1">
+                <span>最多重复</span>
+                <input v-model.number="broadcastForm.recurrence_max_runs" type="number" min="0" max="365" class="h-7 w-16 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+                <span>次（0=不限）</span>
+              </label>
+              <label class="inline-flex items-center gap-1">
+                <span>截止日期</span>
+                <input v-model="broadcastForm.recurrenceUntilLocal" type="date" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              </label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input v-model="broadcastForm.recurrence_auto_confirm" type="checkbox" class="accent-[#07c160]" />
+                <span>每期完成后自动确认下期（不勾选则仅生成下期草稿待确认）</span>
+              </label>
             </div>
             <div class="text-[10px] leading-relaxed text-[var(--app-text-muted,#888)]">
               AI 微变体使用「设置 → AI 服务 → 按场景分流 → 群发 AI 话术微变体」；超时、报错或空结果自动回退模板，数字/日期/承诺保持不变。
@@ -951,13 +1126,19 @@
         </section>
 
         <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
-          <div class="text-sm font-semibold">群发任务列表（{{ broadcastJobs.length }}）</div>
-          <div v-if="!broadcastJobs.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无群发任务</div>
-          <div v-for="j in broadcastJobs" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex flex-col gap-1.5">
+          <div class="text-sm font-semibold">群发与排期任务列表（{{ unifiedBroadcastJobs.length }}）</div>
+          <div v-if="!unifiedBroadcastJobs.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无群发或排期任务</div>
+          <div v-for="j in unifiedBroadcastJobs" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-medium">{{ jobTitle(j) }}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px]" :class="j.kind === 'calendar_task' ? 'bg-indigo-50 text-indigo-700' : 'bg-gray-100 text-gray-700'">{{ j.kind === 'calendar_task' ? '定时排期' : '立即群发' }}</span>
                 <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
+                <span v-if="j.config?.recurrence_type && j.config.recurrence_type !== 'none'" class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
+                  每{{ j.config.recurrence_interval || 1 }}{{ j.config.recurrence_type === 'weekly' ? '周' : '月' }} · 第{{ j.config.occurrence_index || 1 }}期{{ j.config.recurrence_auto_confirm ? ' · 自动确认' : ' · 下期草稿' }}
+                </span>
+                <span v-if="j.config?.files?.length" class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">附件 {{ j.config.files.length }}</span>
+                <span v-if="j.config?.ai_variant_enabled" class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px]">AI微变体</span>
                 <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
               </div>
               <div class="flex items-center gap-1.5 flex-wrap">
@@ -970,14 +1151,14 @@
               </div>
             </div>
             <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">
-              进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 失败 {{ j.progress.failed }} · 结果未知 {{ j.progress.outcomeUnknown }}
+              <span v-if="j.config?.scheduled_at">排期 {{ formatTs(j.config.scheduled_at) }} · </span>进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 失败 {{ j.progress.failed }} · 结果未知 {{ j.progress.outcomeUnknown }}
             </div>
           </div>
         </section>
       </div>
 
-      <!-- ==================== 7. T+N 旅程与自然日历 ==================== -->
-      <div v-else-if="activeTab === 'journey'" class="max-w-6xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+      <!-- ==================== 7. T+N 旅程与分支规则（收纳于后台设置） ==================== -->
+      <div v-else-if="activeTab === 'settings' && settingsSubTab === 'journey'" class="max-w-5xl mx-auto flex flex-col gap-4 pb-8 text-xs">
         <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-3">
           <div class="flex items-start justify-between gap-2 flex-wrap">
             <div>
@@ -1122,177 +1303,19 @@
           </div>
         </section>
 
-        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
-          <div class="text-sm font-semibold">待确认旅程草稿（{{ pendingJourneyRuns.length }}）</div>
-          <div v-if="!pendingJourneyRuns.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-2">暂无待确认草稿</div>
-          <div v-for="r in pendingJourneyRuns" :key="r.id" class="flex flex-col gap-1.5 border-b border-[var(--app-border,#f1f5f9)] py-2 last:border-b-0">
-            <div class="flex items-center justify-between gap-2">
-              <div class="font-medium">{{ r.target.displayName }} · {{ stageLabel(r.target.journeyStage) }} · {{ r.target.stepTitle || r.target.stepId }}</div>
-              <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">{{ runStatusLabel(r.status) }}</span>
-            </div>
-            <textarea
-              :value="journeyRunEdits[r.id] ?? r.target.renderedText"
-              rows="2"
-              class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-white text-[11.5px] resize-y"
-              @input="journeyRunEdits[r.id] = $event.target.value"
-            />
-            <div class="flex items-center justify-between gap-2">
-              <span v-if="r.target.skipReason === 'unfilled_placeholder'" class="text-rose-600 text-[10.5px]">含未填占位符，请先补全后再通过</span>
-              <span v-else class="text-[10.5px] text-[var(--app-text-muted,#888)]">批准后将走统一动作网关真实发送，并推进旅途 SOP 进度</span>
-              <div class="flex items-center gap-1.5">
-                <button type="button" class="px-2.5 py-1 rounded border border-rose-200 text-rose-600 text-[11px] hover:bg-rose-50" @click="rejectJourneyRun(r)">驳回</button>
-                <button type="button" class="px-3 py-1 rounded bg-[#07c160] text-white text-[11px] font-medium disabled:opacity-50" :disabled="actionBusyId === r.id" @click="approveJourneyRun(r)">
-                  {{ actionBusyId === r.id ? '发送中…' : '通过并真实发送' }}
-                </button>
-              </div>
-            </div>
+        <div class="flex items-center justify-between gap-2 rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] px-4 py-2.5 flex-wrap">
+          <span class="text-[var(--app-text-secondary,#555)]">
+            待确认旅程草稿（{{ pendingJourneyRuns.length }}）已汇流至「📥 待审与接管」；定时与周期性自然日历排期已合并至「📣 群发与排期」。
+          </span>
+          <div class="flex items-center gap-2">
+            <button type="button" class="px-2.5 py-1 rounded-md border border-[#07c160]/40 text-[#07c160] hover:bg-[#07c160]/8" @click="switchTab('inbox')">待审与接管 →</button>
+            <button type="button" class="px-2.5 py-1 rounded-md border border-[var(--app-border,#d1d5db)] hover:border-[#07c160]" @click="switchTab('broadcast')">群发与排期 →</button>
           </div>
-        </section>
-
-        <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
-          <div class="text-sm font-semibold">自然日历排期（支持一次性 / 每周 / 每月重复，先草稿后确认）</div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input v-model="calendarForm.title" type="text" placeholder="排期标题（如：周五案例群发）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            <input v-model="calendarForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            <select v-model="calendarForm.recurrence_type" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
-              <option value="none">一次性（不重复）</option>
-              <option value="weekly">每周重复</option>
-              <option value="monthly">每月重复</option>
-            </select>
-          </div>
-          <div v-if="calendarForm.recurrence_type !== 'none'" class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-wrap items-center gap-3 text-[11px]">
-            <label class="inline-flex items-center gap-1">
-              <span>每隔</span>
-              <input v-model.number="calendarForm.recurrence_interval" type="number" min="1" max="12" class="h-7 w-14 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
-              <span>{{ calendarForm.recurrence_type === 'weekly' ? '周' : '个月' }}</span>
-            </label>
-            <label class="inline-flex items-center gap-1">
-              <span>最多重复</span>
-              <input v-model.number="calendarForm.recurrence_max_runs" type="number" min="0" max="365" class="h-7 w-16 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
-              <span>次（0=不限）</span>
-            </label>
-            <label class="inline-flex items-center gap-1">
-              <span>截止日期</span>
-              <input v-model="calendarForm.recurrenceUntilLocal" type="date" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
-            </label>
-            <label class="inline-flex items-center gap-1.5 cursor-pointer">
-              <input v-model="calendarForm.recurrence_auto_confirm" type="checkbox" class="accent-[#07c160]" />
-              <span>每期完成后自动确认下期（不勾选则仅生成下期草稿待确认）</span>
-            </label>
-          </div>
-          <div v-if="calendarScheduleHint" class="text-[10.5px] leading-relaxed" :class="calendarScheduleHintClass">
-            {{ calendarScheduleHint }}
-          </div>
-          <textarea v-model="calendarForm.text" rows="2" placeholder="文案，支持 {displayName} / {shortName}（可留空，仅发送下方附件）" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
-          <AttachmentDropField
-            v-model="calendarForm.filesText"
-            title="排期附件（图片 / 视频 / 文件，可选）"
-            hint="支持点击选择、拖拽本地文件或手动粘贴绝对路径（每行一个，带不带双引号均可）。"
-            :rows="1"
-            :disabled="journeyBusy"
-          />
-          <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-col gap-1.5">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">指定群聊目标（只读本地群目录，可多选；仅选群聊时不会拉取全量好友）</span>
-              <div class="flex items-center gap-1.5">
-                <input
-                  v-model="calendarGroupQuery"
-                  type="text"
-                  placeholder="搜索群名称 / wxid"
-                  class="h-7 w-40 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px]"
-                  @keyup.enter="loadCalendarGroups"
-                />
-                <button
-                  type="button"
-                  class="h-7 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px] hover:border-[#07c160] disabled:opacity-50"
-                  :disabled="calendarGroupLoading"
-                  @click="loadCalendarGroups"
-                >
-                  {{ calendarGroupLoading ? '读取中…' : '搜索群聊' }}
-                </button>
-              </div>
-            </div>
-            <div v-if="calendarForm.groups.length" class="flex flex-wrap gap-1">
-              <span
-                v-for="g in calendarForm.groups"
-                :key="g.username"
-                class="inline-flex items-center gap-1 max-w-full pl-1.5 pr-1 py-0.5 rounded-full border border-[#07c160]/35 bg-[#07c160]/8 text-[10.5px]"
-                :title="g.username"
-              >
-                <span class="px-1 py-0.5 rounded bg-[#07c160]/15 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
-                <span class="truncate max-w-[140px]">{{ g.displayName }}</span>
-                <span class="font-mono text-[9px] text-[var(--app-text-muted,#888)] truncate max-w-[90px]">{{ g.username }}</span>
-                <button
-                  type="button"
-                  class="w-4 h-4 inline-flex items-center justify-center rounded-full text-rose-600 hover:bg-rose-50 font-bold leading-none"
-                  title="移除群聊目标"
-                  @click="removeCalendarGroup(g.username)"
-                >
-                  ×
-                </button>
-              </span>
-            </div>
-            <div v-if="calendarGroupOptions.length" class="max-h-28 overflow-y-auto rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] divide-y divide-[var(--app-border,#f1f5f9)]">
-              <button
-                v-for="g in calendarGroupOptions"
-                :key="g.username"
-                type="button"
-                class="w-full text-left px-2 py-1 flex items-center justify-between gap-2 hover:bg-[#07c160]/8 text-[11px]"
-                @click="toggleCalendarGroup(g)"
-              >
-                <span class="min-w-0 flex items-center gap-1.5">
-                  <span class="px-1 py-0.5 rounded bg-[#07c160]/12 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
-                  <span class="font-medium truncate">{{ g.displayName || g.username }}</span>
-                  <span class="font-mono text-[9.5px] text-[var(--app-text-muted,#888)] truncate">{{ g.username }}</span>
-                </span>
-                <span class="text-[10.5px] shrink-0" :class="isCalendarGroupSelected(g.username) ? 'text-[#07c160] font-medium' : 'text-[var(--app-text-muted,#888)]'">
-                  {{ isCalendarGroupSelected(g.username) ? '已选 ✓' : '选择' }}
-                </span>
-              </button>
-            </div>
-            <div v-else class="text-[10px] text-[var(--app-text-muted,#888)]">
-              {{ calendarGroupLoading ? '正在读取本地群聊…' : '点击「搜索群聊」读取本地群列表（不选则不限指定群聊）' }}
-            </div>
-          </div>
-          <textarea v-model="calendarForm.usernamesText" rows="1" placeholder="指定客户 wxid（每行一个；若未选群聊且此处留空，则按安全规则向全部可触达客户排期）" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <label class="inline-flex items-center gap-1.5 cursor-pointer">
-              <input v-model="calendarForm.ai_variant_enabled" type="checkbox" class="accent-[#07c160]" />
-              <span>启用 AI 话术微变体（失败自动回退模板）</span>
-            </label>
-            <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="journeyBusy" @click="createCalendarDraft">生成排期草稿</button>
-          </div>
-          <div v-if="calendarPreview" class="text-[11px] text-[var(--app-text-muted,#777)]">
-            预览：可发送 {{ calendarPreview.eligibleCount }} 个目标<template v-if="calendarPreview.targetTypeCounts">（好友 {{ calendarPreview.targetTypeCounts.friend || 0 }} / 群聊 {{ calendarPreview.targetTypeCounts.group || 0 }}）</template>，跳过 {{ calendarPreview.skippedCount }} 人<template v-if="calendarPreview.variantStats && (calendarPreview.variantStats.ai || calendarPreview.variantStats.template)"> · AI微变体 {{ calendarPreview.variantStats.ai || 0 }} / 模板 {{ calendarPreview.variantStats.template || 0 }}</template>；请在下方列表点「确认排期」后才生效。
-          </div>
-          <div v-if="!calendarTasks.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-1">暂无自然日历排期任务</div>
-          <div v-for="j in calendarTasks" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex items-center justify-between gap-2 flex-wrap">
-            <div>
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <span class="font-medium">{{ jobTitle(j) }}</span>
-                <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
-                <span v-if="j.config?.recurrence_type && j.config.recurrence_type !== 'none'" class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
-                  每{{ j.config.recurrence_interval || 1 }}{{ j.config.recurrence_type === 'weekly' ? '周' : '月' }} · 第{{ j.config.occurrence_index || 1 }}期{{ j.config.recurrence_auto_confirm ? ' · 自动确认' : ' · 下期草稿' }}
-                </span>
-                <span v-if="j.config?.files?.length" class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">附件 {{ j.config.files.length }}</span>
-                <span v-if="j.config?.ai_variant_enabled" class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px]">AI微变体</span>
-                <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
-              </div>
-              <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">排期：{{ formatTs(j.config?.scheduled_at) }} · 进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 结果未知 {{ j.progress.outcomeUnknown }}</div>
-            </div>
-            <div class="flex items-center gap-1.5 flex-wrap">
-              <button v-if="j.status === 'draft'" type="button" class="px-2.5 py-1 rounded bg-[#07c160] text-white text-[10.5px]" @click="confirmJob(j)">确认排期</button>
-              <button v-if="['active','running'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'pause')">暂停</button>
-              <button v-if="j.status === 'paused'" type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px]" @click="jobAction(j, 'resume')">恢复</button>
-              <button v-if="['draft','active','running','paused'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'cancel')">取消</button>
-              <button v-if="['draft','cancelled','completed'].includes(j.status)" type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px]" @click="jobAction(j, 'delete')">删除</button>
-            </div>
-          </div>
-        </section>
+        </div>
       </div>
 
-      <!-- ==================== 8. 更多动作（能力清单 / 群聊成员 / 找人 / 自动通过好友） ==================== -->
-      <div v-else-if="activeTab === 'actions'" class="max-w-6xl mx-auto flex flex-col gap-4 pb-8 text-xs">
+      <!-- ==================== 8. 群目录与能力清单（收纳于后台设置） ==================== -->
+      <div v-else-if="activeTab === 'settings' && settingsSubTab === 'actions'" class="max-w-5xl mx-auto flex flex-col gap-4 pb-8 text-xs">
         <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
           <div class="flex items-start justify-between gap-2 flex-wrap">
             <div>
@@ -1438,6 +1461,8 @@
           </div>
         </section>
       </div>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -1452,20 +1477,26 @@ import { inferAttachmentMessageType, parseAttachmentPaths } from '~/utils/attach
 
 useHead({ title: '自动化中心 - 微信数据分析工具' })
 
+const route = useRoute()
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
 const { selectedAccount } = storeToRefs(chatAccounts)
 
 const tabs = [
-  { id: 'governor', label: '⚙️ 执行器与防风控' },
-  { id: 'send', label: '🚀 真实发送' },
+  { id: 'inbox', label: '📥 待审与接管' },
   { id: 'ai', label: '🤖 AI 自动回复' },
-  { id: 'broadcast', label: '📣 分层群发' },
-  { id: 'journey', label: '🧭 旅程与日历' },
-  { id: 'actions', label: '🧩 更多动作' },
-  { id: 'outbox', label: '📜 动作账本' },
-  { id: 'insights', label: '🔄 联系人变化' },
+  { id: 'broadcast', label: '📣 群发与排期' },
+  { id: 'settings', label: '⚙️ 旅程与后台设置' },
 ]
+const settingsSubTabs = [
+  { id: 'journey', label: '🧭 T+N 旅程与分支规则' },
+  { id: 'governor', label: '🛡️ 执行器与防风控' },
+  { id: 'send', label: '🚀 单发调试' },
+  { id: 'outbox', label: '📒 动作账本' },
+  { id: 'actions', label: '🧩 群目录与能力清单' },
+  { id: 'insights', label: '👥 联系人变化' },
+]
+const SETTINGS_SUB_IDS = new Set(settingsSubTabs.map((s) => s.id))
 
 const adapterModes = [
   { id: 'clipboard_only', label: '仅复制模式', tag: '零触碰', badgeClass: 'bg-gray-100 text-gray-600', desc: '只把内容写入系统剪贴板，完全不碰微信窗口，最安全的兜底模式。' },
@@ -1473,7 +1504,8 @@ const adapterModes = [
   { id: 'wecom_api', label: '企微 / 外部 Bridge', tag: '零风控插槽', badgeClass: 'bg-blue-100 text-blue-700', desc: '预留标准 HTTP 发送插槽，后续高频群发/自动通过好友可切企业微信官方 API。' },
 ]
 
-const activeTab = ref('governor')
+const activeTab = ref('inbox')
+const settingsSubTab = ref('journey')
 const loading = ref(false)
 const saving = ref(false)
 const calibrating = ref(false)
@@ -1556,7 +1588,10 @@ const aiCfg = ref({
   include_groups: false,
   auto_tag_enabled: false,
   auto_tag_quiet_seconds: 60,
+  knowledge_base_id: '',
+  crm_contacts_only: true,
 })
+const knowledgeBases = ref([])
 const takeovers = ref([])
 const contactSettings = ref({})
 const autoReplyEvents = ref([])
@@ -1600,6 +1635,11 @@ const broadcastForm = ref({
   ai_variant_enabled: false,
   schedule_mode: 'immediate',
   scheduledLocal: '',
+  recurrence_type: 'none',
+  recurrence_interval: 1,
+  recurrence_max_runs: 0,
+  recurrenceUntilLocal: '',
+  recurrence_auto_confirm: false,
   pools: [],
   intentTiers: [],
   stages: [],
@@ -1663,6 +1703,22 @@ const calendarTasks = ref([])
 const schedulerStatus = ref(null)
 const jobActionBusyId = ref('')
 const pendingJourneyRuns = computed(() => (journeyJob.value?.runs || []).filter((r) => r.status === 'pending_approval'))
+const inboxAiPendingCount = computed(
+  () => (autoReplyEvents.value || []).filter((ev) => ['pending_approval', 'countdown', 'auto_queued'].includes(ev.status)).length
+)
+const inboxPendingCount = computed(
+  () => inboxAiPendingCount.value + pendingJourneyRuns.value.length + (takeovers.value?.length || 0) + (accountState.value.circuitOpen ? 1 : 0)
+)
+const unifiedBroadcastJobs = computed(() => {
+  const seen = new Set()
+  const list = []
+  for (const j of [...(broadcastJobs.value || []), ...(calendarTasks.value || [])]) {
+    if (!j?.id || seen.has(j.id)) continue
+    seen.add(j.id)
+    list.push(j)
+  }
+  return list.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+})
 
 const intentLabel = (id) => intentOptions.find((x) => x.id === id)?.label || id || '未分层'
 const stageLabel = (id) => journeyStageOptions.find((x) => x.id === id)?.label || id || '—'
@@ -1873,15 +1929,36 @@ const loadInsights = async () => {
   }
 }
 
+const loadKnowledgeBases = async () => {
+  try {
+    const resp = await api.listKnowledgeBases(selectedAccount.value || '')
+    knowledgeBases.value = resp?.items || resp?.bases || (Array.isArray(resp) ? resp : [])
+  } catch (_) {
+    knowledgeBases.value = []
+  }
+}
+
+const loadInbox = async () => {
+  if (!selectedAccount.value) return
+  await Promise.all([
+    loadSettings(),
+    loadAutoReply(),
+    loadJourneyPanel(),
+    loadFriendAutoSettings(),
+  ])
+}
+
 const refreshCurrent = async () => {
-  if (activeTab.value === 'governor') await loadSettings()
-  else if (activeTab.value === 'outbox') await loadOutbox()
-  else if (activeTab.value === 'insights') await loadInsights()
-  else if (activeTab.value === 'ai') await loadAutoReply()
+  if (activeTab.value === 'inbox') await loadInbox()
+  else if (activeTab.value === 'ai') await Promise.all([loadAutoReply(), loadKnowledgeBases()])
   else if (activeTab.value === 'broadcast') await loadBroadcastPanel()
-  else if (activeTab.value === 'journey') await loadJourneyPanel()
-  else if (activeTab.value === 'actions') await loadActionsPanel()
-  else if (activeTab.value === 'send') await loadSettings()
+  else if (activeTab.value === 'settings') {
+    if (settingsSubTab.value === 'governor' || settingsSubTab.value === 'send') await loadSettings()
+    else if (settingsSubTab.value === 'outbox') await loadOutbox()
+    else if (settingsSubTab.value === 'insights') await loadInsights()
+    else if (settingsSubTab.value === 'journey') await loadJourneyPanel()
+    else if (settingsSubTab.value === 'actions') await loadActionsPanel()
+  }
 }
 
 const loadAutoReply = async () => {
@@ -2047,6 +2124,10 @@ const buildBroadcastPayload = () => {
     }))
     .filter((g) => g.username)
   const includeGroups = !!broadcastForm.value.include_groups || selectedGroups.length > 0
+  const isCalendar = broadcastForm.value.schedule_mode === 'calendar'
+  const untilTs = isCalendar && broadcastForm.value.recurrenceUntilLocal
+    ? localInputToTs(`${broadcastForm.value.recurrenceUntilLocal}T23:59:59`)
+    : 0
   return {
     account: selectedAccount.value || '',
     title: broadcastForm.value.title.trim(),
@@ -2054,7 +2135,12 @@ const buildBroadcastPayload = () => {
     files: parseAttachmentPaths(broadcastForm.value.filesText),
     ai_variant_enabled: !!broadcastForm.value.ai_variant_enabled,
     schedule_mode: broadcastForm.value.schedule_mode,
-    scheduled_at: broadcastForm.value.schedule_mode === 'calendar' ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
+    scheduled_at: isCalendar ? localInputToTs(broadcastForm.value.scheduledLocal) : 0,
+    recurrence_type: isCalendar ? (broadcastForm.value.recurrence_type || 'none') : 'none',
+    recurrence_interval: isCalendar ? Math.max(1, Number(broadcastForm.value.recurrence_interval || 1)) : 1,
+    recurrence_until: untilTs,
+    recurrence_max_runs: isCalendar ? Math.max(0, Number(broadcastForm.value.recurrence_max_runs || 0)) : 0,
+    recurrence_auto_confirm: isCalendar ? !!broadcastForm.value.recurrence_auto_confirm : false,
     filters: {
       pools: [...broadcastForm.value.pools],
       intent_tiers: [...broadcastForm.value.intentTiers],
@@ -2134,7 +2220,7 @@ const removeBroadcastGroup = (username) => {
 }
 const loadBroadcastPanel = async () => {
   if (!selectedAccount.value) return
-  await Promise.all([loadBroadcastJobs(), loadSchedulerStatus(), loadBroadcastGroups()])
+  await Promise.all([loadBroadcastJobs(), loadCalendarTasksOnly(), loadSchedulerStatus(), loadBroadcastGroups()])
 }
 const runBroadcastPreview = async () => {
   if (broadcastBusy.value) return
@@ -2178,13 +2264,19 @@ const createBroadcastDraft = async () => {
   }
   broadcastBusy.value = true
   try {
-    const resp = await api.createBroadcast(payload)
+    const isCalendar = payload.schedule_mode === 'calendar'
+    const resp = isCalendar
+      ? await api.createCalendarTask({ ...payload, title: payload.title || '自动排期触达' })
+      : await api.createBroadcast(payload)
     broadcastPreview.value = resp?.preview || broadcastPreview.value
     initBroadcastDraft(resp?.job || null)
-    await loadBroadcastJobs()
+    await Promise.all([loadBroadcastJobs(), loadCalendarTasksOnly()])
     const counts = resp?.preview?.targetTypeCounts || {}
     const groupExtra = counts.group ? `，含群聊 ${counts.group} 个` : ''
-    showNotice(`草稿任务已创建（${resp?.preview?.eligibleCount || 0} 个目标${groupExtra}），请检查并确认后才开始排期`)
+    const recExtra = isCalendar && payload.recurrence_type !== 'none'
+      ? `（周期：每${payload.recurrence_interval}${payload.recurrence_type === 'weekly' ? '周' : '月'}）`
+      : ''
+    showNotice(`草稿任务已创建${recExtra}（${resp?.preview?.eligibleCount || 0} 个目标${groupExtra}），请检查并确认后才开始排期`)
   } catch (e) {
     showError(e?.message || '创建草稿任务失败')
   } finally {
@@ -2853,14 +2945,29 @@ const acceptFriendNow = async () => {
   }
 }
 
+const switchSettingsSubTab = (subId) => {
+  activeTab.value = 'settings'
+  settingsSubTab.value = SETTINGS_SUB_IDS.has(subId) ? subId : 'journey'
+  if (settingsSubTab.value === 'outbox') void loadOutbox()
+  if (settingsSubTab.value === 'insights') void loadInsights()
+  if (settingsSubTab.value === 'journey') void loadJourneyPanel()
+  if (settingsSubTab.value === 'actions') void loadActionsPanel()
+  if (settingsSubTab.value === 'governor' || settingsSubTab.value === 'send') void loadSettings()
+}
+
 const switchTab = (id) => {
+  if (SETTINGS_SUB_IDS.has(id)) {
+    switchSettingsSubTab(id)
+    return
+  }
   activeTab.value = id
-  if (id === 'outbox') void loadOutbox()
-  if (id === 'insights') void loadInsights()
-  if (id === 'ai') void loadAutoReply()
+  if (id === 'inbox') void loadInbox()
+  if (id === 'ai') {
+    void loadAutoReply()
+    void loadKnowledgeBases()
+  }
   if (id === 'broadcast') void loadBroadcastPanel()
-  if (id === 'journey') void loadJourneyPanel()
-  if (id === 'actions') void loadActionsPanel()
+  if (id === 'settings') switchSettingsSubTab(settingsSubTab.value)
 }
 
 const selectWindow = (pid, hwnd) => {
@@ -3021,10 +3128,13 @@ watch(selectedAccount, () => {
   broadcastGroupOptions.value = []
   broadcastForm.value.groups = []
   void loadSettings()
-  if (activeTab.value === 'ai') void loadAutoReply()
+  if (activeTab.value === 'inbox') void loadInbox()
+  if (activeTab.value === 'ai') {
+    void loadAutoReply()
+    void loadKnowledgeBases()
+  }
   if (activeTab.value === 'broadcast') void loadBroadcastPanel()
-  if (activeTab.value === 'journey') void loadJourneyPanel()
-  if (activeTab.value === 'actions') void loadActionsPanel()
+  if (activeTab.value === 'settings') switchSettingsSubTab(settingsSubTab.value)
 })
 
 onBeforeUnmount(() => {
@@ -3034,7 +3144,12 @@ onBeforeUnmount(() => {
 
 onMounted(async () => {
   await chatAccounts.ensureLoaded()
-  await loadSettings()
   fillFileHelper()
+  const qTab = String(route.query?.tab || '').trim()
+  if (qTab && (['inbox', 'ai', 'broadcast', 'settings'].includes(qTab) || SETTINGS_SUB_IDS.has(qTab))) {
+    switchTab(qTab)
+  } else {
+    await loadInbox()
+  }
 })
 </script>

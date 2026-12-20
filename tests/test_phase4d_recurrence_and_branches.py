@@ -253,3 +253,32 @@ def test_journey_branch_rules_suggest_apply_and_exit_precedence(tmp_path: Path):
     assert get_run(old_run["id"], root=tmp_path)["status"] == "cancelled"
     assert get_crm_contact(acc, "wxid_b", root=tmp_path)["journeyStage"] == "quoted"
     assert get_crm_contact(acc, "wxid_d", root=tmp_path)["journeyStage"] == "new_icebreak"
+
+
+def test_has_contact_replied_since_ignores_self_sent_rows(tmp_path: Path, monkeypatch):
+    from wechat_decrypt_tool import journey_scheduler as js
+    from wechat_decrypt_tool import wcdb_realtime as wr
+
+    acc_dir = tmp_path / "wxid_dir_alias"
+    acc_dir.mkdir()
+    monkeypatch.setattr(js, "get_output_databases_dir", lambda: tmp_path)
+
+    class FakeConn:
+        native_wxid = "wxid_native_me"
+        account = "wxid_dir_alias"
+        handle = 1
+
+    rows = [
+        # Self message identified only by real_sender_id == 2 (no sender_username, no is_sender)
+        {"local_id": 11, "create_time": 2005, "real_sender_id": 2, "message_content": "我发的跟进"},
+        # Self message identified by sender_username == native_wxid (no is_sender)
+        {"local_id": 12, "create_time": 2010, "sender_username": "wxid_native_me", "message_content": "我再发一句"},
+    ]
+    monkeypatch.setattr(wr.WCDB_REALTIME, "ensure_connected", lambda d: FakeConn())
+    monkeypatch.setattr(wr, "get_messages", lambda handle, target, limit=30, offset=0: list(rows))
+
+    assert js._has_contact_replied_since("wxid_dir_alias", "wxid_customer", 2000) is False
+
+    # Adding an actual customer message must return True
+    rows.append({"local_id": 13, "create_time": 2020, "sender_username": "wxid_customer", "real_sender_id": 9, "message_content": "好的谢谢"})
+    assert js._has_contact_replied_since("wxid_dir_alias", "wxid_customer", 2000) is True
