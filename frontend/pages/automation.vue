@@ -1019,6 +1019,64 @@
               </select>
             </label>
           </div>
+          <div class="border-t border-[var(--app-border,#f1f5f9)] pt-2.5 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <div class="text-xs font-semibold">条件分支规则（按意向分层 / 是否回复自动跳转 SOP 阶段）</div>
+                <div class="text-[10.5px] text-[var(--app-text-muted,#888)] mt-0.5">
+                  退出门槛（已成交 / 无效勿扰 / 人工接管 / 硬隔离池）始终优先；默认「仅建议」不自动改阶段，改为「自动跳转」并保存后将在旅程扫描时执行并取消旧阶段未发条目。
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[10.5px] hover:border-[#07c160]" @click="addRecommendedBranchRules">一键添加推荐规则</button>
+                <button type="button" class="px-2 py-0.5 rounded border border-[#07c160]/40 text-[#07c160] text-[10.5px] hover:bg-[#07c160]/8" @click="addJourneyBranchRule">+ 新增分支</button>
+              </div>
+            </div>
+            <div v-if="!journeyCfg.branch_rules.length" class="text-[10.5px] text-[var(--app-text-muted,#888)]">
+              暂未配置条件分支规则（线性按 T+N 推进）；可点击「一键添加推荐规则」快速体验。
+            </div>
+            <div v-for="(br, bIdx) in journeyCfg.branch_rules" :key="br.id || bIdx" class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2 flex-1 min-w-[180px]">
+                  <input v-model="br.enabled" type="checkbox" class="accent-[#07c160]" title="启用此分支规则" />
+                  <input v-model="br.name" type="text" placeholder="规则名称（如：破冰高意向快进）" class="h-7 flex-1 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[11px]" />
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <select v-model="br.mode" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px]">
+                    <option value="suggest">仅建议（不改阶段）</option>
+                    <option value="apply">自动跳转阶段</option>
+                  </select>
+                  <button type="button" class="px-2 py-0.5 rounded border border-rose-200 text-rose-600 text-[10.5px] hover:bg-rose-50" @click="removeJourneyBranchRule(bIdx)">删除</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-1.5 items-center text-[11px]">
+                <select v-model="br.from_stage" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]">
+                  <option value="*">任意阶段</option>
+                  <option v-for="st in journeyStageOptions" :key="st.id" :value="st.id">当前：{{ st.label }}</option>
+                </select>
+                <select v-model="br.condition" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]">
+                  <option value="intent_tier_in">意向分层命中</option>
+                  <option value="replied_after_enter">进入阶段后已回复</option>
+                  <option value="no_reply_days">连续 N 天无回复</option>
+                </select>
+                <div v-if="br.condition === 'intent_tier_in'" class="flex flex-wrap gap-1">
+                  <label v-for="t in intentOptions.slice(0, 3)" :key="t.id" class="inline-flex items-center gap-0.5 cursor-pointer text-[10px]">
+                    <input v-model="br.condition_tiers" type="checkbox" :value="t.id" class="accent-[#07c160]" />
+                    <span>{{ t.label.slice(0, 2) }}</span>
+                  </label>
+                </div>
+                <label v-else-if="br.condition === 'no_reply_days'" class="inline-flex items-center gap-1 text-[10.5px]">
+                  <span>满</span>
+                  <input v-model.number="br.condition_days" type="number" min="1" max="180" class="h-7 w-14 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+                  <span>天无回复</span>
+                </label>
+                <span v-else class="text-[10.5px] text-[var(--app-text-muted,#888)]">只读实时库检测回复</span>
+                <select v-model="br.to_stage" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]">
+                  <option v-for="st in journeyStageOptions" :key="st.id" :value="st.id">跳至 → {{ st.label }}</option>
+                </select>
+              </div>
+            </div>
+          </div>
           <div class="flex items-center justify-between gap-2 flex-wrap pt-1">
             <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">
               调度器：{{ schedulerStatus?.running ? '运行中' : '未检测到（后端启动后自动运行）' }}<span v-if="journeyJob"> · 旅程任务状态：{{ jobStatusLabel(journeyJob.status) }}</span>
@@ -1031,6 +1089,19 @@
                 {{ journeyBusy ? '扫描中…' : '立即扫描一轮 T+N' }}
               </button>
             </div>
+          </div>
+        </section>
+
+        <section v-if="journeyBranchMatches.length" class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 flex flex-col gap-2">
+          <div class="text-sm font-semibold text-indigo-900">命中条件分支预览（{{ journeyBranchMatches.length }}）</div>
+          <div v-for="m in journeyBranchMatches" :key="m.username + ':' + m.ruleId" class="flex items-center justify-between gap-2 border-b border-indigo-100 py-1.5 last:border-b-0">
+            <div class="min-w-0">
+              <div class="font-medium truncate">{{ m.displayName }} · {{ stageLabel(m.fromStage) }} → {{ stageLabel(m.toStage) }}</div>
+              <div class="text-[10.5px] text-indigo-800/80 truncate">{{ m.ruleName }}（{{ m.detail }}）</div>
+            </div>
+            <span class="px-1.5 py-0.5 rounded text-[10px] shrink-0" :class="m.mode === 'apply' ? 'bg-indigo-600 text-white' : 'bg-white border border-indigo-200 text-indigo-700'">
+              {{ m.mode === 'apply' ? '扫描将自动跳转' : '仅建议' }}
+            </span>
           </div>
         </section>
 
@@ -1079,10 +1150,35 @@
         </section>
 
         <section class="rounded-xl border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] p-4 flex flex-col gap-2.5">
-          <div class="text-sm font-semibold">自然日历排期（一次性指定日期时间，先草稿后确认）</div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div class="text-sm font-semibold">自然日历排期（支持一次性 / 每周 / 每月重复，先草稿后确认）</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <input v-model="calendarForm.title" type="text" placeholder="排期标题（如：周五案例群发）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
             <input v-model="calendarForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
+            <select v-model="calendarForm.recurrence_type" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]">
+              <option value="none">一次性（不重复）</option>
+              <option value="weekly">每周重复</option>
+              <option value="monthly">每月重复</option>
+            </select>
+          </div>
+          <div v-if="calendarForm.recurrence_type !== 'none'" class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-wrap items-center gap-3 text-[11px]">
+            <label class="inline-flex items-center gap-1">
+              <span>每隔</span>
+              <input v-model.number="calendarForm.recurrence_interval" type="number" min="1" max="12" class="h-7 w-14 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              <span>{{ calendarForm.recurrence_type === 'weekly' ? '周' : '个月' }}</span>
+            </label>
+            <label class="inline-flex items-center gap-1">
+              <span>最多重复</span>
+              <input v-model.number="calendarForm.recurrence_max_runs" type="number" min="0" max="365" class="h-7 w-16 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+              <span>次（0=不限）</span>
+            </label>
+            <label class="inline-flex items-center gap-1">
+              <span>截止日期</span>
+              <input v-model="calendarForm.recurrenceUntilLocal" type="date" class="h-7 px-1.5 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)]" />
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input v-model="calendarForm.recurrence_auto_confirm" type="checkbox" class="accent-[#07c160]" />
+              <span>每期完成后自动确认下期（不勾选则仅生成下期草稿待确认）</span>
+            </label>
           </div>
           <div v-if="calendarScheduleHint" class="text-[10.5px] leading-relaxed" :class="calendarScheduleHintClass">
             {{ calendarScheduleHint }}
@@ -1175,6 +1271,9 @@
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-medium">{{ jobTitle(j) }}</span>
                 <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
+                <span v-if="j.config?.recurrence_type && j.config.recurrence_type !== 'none'" class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
+                  每{{ j.config.recurrence_interval || 1 }}{{ j.config.recurrence_type === 'weekly' ? '周' : '月' }} · 第{{ j.config.occurrence_index || 1 }}期{{ j.config.recurrence_auto_confirm ? ' · 自动确认' : ' · 下期草稿' }}
+                </span>
                 <span v-if="j.config?.files?.length" class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">附件 {{ j.config.files.length }}</span>
                 <span v-if="j.config?.ai_variant_enabled" class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px]">AI微变体</span>
                 <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
@@ -1535,9 +1634,11 @@ const journeyCfg = ref({
     won: 'draft',
     dormant: 'draft',
   },
+  branch_rules: [],
 })
 const journeyJob = ref(null)
 const journeyTasks = ref([])
+const journeyBranchMatches = ref([])
 const journeyRunEdits = ref({})
 const journeyBusy = ref(false)
 const calendarForm = ref({
@@ -1548,6 +1649,11 @@ const calendarForm = ref({
   usernamesText: '',
   groups: [],
   ai_variant_enabled: false,
+  recurrence_type: 'none',
+  recurrence_interval: 1,
+  recurrence_max_runs: 0,
+  recurrenceUntilLocal: '',
+  recurrence_auto_confirm: false,
 })
 const calendarGroupQuery = ref('')
 const calendarGroupOptions = ref([])
@@ -2173,7 +2279,75 @@ const refreshJourneyPreviewOnly = async () => {
   try {
     const resp = await api.previewJourney(selectedAccount.value)
     journeyTasks.value = resp?.tasks || []
+    journeyBranchMatches.value = resp?.branchMatches || []
   } catch (_) {}
+}
+const addJourneyBranchRule = () => {
+  const id = `branch_${Date.now().toString(36)}`
+  journeyCfg.value.branch_rules = [
+    ...(journeyCfg.value.branch_rules || []),
+    {
+      id,
+      enabled: true,
+      name: '新分支规则',
+      from_stage: 'new_icebreak',
+      condition: 'intent_tier_in',
+      condition_tiers: ['A_high'],
+      condition_days: 7,
+      to_stage: 'diagnose',
+      mode: 'suggest',
+    },
+  ]
+}
+const removeJourneyBranchRule = (idx) => {
+  const list = [...(journeyCfg.value.branch_rules || [])]
+  list.splice(idx, 1)
+  journeyCfg.value.branch_rules = list
+}
+const addRecommendedBranchRules = () => {
+  const presets = [
+    {
+      id: 'preset_high_intent',
+      enabled: true,
+      name: '破冰期命中 A 类高意向 → 转需求诊断',
+      from_stage: 'new_icebreak',
+      condition: 'intent_tier_in',
+      condition_tiers: ['A_high'],
+      condition_days: 7,
+      to_stage: 'diagnose',
+      mode: 'suggest',
+    },
+    {
+      id: 'preset_replied_icebreak',
+      enabled: true,
+      name: '破冰期客户主动回复 → 转需求诊断',
+      from_stage: 'new_icebreak',
+      condition: 'replied_after_enter',
+      condition_tiers: [],
+      condition_days: 7,
+      to_stage: 'diagnose',
+      mode: 'suggest',
+    },
+    {
+      id: 'preset_quoted_dormant',
+      enabled: true,
+      name: '方案报价后 7 天无回复 → 转沉默待激活',
+      from_stage: 'quoted',
+      condition: 'no_reply_days',
+      condition_tiers: [],
+      condition_days: 7,
+      to_stage: 'dormant',
+      mode: 'suggest',
+    },
+  ]
+  const existingIds = new Set((journeyCfg.value.branch_rules || []).map((r) => r.id))
+  const toAdd = presets.filter((p) => !existingIds.has(p.id))
+  if (!toAdd.length) {
+    showNotice('推荐分支规则已存在')
+    return
+  }
+  journeyCfg.value.branch_rules = [...(journeyCfg.value.branch_rules || []), ...toAdd]
+  showNotice(`已添加 ${toAdd.length} 条推荐分支规则（默认仅建议，请点「保存配置」生效）`)
 }
 const loadJourneyPanel = async () => {
   if (!selectedAccount.value) return
@@ -2189,14 +2363,22 @@ const loadJourneyPanel = async () => {
     const cfg = cfgRes?.config || {}
     const modes = { ...journeyCfg.value.stage_modes, ...(cfg.stage_modes || {}) }
     for (const st of journeyStageOptions) if (!modes[st.id]) modes[st.id] = 'draft'
+    const rules = Array.isArray(cfg.branch_rules)
+      ? cfg.branch_rules.map((r) => ({
+          ...r,
+          condition_tiers: Array.isArray(r.condition_tiers) ? [...r.condition_tiers] : [],
+        }))
+      : []
     journeyCfg.value = {
       enabled: !!cfg.enabled,
       auto_enroll_new_friends: !!cfg.auto_enroll_new_friends,
       delay_min_seconds: cfg.delay_min_seconds ?? 5,
       delay_max_seconds: cfg.delay_max_seconds ?? 20,
       stage_modes: modes,
+      branch_rules: rules,
     }
     journeyTasks.value = prevRes?.tasks || []
+    journeyBranchMatches.value = prevRes?.branchMatches || []
     calendarTasks.value = calRes?.items || []
     schedulerStatus.value = schedRes || schedulerStatus.value
     const jid = cfgRes?.job?.id || (jobsRes?.items || [])[0]?.id || ''
@@ -2222,10 +2404,15 @@ const saveJourneyCfg = async () => {
       account: selectedAccount.value || '',
       ...journeyCfg.value,
       stage_modes: { ...journeyCfg.value.stage_modes },
+      branch_rules: (journeyCfg.value.branch_rules || []).map((r) => ({
+        ...r,
+        condition_tiers: [...(r.condition_tiers || [])],
+      })),
     })
     if (resp?.config) {
       const modes = { ...journeyCfg.value.stage_modes, ...(resp.config.stage_modes || {}) }
-      journeyCfg.value = { ...journeyCfg.value, ...resp.config, stage_modes: modes }
+      const rules = Array.isArray(resp.config.branch_rules) ? resp.config.branch_rules : []
+      journeyCfg.value = { ...journeyCfg.value, ...resp.config, stage_modes: modes, branch_rules: rules }
     }
     showNotice(journeyCfg.value.enabled ? 'T+N 旅程自动化配置已保存并开启扫描' : 'T+N 旅程自动化配置已保存（当前关闭）')
     await loadJourneyPanel()
@@ -2244,7 +2431,9 @@ const runJourneyScan = async () => {
     if (j?.enabled === false) {
       showError('当前账号未开启 T+N 旅程自动化，请先勾选开启并保存配置')
     } else {
-      showNotice(`旅程扫描完成：新建草稿 ${j.createdDraft || 0} 条、自动排期 ${j.createdAuto || 0} 条、跳过退出 ${j.exited || 0} 条；到期发送 ${resp?.due?.sent || 0} 条`)
+      const brCount = (j.branchTransitions || []).length
+      const brNote = brCount ? `、条件分支跳转 ${brCount} 人` : ''
+      showNotice(`旅程扫描完成：新建草稿 ${j.createdDraft || 0} 条、自动排期 ${j.createdAuto || 0} 条、跳过退出 ${j.exited || 0} 条${brNote}；到期发送 ${resp?.due?.sent || 0} 条`)
     }
     await loadJourneyPanel()
   } catch (e) {
@@ -2350,6 +2539,9 @@ const createCalendarDraft = async () => {
       displayName: String(g?.displayName || g?.username || '').trim(),
     }))
     .filter((g) => g.username)
+  const untilTs = calendarForm.value.recurrenceUntilLocal
+    ? localInputToTs(`${calendarForm.value.recurrenceUntilLocal}T23:59:59`)
+    : 0
   journeyBusy.value = true
   try {
     const resp = await api.createCalendarTask({
@@ -2359,6 +2551,11 @@ const createCalendarDraft = async () => {
       files,
       scheduled_at: scheduledAt,
       ai_variant_enabled: !!calendarForm.value.ai_variant_enabled,
+      recurrence_type: calendarForm.value.recurrence_type || 'none',
+      recurrence_interval: Math.max(1, Number(calendarForm.value.recurrence_interval || 1)),
+      recurrence_until: untilTs,
+      recurrence_max_runs: Math.max(0, Number(calendarForm.value.recurrence_max_runs || 0)),
+      recurrence_auto_confirm: !!calendarForm.value.recurrence_auto_confirm,
       filters: {
         usernames: splitTextList(calendarForm.value.usernamesText),
         include_groups: selectedGroups.length > 0,

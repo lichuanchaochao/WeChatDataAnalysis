@@ -617,6 +617,7 @@ class JourneySettingsRequest(BaseModel):
     auto_enroll_new_friends: Optional[bool] = None
     delay_min_seconds: Optional[float] = None
     delay_max_seconds: Optional[float] = None
+    branch_rules: Optional[list[dict[str, Any]]] = None
 
 
 class JourneyRunRequest(BaseModel):
@@ -632,6 +633,11 @@ class CalendarTaskRequest(BaseModel):
     files: list[str] = []
     scheduled_at: float = 0.0
     ai_variant_enabled: bool = False
+    recurrence_type: str = "none"
+    recurrence_interval: int = 1
+    recurrence_until: float = 0.0
+    recurrence_max_runs: int = 0
+    recurrence_auto_confirm: bool = False
 
 
 def _broadcast_payload(req: BaseModel) -> dict[str, Any]:

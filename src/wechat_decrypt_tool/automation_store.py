@@ -253,6 +253,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             account TEXT PRIMARY KEY,
             enabled INTEGER NOT NULL DEFAULT 0,
             stage_modes_json TEXT NOT NULL DEFAULT '{}',
+            branch_rules_json TEXT NOT NULL DEFAULT '[]',
             auto_enroll_new_friends INTEGER NOT NULL DEFAULT 0,
             delay_min_seconds REAL NOT NULL DEFAULT 5.0,
             delay_max_seconds REAL NOT NULL DEFAULT 20.0,
@@ -274,6 +275,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             ON automation_runs(status, planned_at);
         """
     )
+    j_cols = {
+        r[1] for r in conn.execute("PRAGMA table_info(journey_auto_config)").fetchall()
+    }
+    if "branch_rules_json" not in j_cols:
+        conn.execute(
+            "ALTER TABLE journey_auto_config ADD COLUMN branch_rules_json TEXT NOT NULL DEFAULT '[]'"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1103,16 +1111,22 @@ def count_runs_by_status(job_id: str, root: Path | None = None) -> dict[str, int
 
 
 def cancel_pending_runs_for_contact(
-    account: str, username: str, *, reason: str = "exit", root: Path | None = None
+    account: str,
+    username: str,
+    *,
+    reason: str = "exit",
+    kinds: list[str] | set[str] | None = None,
+    root: Path | None = None,
 ) -> int:
     acc = str(account or "").strip()
     uname = str(username or "").strip()
     if not acc or not uname:
         return 0
+    kind_set = {str(k).strip() for k in (kinds or []) if str(k).strip()}
     with _connect(root) as conn:
         rows = conn.execute(
             """
-            SELECT r.id, r.target_json FROM automation_runs r
+            SELECT r.id, r.target_json, j.kind FROM automation_runs r
             JOIN automation_jobs j ON j.id = r.job_id
             WHERE j.account = ? AND r.status IN ('scheduled', 'pending_approval')
             """,
@@ -1120,6 +1134,8 @@ def cancel_pending_runs_for_contact(
         ).fetchall()
         ids: list[str] = []
         for r in rows:
+            if kind_set and str(r["kind"] or "") not in kind_set:
+                continue
             try:
                 target = json.loads(r["target_json"] or "{}")
             except Exception:
@@ -1144,18 +1160,71 @@ def cancel_pending_runs_for_contact(
 # ---------------------------------------------------------------------------
 
 JOURNEY_STAGE_MODES = {"off", "draft", "auto"}
+JOURNEY_BRANCH_CONDITIONS = {"intent_tier_in", "replied_after_enter", "no_reply_days"}
+JOURNEY_BRANCH_MODES = {"suggest", "apply"}
 DEFAULT_JOURNEY_AUTO_CONFIG: dict[str, Any] = {
     "enabled": False,
     "stage_modes": {},
+    "branch_rules": [],
     "auto_enroll_new_friends": False,
     "delay_min_seconds": 5.0,
     "delay_max_seconds": 20.0,
 }
 
 
+def _sanitize_branch_rules(raw_rules: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_rules, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw_rules[:30]):
+        if not isinstance(item, dict):
+            continue
+        cond = str(item.get("condition") or "").strip()
+        if cond not in JOURNEY_BRANCH_CONDITIONS:
+            continue
+        from_stage = str(item.get("from_stage") or "*").strip() or "*"
+        to_stage = str(item.get("to_stage") or "").strip()
+        if not to_stage or to_stage == from_stage:
+            continue
+        mode = str(item.get("mode") or "suggest").strip().lower()
+        if mode not in JOURNEY_BRANCH_MODES:
+            mode = "suggest"
+        rid = str(item.get("id") or f"branch_{idx + 1}").strip()[:40]
+        if not rid or rid in seen_ids:
+            rid = f"branch_{idx + 1}_{uuid.uuid4().hex[:6]}"
+        seen_ids.add(rid)
+        tiers_raw = item.get("condition_tiers")
+        tiers: list[str] = []
+        if isinstance(tiers_raw, list):
+            for t in tiers_raw:
+                ts = str(t or "").strip()
+                if ts and ts not in tiers:
+                    tiers.append(ts)
+        try:
+            days = max(1, min(180, int(item.get("condition_days") or 7)))
+        except (TypeError, ValueError):
+            days = 7
+        out.append(
+            {
+                "id": rid,
+                "enabled": bool(item.get("enabled", True)),
+                "name": str(item.get("name") or "").strip()[:80],
+                "from_stage": from_stage,
+                "condition": cond,
+                "condition_tiers": tiers,
+                "condition_days": days,
+                "to_stage": to_stage,
+                "mode": mode,
+            }
+        )
+    return out
+
+
 def _sanitize_journey_auto_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     base = dict(DEFAULT_JOURNEY_AUTO_CONFIG)
     base["stage_modes"] = {}
+    base["branch_rules"] = []
     if not isinstance(raw, dict):
         return base
     base["enabled"] = bool(raw.get("enabled", False))
@@ -1179,6 +1248,7 @@ def _sanitize_journey_auto_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             if ks and vs in JOURNEY_STAGE_MODES:
                 clean[ks] = vs
         base["stage_modes"] = clean
+    base["branch_rules"] = _sanitize_branch_rules(raw.get("branch_rules"))
     return base
 
 
@@ -1194,10 +1264,15 @@ def get_journey_auto_config(account: str, root: Path | None = None) -> dict[str,
         modes = json.loads(row["stage_modes_json"] or "{}")
     except Exception:
         modes = {}
+    try:
+        branches = json.loads(row["branch_rules_json"] or "[]")
+    except Exception:
+        branches = []
     return _sanitize_journey_auto_config(
         {
             "enabled": bool(row["enabled"]),
             "stage_modes": modes,
+            "branch_rules": branches,
             "auto_enroll_new_friends": bool(row["auto_enroll_new_friends"]),
             "delay_min_seconds": float(row["delay_min_seconds"] or 5.0),
             "delay_max_seconds": float(row["delay_max_seconds"] or 20.0),
@@ -1238,6 +1313,7 @@ def save_journey_auto_config(
     cur = get_journey_auto_config(acc, root=root)
     merged = dict(cur)
     merged["stage_modes"] = dict(cur.get("stage_modes") or {})
+    merged["branch_rules"] = list(cur.get("branch_rules") or [])
     if isinstance(raw, dict):
         for key in ("enabled", "auto_enroll_new_friends"):
             if key in raw and raw[key] is not None:
@@ -1254,18 +1330,21 @@ def save_journey_auto_config(
                 vs = str(v or "").strip()
                 if ks and vs in JOURNEY_STAGE_MODES:
                     merged["stage_modes"][ks] = vs
+        if "branch_rules" in raw and isinstance(raw.get("branch_rules"), list):
+            merged["branch_rules"] = raw["branch_rules"]
     cfg = _sanitize_journey_auto_config(merged)
     now = int(time.time())
     with _connect(root) as conn:
         conn.execute(
             """
             INSERT INTO journey_auto_config(
-                account, enabled, stage_modes_json, auto_enroll_new_friends,
+                account, enabled, stage_modes_json, branch_rules_json, auto_enroll_new_friends,
                 delay_min_seconds, delay_max_seconds, updated_at
-            ) VALUES(?, ?, ?, ?, ?, ?, ?)
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(account) DO UPDATE SET
                 enabled=excluded.enabled,
                 stage_modes_json=excluded.stage_modes_json,
+                branch_rules_json=excluded.branch_rules_json,
                 auto_enroll_new_friends=excluded.auto_enroll_new_friends,
                 delay_min_seconds=excluded.delay_min_seconds,
                 delay_max_seconds=excluded.delay_max_seconds,
@@ -1275,6 +1354,7 @@ def save_journey_auto_config(
                 acc,
                 1 if cfg["enabled"] else 0,
                 json.dumps(cfg["stage_modes"], ensure_ascii=False),
+                json.dumps(cfg["branch_rules"], ensure_ascii=False),
                 1 if cfg["auto_enroll_new_friends"] else 0,
                 cfg["delay_min_seconds"],
                 cfg["delay_max_seconds"],

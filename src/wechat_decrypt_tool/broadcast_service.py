@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import logging
 import random
@@ -37,6 +38,58 @@ logger = logging.getLogger(__name__)
 
 PENDING_RUN_STATUSES = {"preview", "pending_approval", "scheduled", "sending"}
 TERMINAL_RUN_STATUSES = {"done", "failed", "skipped", "cancelled", "rejected", "outcome_unknown"}
+VALID_RECURRENCE_TYPES = {"none", "weekly", "monthly"}
+
+
+def _normalize_recurrence(payload: dict[str, Any]) -> dict[str, Any]:
+    rtype = str(payload.get("recurrence_type") or "none").strip().lower()
+    if rtype not in VALID_RECURRENCE_TYPES:
+        rtype = "none"
+    try:
+        interval = max(1, min(12, int(payload.get("recurrence_interval") or 1)))
+    except (TypeError, ValueError):
+        interval = 1
+    until_ts = _to_ts(payload.get("recurrence_until"))
+    try:
+        max_runs = max(0, min(365, int(payload.get("recurrence_max_runs") or 0)))
+    except (TypeError, ValueError):
+        max_runs = 0
+    try:
+        occ_idx = max(1, int(payload.get("occurrence_index") or 1))
+    except (TypeError, ValueError):
+        occ_idx = 1
+    return {
+        "recurrence_type": rtype,
+        "recurrence_interval": interval,
+        "recurrence_until": until_ts,
+        "recurrence_max_runs": max_runs,
+        "recurrence_auto_confirm": bool(payload.get("recurrence_auto_confirm", False)),
+        "occurrence_index": occ_idx,
+        "recurrence_parent_id": str(payload.get("recurrence_parent_id") or "").strip(),
+        "next_occurrence_job_id": str(payload.get("next_occurrence_job_id") or "").strip(),
+    }
+
+
+def compute_next_recurrence_ts(
+    base_ts: float, recurrence_type: str, interval: int = 1
+) -> float:
+    ts = float(base_ts or 0.0)
+    if ts <= 0:
+        return 0.0
+    rtype = str(recurrence_type or "none").strip().lower()
+    step = max(1, min(12, int(interval or 1)))
+    dt = datetime.fromtimestamp(ts)
+    if rtype == "weekly":
+        return float((dt + timedelta(weeks=step)).timestamp())
+    if rtype == "monthly":
+        total_months = (dt.year * 12 + (dt.month - 1)) + step
+        target_year = total_months // 12
+        target_month = (total_months % 12) + 1
+        max_day = calendar.monthrange(target_year, target_month)[1]
+        target_day = min(dt.day, max_day)
+        nxt = dt.replace(year=target_year, month=target_month, day=target_day)
+        return float(nxt.timestamp())
+    return 0.0
 
 
 def has_unfilled_placeholder(text: str) -> bool:
@@ -214,6 +267,7 @@ def _job_payload_config(
         schedule_mode = "calendar"
     else:
         schedule_mode = "immediate"
+    rec = _normalize_recurrence(payload) if kind == "calendar_task" else {}
     cfg: dict[str, Any] = {
         "title": str(title or payload.get("title") or "").strip(),
         "filters": payload.get("filters") if isinstance(payload.get("filters"), dict) else {},
@@ -222,6 +276,7 @@ def _job_payload_config(
         "ai_variant_enabled": bool(payload.get("ai_variant_enabled", False)),
         "schedule_mode": schedule_mode,
         "scheduled_at": _to_ts(payload.get("scheduled_at")),
+        **rec,
     }
     if preview is not None:
         cfg["previewSkipped"] = list(preview.get("skipped") or [])[:200]
@@ -547,20 +602,38 @@ def update_calendar_task(
     if job["status"] != "draft":
         raise ValueError("只有草稿排期可以修改")
     acc = str(job["account"] or "")
+    old_cfg = job.get("config") or {}
     merged_payload = {
-        "title": payload.get("title", (job.get("config") or {}).get("title", "")),
-        "filters": payload.get("filters", (job.get("config") or {}).get("filters", {})),
-        "text": payload.get("text", (job.get("config") or {}).get("text", "")),
+        "title": payload.get("title", old_cfg.get("title", "")),
+        "filters": payload.get("filters", old_cfg.get("filters", {})),
+        "text": payload.get("text", old_cfg.get("text", "")),
         "files": clean_file_paths(
-            payload.get("files", (job.get("config") or {}).get("files", []))
+            payload.get("files", old_cfg.get("files", []))
         ),
         "ai_variant_enabled": payload.get(
-            "ai_variant_enabled", (job.get("config") or {}).get("ai_variant_enabled", False)
+            "ai_variant_enabled", old_cfg.get("ai_variant_enabled", False)
         ),
         "schedule_mode": "calendar",
         "scheduled_at": payload.get(
-            "scheduled_at", (job.get("config") or {}).get("scheduled_at", 0)
+            "scheduled_at", old_cfg.get("scheduled_at", 0)
         ),
+        "recurrence_type": payload.get(
+            "recurrence_type", old_cfg.get("recurrence_type", "none")
+        ),
+        "recurrence_interval": payload.get(
+            "recurrence_interval", old_cfg.get("recurrence_interval", 1)
+        ),
+        "recurrence_until": payload.get(
+            "recurrence_until", old_cfg.get("recurrence_until", 0.0)
+        ),
+        "recurrence_max_runs": payload.get(
+            "recurrence_max_runs", old_cfg.get("recurrence_max_runs", 0)
+        ),
+        "recurrence_auto_confirm": payload.get(
+            "recurrence_auto_confirm", old_cfg.get("recurrence_auto_confirm", False)
+        ),
+        "occurrence_index": old_cfg.get("occurrence_index", 1),
+        "recurrence_parent_id": old_cfg.get("recurrence_parent_id", ""),
     }
     if not str(merged_payload.get("text") or "").strip() and not merged_payload.get("files"):
         raise ValueError("发送文案或附件不能为空")
@@ -618,7 +691,72 @@ def _resolve_account_dir(account: str) -> Path | None:
         return None
 
 
-def _finalize_job_if_done(job_id: str, root: Path | None = None) -> dict[str, Any] | None:
+def _spawn_next_recurring_calendar_job(
+    completed_job: dict[str, Any],
+    *,
+    root: Path | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any] | None:
+    if completed_job.get("kind") != "calendar_task":
+        return None
+    cfg = dict(completed_job.get("config") or {})
+    rec = _normalize_recurrence(cfg)
+    rtype = rec["recurrence_type"]
+    if rtype not in {"weekly", "monthly"}:
+        return None
+    if rec["next_occurrence_job_id"]:
+        return None
+    if rec["recurrence_max_runs"] > 0 and rec["occurrence_index"] >= rec["recurrence_max_runs"]:
+        return None
+    base_ts = _to_ts(cfg.get("scheduled_at") or completed_job.get("nextRunAt"))
+    if base_ts <= 0:
+        return None
+    next_ts = compute_next_recurrence_ts(base_ts, rtype, rec["recurrence_interval"])
+    if next_ts <= 0:
+        return None
+    if rec["recurrence_until"] > 0 and next_ts > rec["recurrence_until"]:
+        return None
+
+    acc = str(completed_job.get("account") or "").strip()
+    parent_id = rec["recurrence_parent_id"] or str(completed_job.get("id") or "")
+    next_payload = {
+        "title": str(cfg.get("title") or "").strip(),
+        "filters": cfg.get("filters") if isinstance(cfg.get("filters"), dict) else {},
+        "text": str(cfg.get("text") or ""),
+        "files": clean_file_paths(cfg.get("files") or []),
+        "ai_variant_enabled": bool(cfg.get("ai_variant_enabled", False)),
+        "schedule_mode": "calendar",
+        "scheduled_at": next_ts,
+        "recurrence_type": rtype,
+        "recurrence_interval": rec["recurrence_interval"],
+        "recurrence_until": rec["recurrence_until"],
+        "recurrence_max_runs": rec["recurrence_max_runs"],
+        "recurrence_auto_confirm": rec["recurrence_auto_confirm"],
+        "occurrence_index": rec["occurrence_index"] + 1,
+        "recurrence_parent_id": parent_id,
+    }
+    try:
+        created = create_broadcast_job(
+            acc, next_payload, kind="calendar_task", root=root, now_ts=now_ts
+        )
+        new_job = created.get("job") or {}
+        new_job_id = str(new_job.get("id") or "")
+        if not new_job_id:
+            return None
+        cfg["next_occurrence_job_id"] = new_job_id
+        update_job(completed_job["id"], config=cfg, root=root)
+        if rec["recurrence_auto_confirm"] and (new_job.get("runs") or []):
+            confirm_broadcast(new_job_id, root=root, now_ts=now_ts)
+            new_job = serialize_job(new_job_id, root=root)
+        return new_job
+    except Exception:
+        logger.exception("[calendar] failed to spawn next recurring occurrence for %s", completed_job.get("id"))
+        return None
+
+
+def _finalize_job_if_done(
+    job_id: str, root: Path | None = None, *, now_ts: float | None = None
+) -> dict[str, Any] | None:
     job = get_job(job_id, root=root)
     if not job:
         return None
@@ -626,7 +764,11 @@ def _finalize_job_if_done(job_id: str, root: Path | None = None) -> dict[str, An
         counts = count_runs_by_status(job_id, root=root)
         pending = sum(counts.get(s, 0) for s in PENDING_RUN_STATUSES)
         if pending == 0:
-            return update_job(job_id, status="completed", pausedReason="", root=root)
+            completed = update_job(job_id, status="completed", pausedReason="", root=root)
+            if completed and completed.get("kind") == "calendar_task":
+                _spawn_next_recurring_calendar_job(completed, root=root, now_ts=now_ts)
+                completed = get_job(job_id, root=root) or completed
+            return completed
     return job
 
 

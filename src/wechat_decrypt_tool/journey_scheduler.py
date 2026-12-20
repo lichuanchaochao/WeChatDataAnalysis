@@ -5,11 +5,12 @@ import random
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .app_paths import get_output_databases_dir
 from .automation_audience import should_exit_journey
 from .automation_store import (
+    cancel_pending_runs_for_contact,
     compute_contact_insights,
     create_run_if_absent,
     ensure_journey_job,
@@ -20,9 +21,12 @@ from .automation_store import (
 )
 from .broadcast_service import has_unfilled_placeholder, render_template
 from .crm_store import (
+    HARD_ISOLATED_POOLS,
+    VALID_STAGE_IDS,
     compute_journey_due_tasks,
     get_crm_contact,
     is_non_customer_account,
+    list_crm_contacts,
     upsert_crm_contact,
 )
 
@@ -158,16 +162,172 @@ def _enroll_new_friends(
     return enroll_friend_changes(acc, fresh_added, root=root)
 
 
+def _has_contact_replied_since(account: str, username: str, since_ts: int) -> bool | None:
+    """Read-only check whether the contact sent any incoming message after since_ts."""
+    acc = str(account or "").strip()
+    uname = str(username or "").strip()
+    if not acc or not uname or since_ts <= 0:
+        return None
+    try:
+        acc_dir = get_output_databases_dir() / acc
+        if not acc_dir.exists():
+            return None
+        from . import wcdb_realtime as wr
+
+        conn = wr.WCDB_REALTIME.ensure_connected(acc_dir)
+        rows = wr.get_messages(conn.handle, uname, limit=30, offset=0)
+        if not isinstance(rows, list):
+            return None
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            ctime = int(r.get("create_time") or r.get("createTime") or 0)
+            if ctime <= since_ts:
+                continue
+            sender = str(r.get("sender_username") or r.get("senderUsername") or "").strip()
+            is_self = bool(r.get("is_sender") == 1 or (sender and sender == acc))
+            if not is_self:
+                return True
+        return False
+    except Exception:
+        return None
+
+
+def evaluate_journey_branches(
+    account: str,
+    *,
+    now_ts: float | None = None,
+    root: Path | None = None,
+    apply_changes: bool = False,
+    has_reply_fn: Callable[[str, str, int], bool | None] | None = None,
+) -> dict[str, Any]:
+    """Evaluate T+N conditional branch rules for all eligible CRM contacts.
+
+    Exit conditions (won / invalid / hard-isolated pool / human takeover / snoozed)
+    always take precedence over branch rules. At most one stage transition per
+    contact per scan tick to prevent loops.
+    """
+    acc = str(account or "").strip()
+    now = float(now_ts if now_ts is not None else time.time())
+    cfg = get_journey_auto_config(acc, root=root)
+    rules = [r for r in (cfg.get("branch_rules") or []) if isinstance(r, dict) and r.get("enabled")]
+    if not rules:
+        return {"matches": [], "transitions": [], "suggestions": []}
+
+    reply_checker = has_reply_fn or _has_contact_replied_since
+    contacts = list_crm_contacts(acc, root=root)
+    matches: list[dict[str, Any]] = []
+    transitions: list[dict[str, Any]] = []
+    suggestions: list[dict[str, Any]] = []
+
+    for c in contacts:
+        uname = str(c.get("username") or "").strip()
+        display = str(c.get("displayName") or uname).strip()
+        if not uname or c.get("pool") in HARD_ISOLATED_POOLS or is_non_customer_account(uname, display):
+            continue
+        exit_info = should_exit_journey(acc, uname, root=root, now_ts=now)
+        if exit_info.get("exit"):
+            continue
+        stage = str(c.get("journeyStage") or "").strip()
+        tier = str(c.get("intentTier") or "").strip()
+        entered_at = int(c.get("stageEnteredAt") or c.get("updatedAt") or 0)
+        reply_cache: bool | None = None
+        reply_checked = False
+
+        for rule in rules:
+            from_stage = str(rule.get("from_stage") or "*").strip()
+            to_stage = str(rule.get("to_stage") or "").strip()
+            if not to_stage or to_stage not in VALID_STAGE_IDS or to_stage == stage:
+                continue
+            if from_stage != "*" and from_stage != stage:
+                continue
+
+            cond = str(rule.get("condition") or "").strip()
+            matched = False
+            detail = ""
+            if cond == "intent_tier_in":
+                target_tiers = list(rule.get("condition_tiers") or [])
+                if tier and tier in target_tiers:
+                    matched = True
+                    detail = f"意向分层命中 {tier}"
+            elif cond == "replied_after_enter":
+                if not reply_checked:
+                    reply_cache = reply_checker(acc, uname, entered_at)
+                    reply_checked = True
+                if reply_cache is True:
+                    matched = True
+                    detail = "进入当前阶段后客户已回复"
+            elif cond == "no_reply_days":
+                need_days = max(1, int(rule.get("condition_days") or 7))
+                if entered_at > 0 and (now - entered_at) >= need_days * 86400:
+                    if not reply_checked:
+                        reply_cache = reply_checker(acc, uname, entered_at)
+                        reply_checked = True
+                    if reply_cache is False:
+                        matched = True
+                        detail = f"进入阶段满 {need_days} 天仍无回复"
+
+            if not matched:
+                continue
+
+            mode = str(rule.get("mode") or "suggest").strip().lower()
+            entry = {
+                "username": uname,
+                "displayName": display,
+                "ruleId": str(rule.get("id") or ""),
+                "ruleName": str(rule.get("name") or "") or f"{from_stage} -> {to_stage}",
+                "condition": cond,
+                "detail": detail,
+                "fromStage": stage,
+                "toStage": to_stage,
+                "mode": mode,
+                "applied": False,
+                "cancelledOldRuns": 0,
+            }
+            if apply_changes and mode == "apply":
+                upsert_crm_contact(
+                    acc,
+                    uname,
+                    display_name=display,
+                    journey_stage=to_stage,
+                    root=root,
+                )
+                cancelled = cancel_pending_runs_for_contact(
+                    acc,
+                    uname,
+                    reason="journey_branch_transition",
+                    kinds=["journey_auto"],
+                    root=root,
+                )
+                entry["applied"] = True
+                entry["cancelledOldRuns"] = cancelled
+                transitions.append(entry)
+            else:
+                suggestions.append(entry)
+            matches.append(entry)
+            break
+
+    return {
+        "matches": matches,
+        "transitions": transitions,
+        "suggestions": suggestions,
+    }
+
+
 def preview_journey(
     account: str,
     *,
     now_ts: float | None = None,
     root: Path | None = None,
+    has_reply_fn: Callable[[str, str, int], bool | None] | None = None,
 ) -> dict[str, Any]:
     acc = str(account or "").strip()
     now = float(now_ts if now_ts is not None else time.time())
     cfg = get_journey_auto_config(acc, root=root)
     job = get_journey_job(acc, root=root)
+    branch_preview = evaluate_journey_branches(
+        acc, now_ts=now, root=root, apply_changes=False, has_reply_fn=has_reply_fn
+    )
     due_tasks = compute_journey_due_tasks(acc, now_ts=int(now), root=root)
     items: list[dict[str, Any]] = []
     for task in due_tasks:
@@ -216,6 +376,7 @@ def preview_journey(
         "config": cfg,
         "job": job,
         "tasks": items,
+        "branchMatches": branch_preview["matches"],
         "dueCount": len(items),
         "readyCount": sum(1 for it in items if it["action"] in {"will_draft", "will_auto"}),
     }
@@ -227,6 +388,7 @@ def scan_journey_once(
     now_ts: float | None = None,
     root: Path | None = None,
     force_enroll_scan: bool = False,
+    has_reply_fn: Callable[[str, str, int], bool | None] | None = None,
 ) -> dict[str, Any]:
     acc = str(account or "").strip()
     if not acc:
@@ -242,6 +404,8 @@ def scan_journey_once(
             "createdSkipped": 0,
             "exited": 0,
             "enrolled": [],
+            "branchTransitions": [],
+            "branchSuggestions": [],
         }
     now = float(now_ts if now_ts is not None else time.time())
     job = ensure_journey_job(acc, root=root)
@@ -258,6 +422,8 @@ def scan_journey_once(
             "createdSkipped": 0,
             "exited": 0,
             "enrolled": [],
+            "branchTransitions": [],
+            "branchSuggestions": [],
         }
 
     enrolled: list[str] = []
@@ -269,6 +435,9 @@ def scan_journey_once(
         except Exception:
             logger.exception("[journey] auto-enroll failed for %s", acc)
 
+    branch_res = evaluate_journey_branches(
+        acc, now_ts=now, root=root, apply_changes=True, has_reply_fn=has_reply_fn
+    )
     due_tasks = compute_journey_due_tasks(acc, now_ts=int(now), root=root)
     created_draft = 0
     created_auto = 0
@@ -380,6 +549,8 @@ def scan_journey_once(
         "exited": exited,
         "exitReasons": exit_reasons,
         "enrolled": enrolled,
+        "branchTransitions": branch_res["transitions"],
+        "branchSuggestions": branch_res["suggestions"],
     }
 
 
