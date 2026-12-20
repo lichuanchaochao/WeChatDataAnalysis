@@ -1083,15 +1083,91 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <input v-model="calendarForm.title" type="text" placeholder="排期标题（如：周五案例群发）" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
             <input v-model="calendarForm.scheduledLocal" type="datetime-local" class="h-8 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)]" />
-            <textarea v-model="calendarForm.text" rows="2" placeholder="文案，支持 {displayName}" class="sm:col-span-2 w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
-            <textarea v-model="calendarForm.usernamesText" rows="1" placeholder="指定客户 wxid（每行一个；留空=按安全规则向全部可触达客户）" class="sm:col-span-2 w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
           </div>
-          <div class="flex items-center justify-between gap-2 flex-wrap">
-            <div v-if="calendarPreview" class="text-[11px] text-[var(--app-text-muted,#777)]">
-              预览：可发送 {{ calendarPreview.eligibleCount }} 人，跳过 {{ calendarPreview.skippedCount }} 人；请在下方列表点「确认排期」后才生效。
+          <div v-if="calendarScheduleHint" class="text-[10.5px] leading-relaxed" :class="calendarScheduleHintClass">
+            {{ calendarScheduleHint }}
+          </div>
+          <textarea v-model="calendarForm.text" rows="2" placeholder="文案，支持 {displayName} / {shortName}（可留空，仅发送下方附件）" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+          <AttachmentDropField
+            v-model="calendarForm.filesText"
+            title="排期附件（图片 / 视频 / 文件，可选）"
+            hint="支持点击选择、拖拽本地文件或手动粘贴绝对路径（每行一个，带不带双引号均可）。"
+            :rows="1"
+            :disabled="journeyBusy"
+          />
+          <div class="rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-subtle,#fafafa)] p-2 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">指定群聊目标（只读本地群目录，可多选；仅选群聊时不会拉取全量好友）</span>
+              <div class="flex items-center gap-1.5">
+                <input
+                  v-model="calendarGroupQuery"
+                  type="text"
+                  placeholder="搜索群名称 / wxid"
+                  class="h-7 w-40 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px]"
+                  @keyup.enter="loadCalendarGroups"
+                />
+                <button
+                  type="button"
+                  class="h-7 px-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface,#fff)] text-[10.5px] hover:border-[#07c160] disabled:opacity-50"
+                  :disabled="calendarGroupLoading"
+                  @click="loadCalendarGroups"
+                >
+                  {{ calendarGroupLoading ? '读取中…' : '搜索群聊' }}
+                </button>
+              </div>
             </div>
-            <span v-else></span>
+            <div v-if="calendarForm.groups.length" class="flex flex-wrap gap-1">
+              <span
+                v-for="g in calendarForm.groups"
+                :key="g.username"
+                class="inline-flex items-center gap-1 max-w-full pl-1.5 pr-1 py-0.5 rounded-full border border-[#07c160]/35 bg-[#07c160]/8 text-[10.5px]"
+                :title="g.username"
+              >
+                <span class="px-1 py-0.5 rounded bg-[#07c160]/15 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
+                <span class="truncate max-w-[140px]">{{ g.displayName }}</span>
+                <span class="font-mono text-[9px] text-[var(--app-text-muted,#888)] truncate max-w-[90px]">{{ g.username }}</span>
+                <button
+                  type="button"
+                  class="w-4 h-4 inline-flex items-center justify-center rounded-full text-rose-600 hover:bg-rose-50 font-bold leading-none"
+                  title="移除群聊目标"
+                  @click="removeCalendarGroup(g.username)"
+                >
+                  ×
+                </button>
+              </span>
+            </div>
+            <div v-if="calendarGroupOptions.length" class="max-h-28 overflow-y-auto rounded border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#fff)] divide-y divide-[var(--app-border,#f1f5f9)]">
+              <button
+                v-for="g in calendarGroupOptions"
+                :key="g.username"
+                type="button"
+                class="w-full text-left px-2 py-1 flex items-center justify-between gap-2 hover:bg-[#07c160]/8 text-[11px]"
+                @click="toggleCalendarGroup(g)"
+              >
+                <span class="min-w-0 flex items-center gap-1.5">
+                  <span class="px-1 py-0.5 rounded bg-[#07c160]/12 text-[#07c160] text-[9.5px] shrink-0">群聊</span>
+                  <span class="font-medium truncate">{{ g.displayName || g.username }}</span>
+                  <span class="font-mono text-[9.5px] text-[var(--app-text-muted,#888)] truncate">{{ g.username }}</span>
+                </span>
+                <span class="text-[10.5px] shrink-0" :class="isCalendarGroupSelected(g.username) ? 'text-[#07c160] font-medium' : 'text-[var(--app-text-muted,#888)]'">
+                  {{ isCalendarGroupSelected(g.username) ? '已选 ✓' : '选择' }}
+                </span>
+              </button>
+            </div>
+            <div v-else class="text-[10px] text-[var(--app-text-muted,#888)]">
+              {{ calendarGroupLoading ? '正在读取本地群聊…' : '点击「搜索群聊」读取本地群列表（不选则不限指定群聊）' }}
+            </div>
+          </div>
+          <textarea v-model="calendarForm.usernamesText" rows="1" placeholder="指定客户 wxid（每行一个；若未选群聊且此处留空，则按安全规则向全部可触达客户排期）" class="w-full p-2 rounded border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y" />
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <input v-model="calendarForm.ai_variant_enabled" type="checkbox" class="accent-[#07c160]" />
+              <span>启用 AI 话术微变体（失败自动回退模板）</span>
+            </label>
             <button type="button" class="px-3 py-1 rounded-md bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="journeyBusy" @click="createCalendarDraft">生成排期草稿</button>
+          </div>
+          <div v-if="calendarPreview" class="text-[11px] text-[var(--app-text-muted,#777)]">
+            预览：可发送 {{ calendarPreview.eligibleCount }} 个目标<template v-if="calendarPreview.targetTypeCounts">（好友 {{ calendarPreview.targetTypeCounts.friend || 0 }} / 群聊 {{ calendarPreview.targetTypeCounts.group || 0 }}）</template>，跳过 {{ calendarPreview.skippedCount }} 人<template v-if="calendarPreview.variantStats && (calendarPreview.variantStats.ai || calendarPreview.variantStats.template)"> · AI微变体 {{ calendarPreview.variantStats.ai || 0 }} / 模板 {{ calendarPreview.variantStats.template || 0 }}</template>；请在下方列表点「确认排期」后才生效。
           </div>
           <div v-if="!calendarTasks.length" class="text-[11px] text-[var(--app-text-muted,#888)] py-1">暂无自然日历排期任务</div>
           <div v-for="j in calendarTasks" :key="j.id" class="rounded-lg border border-[var(--app-border,#e5e7eb)] p-2.5 flex items-center justify-between gap-2 flex-wrap">
@@ -1099,6 +1175,8 @@
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-medium">{{ jobTitle(j) }}</span>
                 <span class="px-1.5 py-0.5 rounded bg-[var(--app-surface-subtle,#f3f4f6)] text-[10px]">{{ jobStatusLabel(j.status) }}</span>
+                <span v-if="j.config?.files?.length" class="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 text-[10px]">附件 {{ j.config.files.length }}</span>
+                <span v-if="j.config?.ai_variant_enabled" class="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 text-[10px]">AI微变体</span>
                 <span v-if="j.pausedReason" class="text-rose-600 text-[10.5px]">{{ j.pausedReason }}</span>
               </div>
               <div class="text-[10.5px] text-[var(--app-text-muted,#888)]">排期：{{ formatTs(j.config?.scheduled_at) }} · 进度 {{ progressText(j) }} · 跳过 {{ j.progress.skipped }} · 结果未知 {{ j.progress.outcomeUnknown }}</div>
@@ -1462,7 +1540,18 @@ const journeyJob = ref(null)
 const journeyTasks = ref([])
 const journeyRunEdits = ref({})
 const journeyBusy = ref(false)
-const calendarForm = ref({ title: '', text: '', scheduledLocal: '', usernamesText: '' })
+const calendarForm = ref({
+  title: '',
+  text: '',
+  filesText: '',
+  scheduledLocal: '',
+  usernamesText: '',
+  groups: [],
+  ai_variant_enabled: false,
+})
+const calendarGroupQuery = ref('')
+const calendarGroupOptions = ref([])
+const calendarGroupLoading = ref(false)
 const calendarPreview = ref(null)
 const calendarTasks = ref([])
 const schedulerStatus = ref(null)
@@ -2095,6 +2184,7 @@ const loadJourneyPanel = async () => {
       api.listAutomationJobs(selectedAccount.value, 'journey_auto', '', 10),
       api.listCalendarTasks(selectedAccount.value, 100),
       api.getAutomationSchedulerStatus().catch(() => null),
+      loadCalendarGroups(),
     ])
     const cfg = cfgRes?.config || {}
     const modes = { ...journeyCfg.value.stage_modes, ...(cfg.stage_modes || {}) }
@@ -2189,6 +2279,59 @@ const rejectJourneyRun = async (r) => {
     showError(e?.message || '驳回失败')
   }
 }
+const calendarScheduleHint = computed(() => {
+  const val = calendarForm.value.scheduledLocal
+  if (!val) return '排期提示：请选择要排期的日期时间（按本地时区）；生成草稿后需人工点「确认排期」才生效。'
+  const ts = localInputToTs(val)
+  if (!ts) return '排期提示：日期时间格式无效，请重新选择。'
+  if (ts <= Math.floor(Date.now() / 1000)) {
+    return `排期提示：所选时间 ${formatTs(ts)} 早于当前时间，确认排期后将立即进入发送队列。`
+  }
+  return `排期提示：确认排期后将在 ${formatTs(ts)} 开始按随机间隔依次执行。`
+})
+const calendarScheduleHintClass = computed(() => {
+  const val = calendarForm.value.scheduledLocal
+  if (val) {
+    const ts = localInputToTs(val)
+    if (ts && ts <= Math.floor(Date.now() / 1000)) return 'text-amber-700'
+  }
+  return 'text-[var(--app-text-muted,#888)]'
+})
+const loadCalendarGroups = async () => {
+  const acc = selectedAccount.value || ''
+  if (!acc) {
+    calendarGroupOptions.value = []
+    return
+  }
+  calendarGroupLoading.value = true
+  try {
+    const resp = await api.listDirectoryGroups(acc, calendarGroupQuery.value.trim(), 120)
+    calendarGroupOptions.value = resp?.items || []
+  } catch (e) {
+    calendarGroupOptions.value = []
+    showError(e?.message || '读取本地群聊失败')
+  } finally {
+    calendarGroupLoading.value = false
+  }
+}
+const isCalendarGroupSelected = (username) =>
+  (calendarForm.value.groups || []).some((g) => g.username === username)
+const toggleCalendarGroup = (g) => {
+  const uname = String(g?.username || '').trim()
+  if (!uname) return
+  const list = [...(calendarForm.value.groups || [])]
+  const idx = list.findIndex((x) => x.username === uname)
+  if (idx >= 0) {
+    list.splice(idx, 1)
+  } else {
+    const displayName = String(g?.displayName || g?.remark || g?.nickname || uname).trim() || uname
+    list.push({ username: uname, displayName })
+  }
+  calendarForm.value.groups = list
+}
+const removeCalendarGroup = (username) => {
+  calendarForm.value.groups = (calendarForm.value.groups || []).filter((g) => g.username !== username)
+}
 const createCalendarDraft = async () => {
   if (journeyBusy.value) return
   const scheduledAt = localInputToTs(calendarForm.value.scheduledLocal)
@@ -2196,23 +2339,37 @@ const createCalendarDraft = async () => {
     showError('请先选择排期日期和时间')
     return
   }
-  if (!String(calendarForm.value.text || '').trim()) {
-    showError('请填写排期发送文案')
+  const files = parseAttachmentPaths(calendarForm.value.filesText)
+  if (!String(calendarForm.value.text || '').trim() && !files.length) {
+    showError('请填写排期发送文案或添加至少一个附件')
     return
   }
+  const selectedGroups = (calendarForm.value.groups || [])
+    .map((g) => ({
+      username: String(g?.username || '').trim(),
+      displayName: String(g?.displayName || g?.username || '').trim(),
+    }))
+    .filter((g) => g.username)
   journeyBusy.value = true
   try {
     const resp = await api.createCalendarTask({
       account: selectedAccount.value || '',
       title: calendarForm.value.title.trim() || '自动排期触达',
       text: calendarForm.value.text,
-      files: [],
+      files,
       scheduled_at: scheduledAt,
-      ai_variant_enabled: false,
-      filters: { usernames: splitTextList(calendarForm.value.usernamesText) },
+      ai_variant_enabled: !!calendarForm.value.ai_variant_enabled,
+      filters: {
+        usernames: splitTextList(calendarForm.value.usernamesText),
+        include_groups: selectedGroups.length > 0,
+        groups: selectedGroups,
+      },
     })
     calendarPreview.value = resp?.preview || null
-    showNotice(`已生成排期草稿：可发送 ${resp?.preview?.eligibleCount || 0} 人，请在列表中点「确认排期」`)
+    const counts = resp?.preview?.targetTypeCounts || {}
+    const total = resp?.preview?.eligibleCount || 0
+    const detail = total ? `（好友 ${counts.friend || 0} / 群聊 ${counts.group || 0}）` : ''
+    showNotice(`已生成排期草稿：可发送 ${total} 个目标${detail}，请在列表中点「确认排期」`)
     await loadJourneyPanel()
   } catch (e) {
     showError(e?.message || '创建日历排期草稿失败')

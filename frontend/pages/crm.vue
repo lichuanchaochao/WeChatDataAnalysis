@@ -1055,6 +1055,14 @@
               <button type="button" class="px-2 py-0.5 rounded border border-indigo-300 text-indigo-700 bg-indigo-50 disabled:opacity-50" :disabled="taggingAi" @click="runAiAutoTag">
                 {{ taggingAi ? '打标中…' : 'AI 自动分层打标' }}
               </button>
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded border border-[var(--app-border,#d1d5db)] text-[var(--app-text-secondary,#555)] hover:border-[#07c160] hover:text-[#07c160]"
+                title="零 Hook 不改写微信原生备注；一键复制带分层前缀的备注文本，方便粘贴到微信"
+                @click="copyTieredRemark"
+              >
+                复制分层备注
+              </button>
               <span v-if="activeCrmContact?.aiTags?.length" class="text-[10px] text-indigo-700">AI标签：{{ activeCrmContact.aiTags.map((t) => '#' + t).join(' ') }}</span>
               <span v-if="tagAuditNote" class="text-[10px] text-[var(--app-text-muted,#777)]">{{ tagAuditNote }}</span>
             </div>
@@ -1461,15 +1469,22 @@
         <textarea
           v-model="nbaDirectText"
           rows="4"
-          placeholder="可在此微调后确认真实发送…"
+          placeholder="可在此微调后确认真实发送（可留空，仅发送下方附件）…"
           class="w-full p-2.5 rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y"
+        />
+        <AttachmentDropField
+          v-model="nbaDirectFilesText"
+          title="附件（图片 / 视频 / 文件，可选）"
+          hint="支持点击「选择本地文件」多选、直接拖拽本地文件到此虚线区，或手动粘贴绝对路径（每行一个，带不带双引号均可）。"
+          :rows="2"
+          :disabled="nbaDirectSending"
         />
         <div v-if="nbaDirectResult" class="px-2.5 py-2 rounded-lg border" :class="nbaDirectResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-900'">
           {{ nbaDirectResult.message || nbaDirectResult.status }}
         </div>
         <div class="flex items-center justify-end gap-2">
           <button type="button" class="px-3 py-1 rounded border border-[var(--app-border,#e5e7eb)]" @click="nbaDirectModalOpen = false">取消</button>
-          <button type="button" class="px-4 py-1 rounded bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="nbaDirectSending || !nbaDirectText.trim()" @click="runNbaDirectSend">
+          <button type="button" class="px-4 py-1 rounded bg-[#07c160] text-white font-medium disabled:opacity-50" :disabled="nbaDirectSending || (!nbaDirectText.trim() && !nbaDirectFiles.length)" @click="runNbaDirectSend">
             {{ nbaDirectSending ? '发送中…' : '确认真实发送' }}
           </button>
         </div>
@@ -1481,6 +1496,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import AttachmentDropField from '~/components/automation/AttachmentDropField.vue'
 import EmbeddedChatWorkspace from '~/components/chat/EmbeddedChatWorkspace.vue'
 import JourneyKanbanBoard from '~/components/crm/JourneyKanbanBoard.vue'
 import JourneySopEditor from '~/components/crm/JourneySopEditor.vue'
@@ -1488,6 +1504,7 @@ import OperationCalendarView from '~/components/crm/OperationCalendarView.vue'
 import { useApi } from '~/composables/useApi'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { useCrmCacheStore } from '~/stores/crmCache'
+import { inferAttachmentMessageType, parseAttachmentPaths } from '~/utils/attachmentFiles'
 import { usePrivacyStore } from '~/stores/privacy'
 
 useHead({ title: '私域营销中心 - 微信数据分析工具' })
@@ -1651,12 +1668,15 @@ const rejectingUsername = ref('')
 const nbaDirectModalOpen = ref(false)
 const nbaDirectCard = ref(null)
 const nbaDirectText = ref('')
+const nbaDirectFilesText = ref('')
+const nbaDirectFiles = computed(() => parseAttachmentPaths(nbaDirectFilesText.value))
 const nbaDirectSending = ref(false)
 const nbaDirectResult = ref(null)
 
 const openNbaDirectSend = (card) => {
   nbaDirectCard.value = card
   nbaDirectText.value = String(card?.suggestedAction || card?.handoffPack?.suggestedHumanFirstLine || card?.whyNow || '').trim()
+  nbaDirectFilesText.value = ''
   nbaDirectResult.value = null
   nbaDirectModalOpen.value = true
 }
@@ -1665,22 +1685,27 @@ const runNbaDirectSend = async () => {
   const card = nbaDirectCard.value
   if (!card || nbaDirectSending.value) return
   const text = String(nbaDirectText.value || '').trim()
-  if (!text) return
+  const files = nbaDirectFiles.value
+  if (!text && !files.length) return
   nbaDirectSending.value = true
   nbaDirectResult.value = null
   try {
+    const messageType = files.length ? inferAttachmentMessageType(files, text) : 'text'
     const resp = await api.sendViaAutomation({
       account: selectedAccount.value,
       target_username: card.username,
       search_key: card.displayName || card.username,
       expect_title: card.displayName || card.username,
       text,
+      files,
+      message_type: messageType,
       manual: true,
       bypass_quiet: true,
     })
     nbaDirectResult.value = resp
     if (resp?.ok) {
       await markNbaSent(card)
+      nbaDirectFilesText.value = ''
       nbaDirectModalOpen.value = false
       flashNotice(resp.message || `已真实发送给「${card.displayName}」并记录回填`)
     }
@@ -1688,6 +1713,41 @@ const runNbaDirectSend = async () => {
     nbaDirectResult.value = { ok: false, message: e?.message || '真实发送失败' }
   } finally {
     nbaDirectSending.value = false
+  }
+}
+
+const formatTieredRemark = (displayName, tierId, poolId) => {
+  const rawName = String(displayName || '').trim()
+  const cleanName = rawName.replace(/^(?:\[[^\]]+\]|【[^】]+】)\s*/, '').trim() || rawName
+  const tierObj = (intentTiers.value || []).find((t) => t.id === tierId)
+  const rawPrefix = tierObj?.label
+    ? String(tierObj.label).replace(/\s+/g, '')
+    : (poolId ? String(poolLabel(poolId) || '').replace(/\s+/g, '') : '')
+  if (!rawPrefix) return cleanName
+  return `[${rawPrefix}] ${cleanName}`.trim()
+}
+
+const copyTieredRemark = async () => {
+  const c = activeCustomer.value
+  if (!c) return
+  const formatted = formatTieredRemark(c.displayName || c.username, crmForm.value.intentTier, crmForm.value.pool)
+  if (!formatted) return
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(formatted)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = formatted
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    flashNotice(`已复制分层备注：${formatted}`)
+  } catch (_) {
+    flashNotice(`复制失败，请手动复制：${formatted}`)
   }
 }
 
