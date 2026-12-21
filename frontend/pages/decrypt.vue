@@ -14,7 +14,7 @@
             </p>
             <p class="mt-1 text-xs leading-5 text-[var(--sx-muted-fg)]">
               <strong class="text-[var(--sx-warn-text)]">多开防风控提示：</strong>
-              V4 内存扫描不会关闭微信；若失败改用 Hook，系统会重启本机全部微信进程。电脑多开微信时，请先手动正常退出其他无关微信，仅保留当前要解密的账号，避免短时间反复提取。
+              V4 内存扫描已支持多开微信自动匹配进程，不会关闭任何微信；若失败改用 Hook，多开时默认仅退出当前要解密的那一个微信，保留其他已登录微信不退出。
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-2">
@@ -141,7 +141,7 @@
                 class="mt-2.5 rounded-lg border border-[#F5C27A] bg-[#FFF8EB] px-3 py-2 text-xs leading-5 text-[#8A5300]"
               >
                 <span class="font-semibold">风险与多开提示：</span>
-                优先使用 V4 内存扫描（只读内存、不会关闭微信）。若失败后切换到 <b>Hook 模式</b>，系统会<b>强制关闭电脑上所有正在运行的微信进程</b>并重新启动，存在触发微信安全提醒/风控的风险。若电脑同时登录了多个微信，使用 Hook 前请先<b>手动正常退出其他无需解密的微信</b>，只保留或仅重新登录当前要解密的那一个账号。
+                优先使用 V4 内存扫描（支持多开自动匹配目标进程，只读内存、不关闭任何微信）。若失败后切换到 <b>Hook 模式</b>，多开时默认<b>仅退出当前要解密的这一个微信</b>，不碰其他已登录微信；若受微信官方单开互斥锁限制无法自动拉起新窗口，可在等待期间用多开工具新开登录窗，或再确认是否改为全部退出重启。
               </div>
               <p v-if="formData.wechat_install_path" class="mt-2 text-xs text-[#7F7F7F] flex items-start">
                 <svg class="w-4 h-4 mr-1 mt-0.5 text-[#10AEEF]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2362,9 +2362,12 @@ const handleGetDbKey = async () => {
       }, 3000)
     }
 
-    const fetchByHook = async () => {
+    const fetchByHook = async (hookKillScope = 'target') => {
       if (wxStatus?.is_running) {
-        warning.value = '即将改用 Hook 获取数据库密钥：5秒后会关闭并重启微信，请确保微信未开启“自动登录”，并在弹窗中正常登录。'
+        warning.value =
+          hookKillScope === 'all'
+            ? '即将改用 Hook 获取数据库密钥：5秒后会关闭全部微信并重新启动，请确保微信未开启“自动登录”，并在弹窗中正常登录目标账号。'
+            : '即将改用 Hook 获取数据库密钥：5秒后会仅退出当前目标微信并尝试启动新窗口（保留其他已登录微信），请确保关闭“自动登录”并在新弹窗中登录目标账号。'
         await waitForDbKeyDelay(5000, requestController.signal)
       } else {
         warning.value = '正在使用 Hook 获取数据库密钥，请确保微信未开启“自动登录”，并在弹窗中正常登录。'
@@ -2375,13 +2378,14 @@ const handleGetDbKey = async () => {
         wechat_install_path: wechatInstallPath,
         db_storage_path: dbStoragePath,
         key_mode: 'hook',
+        hook_kill_scope: hookKillScope,
         signal: requestController.signal
       })
     }
 
     let res = null
     if (dbStoragePath) {
-      warning.value = '正在优先尝试 V4 内存扫描获取数据库密钥。'
+      warning.value = '正在优先尝试 V4 内存扫描获取数据库密钥（多开微信自动匹配目标进程，不退出微信）。'
       res = await getKeys({
         wechat_install_path: wechatInstallPath,
         db_storage_path: dbStoragePath,
@@ -2395,8 +2399,7 @@ const handleGetDbKey = async () => {
         title: '是否改用 Hook 获取密钥？',
         description: 'V4 内存扫描需要数据库存储路径来校验候选密钥。当前路径为空，可以返回填写，也可以直接切换到 Hook。',
         details: [
-          'Hook 会强制关闭电脑上正在运行的全部微信进程（包括其他多开账号），然后重启单个微信窗口',
-          '若您同时登录了多个微信，请先手动正常退出其他无需解密的微信，避免多个账号被同时强杀导致异常掉线风控',
+          '未提供数据库路径时无法按账号定位进程，Hook 可能会重启微信以捕获登录过程',
           'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
           '请先关闭微信自动登录，并在随后弹出的微信窗口中仅手动登录当前准备解密的那一个账号'
         ],
@@ -2411,7 +2414,7 @@ const handleGetDbKey = async () => {
         formErrors.db_storage_path = '请填写数据库存储路径后再使用 V4 内存扫描'
         return
       }
-      res = await fetchByHook()
+      res = await fetchByHook('target')
       if (!isDbKeyRequestActive(requestRevision, requestController)) return
     }
 
@@ -2419,20 +2422,32 @@ const handleGetDbKey = async () => {
       applySuccessResult(res)
     } else if (res?.data?.can_fallback_to_hook) {
       const detail = res?.data?.key_v4_error || res?.errmsg || '未知错误'
+      const multiDetected = Boolean(res?.data?.multi_wechat_detected)
+      const runningCount = Number(res?.data?.running_wechat_count || 0)
+      const matchedPids = Array.isArray(res?.data?.matched_target_pids) ? res.data.matched_target_pids : []
       warning.value = ''
+      const hookDetails = multiDetected
+        ? [
+            `检测到本机同时运行着 ${runningCount} 个微信进程：系统将仅退出目标账号对应的微信（${matchedPids.length ? `已定位 PID ${matchedPids.join(', ')}` : '目标账号当前未登录，不会关闭任何其他微信'}），保留其余已登录微信不退出`,
+            'Hook 启动后仅会挂钩新打开的那一个微信登录窗；如受官方单开互斥锁拦截，您可在等待期间用多开工具手开一个新微信窗口',
+            'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
+            '请先关闭微信自动登录，并在新弹出的微信窗口中手动登录当前准备解密的那一个账号'
+          ]
+        : [
+            'Hook 会退出当前微信并重新启动登录窗，以在登录瞬间捕获数据库密钥',
+            'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
+            '请先关闭微信自动登录，并在随后弹出的微信窗口中仅手动登录当前准备解密的那一个账号'
+          ]
       const useHook = await requestGuideDialog({
         eyebrow: '获取方式切换',
-        title: '内存扫描失败，是否改用 Hook？',
-        description: '可以继续改用 Hook 获取密钥。',
+        title: multiDetected ? '内存扫描失败，仅退出目标微信改用 Hook？' : '内存扫描失败，是否改用 Hook？',
+        description: multiDetected
+          ? '多开保护已启用：默认只处理您选中的这一个账号，不关闭电脑上其他已登录微信。'
+          : '可以继续改用 Hook 获取密钥。',
         errorMessage: `V4 内存扫描未能获取密钥：${detail}`,
-        details: [
-          'Hook 会强制关闭电脑上正在运行的全部微信进程（包括其他多开账号），然后重启单个微信窗口',
-          '若您同时登录了多个微信，请先手动正常退出其他无需解密的微信，避免多个账号被同时强杀导致异常掉线风控',
-          'Hook 属于进程挂钩操作，存在触发微信账号安全提醒或风控的风险，相关提醒也可能延迟出现',
-          '请先关闭微信自动登录，并在随后弹出的微信窗口中仅手动登录当前准备解密的那一个账号'
-        ],
+        details: hookDetails,
         note: '选择“暂不切换”会停止本次获取，不影响现有微信数据。',
-        primaryLabel: '继续使用 Hook',
+        primaryLabel: multiDetected ? '仅退出目标微信并 Hook' : '继续使用 Hook',
         secondaryLabel: '暂不切换',
         tone: 'warning'
       })
@@ -2442,10 +2457,39 @@ const handleGetDbKey = async () => {
         return
       }
 
-      res = await fetchByHook()
+      res = await fetchByHook('target')
       if (!isDbKeyRequestActive(requestRevision, requestController)) return
       if (res && res.status === 0) {
         applySuccessResult(res)
+      } else if (multiDetected && String(res?.errmsg || '').includes('单开互斥锁')) {
+        warning.value = ''
+        const retryAll = await requestGuideDialog({
+          eyebrow: '微信单开互斥锁限制',
+          title: '新微信窗口被官方单开锁拦截，是否改为全部退出后重启？',
+          description: '我们已保留您其他已登录的微信未退出，因此直接启动 Weixin.exe 被微信官方单实例限制拦截。',
+          errorMessage: String(res?.errmsg || ''),
+          details: [
+            '方案一（推荐保留其他微信）：点「暂不全部退出」，用您平时的多开工具再开一个新微信登录窗后重试',
+            '方案二（省事兜底）：点「全部退出并重启 Hook」，系统将关闭本机全部微信并重拉单个登录窗'
+          ],
+          note: '默认不会未经确认就关闭您其他已登录的微信。',
+          primaryLabel: '全部退出并重启 Hook',
+          secondaryLabel: '暂不全部退出',
+          tone: 'warning'
+        })
+        if (!isDbKeyRequestActive(requestRevision, requestController)) return
+        if (!retryAll) {
+          error.value = String(res?.errmsg || '已保留其他微信未退出。')
+          return
+        }
+        res = await fetchByHook('all')
+        if (!isDbKeyRequestActive(requestRevision, requestController)) return
+        if (res && res.status === 0) {
+          applySuccessResult(res)
+        } else {
+          error.value = 'Hook 获取失败: ' + (res?.errmsg || '未知错误')
+          warning.value = ''
+        }
       } else {
         error.value = 'Hook 获取失败: ' + (res?.errmsg || '未知错误')
         warning.value = ''

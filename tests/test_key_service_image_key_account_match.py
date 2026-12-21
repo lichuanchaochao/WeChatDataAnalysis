@@ -215,7 +215,11 @@ class TestKeyServiceImageKeyAccountMatch(unittest.TestCase):
                 key_mode="hook",
             )
 
-        fetcher.fetch_db_key.assert_called_once_with(wechat_install_path="D:/WeChat")
+        fetcher.fetch_db_key.assert_called_once_with(
+            wechat_install_path="D:/WeChat",
+            db_storage_path="D:/xwechat_files/wxid/db_storage",
+            hook_kill_scope="target",
+        )
         self.assertEqual(result["db_key"], "c" * 64)
         self.assertEqual(result["method"], "hook")
 
@@ -237,7 +241,11 @@ class TestKeyServiceImageKeyAccountMatch(unittest.TestCase):
                 db_storage_path="D:/xwechat_files/wxid/db_storage",
             )
 
-        fetcher.fetch_db_key.assert_called_once_with(wechat_install_path="D:/WeChat")
+        fetcher.fetch_db_key.assert_called_once_with(
+            wechat_install_path="D:/WeChat",
+            db_storage_path="D:/xwechat_files/wxid/db_storage",
+            hook_kill_scope="target",
+        )
         self.assertEqual(result["db_key"], "b" * 64)
         self.assertEqual(result["method"], "hook")
         self.assertEqual(result["fallback_from"], "key_v4")

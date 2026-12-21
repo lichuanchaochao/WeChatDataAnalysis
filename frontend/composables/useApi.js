@@ -1188,6 +1188,7 @@ export const useApi = () => {
     if (params && params.wechat_install_path) query.set('wechat_install_path', params.wechat_install_path)
     if (params && params.db_storage_path) query.set('db_storage_path', params.db_storage_path)
     if (params && params.key_mode) query.set('key_mode', params.key_mode)
+    if (params && params.hook_kill_scope) query.set('hook_kill_scope', params.hook_kill_scope)
     const url = '/get_keys' + (query.toString() ? `?${query.toString()}` : '')
     return await request(url, params?.signal ? { signal: params.signal } : {})
   }

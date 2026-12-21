@@ -25,6 +25,7 @@ from ..key_service import (
     get_db_key_workflow,
     get_image_key_integrated_workflow,
     get_image_key_memory_workflow,
+    get_running_wechat_summary,
 )
 from ..media_helpers import _load_media_keys, _resolve_account_dir
 from ..path_fix import PathFixRoute
@@ -493,17 +494,20 @@ async def get_wechat_db_key(
     wechat_install_path: Optional[str] = None,
     db_storage_path: Optional[str] = None,
     key_mode: Optional[str] = None,
+    hook_kill_scope: Optional[str] = "target",
 ):
     """
-    Windows 优先使用 key_v4，失败时由前端明确确认后再使用 Hook。
+    Windows 优先使用 key_v4（支持多开全进程扫描，免退出），失败时由前端明确确认后再使用 Hook；
+    Hook 默认 hook_kill_scope='target'（仅退出目标账号对应的微信，保留其他多开微信）。
     macOS 通过发行包内受控 helper 完成在线安全校验和单次获取。
     """
     try:
         logger.info(
-            "[keys] get_wechat_db_key start: wechat_install_path=%s db_storage_path=%s key_mode=%s",
+            "[keys] get_wechat_db_key start: wechat_install_path=%s db_storage_path=%s key_mode=%s hook_kill_scope=%s",
             str(wechat_install_path or "").strip(),
             str(db_storage_path or "").strip(),
             str(key_mode or "auto").strip(),
+            str(hook_kill_scope or "target").strip(),
         )
         if is_macos():
             cancel_event = threading.Event()
@@ -537,10 +541,12 @@ async def get_wechat_db_key(
                 except asyncio.CancelledError:
                     pass
         else:
-            keys_data = get_db_key_workflow(
+            keys_data = await asyncio.to_thread(
+                get_db_key_workflow,
                 wechat_install_path=wechat_install_path,
                 db_storage_path=db_storage_path,
                 key_mode=key_mode or "auto",
+                hook_kill_scope=hook_kill_scope or "target",
             )
 
         return {
@@ -575,6 +581,7 @@ async def get_wechat_db_key(
             }
         mode = str(key_mode or "auto").strip().lower()
         if mode in {"v4", "key_v4", "memory", "memory_scan"}:
+            wx_summary = get_running_wechat_summary(db_storage_path)
             return {
                 "status": -2,
                 "errmsg": f"扫内存失败: {str(e)}",
@@ -582,6 +589,7 @@ async def get_wechat_db_key(
                     "method": "key_v4",
                     "can_fallback_to_hook": True,
                     "key_v4_error": str(e),
+                    **wx_summary,
                 }
             }
         return {
@@ -615,6 +623,7 @@ async def get_wechat_db_key(
             }
         mode = str(key_mode or "auto").strip().lower()
         if mode in {"v4", "key_v4", "memory", "memory_scan"}:
+            wx_summary = get_running_wechat_summary(db_storage_path)
             return {
                 "status": -2,
                 "errmsg": f"扫内存失败: {str(e)}",
@@ -622,6 +631,7 @@ async def get_wechat_db_key(
                     "method": "key_v4",
                     "can_fallback_to_hook": True,
                     "key_v4_error": str(e),
+                    **wx_summary,
                 }
             }
         return {

@@ -425,6 +425,127 @@ def _resolve_v4_probe_db_file(db_storage_path: Optional[str]) -> Path:
     return db_candidates[0]
 
 
+def _list_wechat_main_processes() -> list[dict[str, Any]]:
+    """Enumerate running desktop WeChat main processes (excluding child renderer/helper subprocesses)."""
+    target_names = {name.lower() for name in WECHAT_EXECUTABLE_NAMES}
+    raw_procs: list[dict[str, Any]] = []
+    wechat_pids: set[int] = set()
+    try:
+        iterator = psutil.process_iter(["pid", "ppid", "name", "exe", "cmdline"])
+    except Exception:
+        return []
+
+    for proc in iterator:
+        try:
+            info = proc.info or {}
+            name = str(info.get("name") or "").strip()
+            if name.lower() not in target_names:
+                continue
+            pid = int(info.get("pid") or 0)
+            if pid <= 0:
+                continue
+            ppid = int(info.get("ppid") or 0)
+            cmdline_list = info.get("cmdline") or []
+            cmdline_str = " ".join(str(x) for x in cmdline_list)
+            wechat_pids.add(pid)
+            raw_procs.append(
+                {
+                    "pid": pid,
+                    "ppid": ppid,
+                    "name": name,
+                    "exe": str(info.get("exe") or ""),
+                    "cmdline": cmdline_str,
+                    "proc": proc,
+                }
+            )
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError, TypeError):
+            continue
+
+    main_procs: list[dict[str, Any]] = []
+    for item in raw_procs:
+        cmd_lower = item["cmdline"].lower()
+        # Exclude Chromium/helper subprocesses spawned by a parent Weixin.exe/WeChat.exe
+        if "--type=" in cmd_lower or "--utility-sub-type=" in cmd_lower:
+            continue
+        if item["ppid"] in wechat_pids:
+            continue
+        main_procs.append(item)
+
+    if not main_procs and raw_procs:
+        # Fallback if parent filtering excluded everything in an unusual launcher setup
+        main_procs = sorted(raw_procs, key=lambda x: len(x["cmdline"]))[:1]
+
+    main_procs.sort(key=lambda x: x["pid"])
+    return main_procs
+
+
+def _match_wechat_pids_for_db_storage(
+    db_storage_path: Optional[str],
+    processes: Optional[list[dict[str, Any]]] = None,
+) -> tuple[list[int], list[int]]:
+    """Match running WeChat main PIDs that currently hold files under db_storage_path / wxid_dir.
+
+    Returns (matched_pids, all_main_pids).
+    """
+    procs = processes if processes is not None else _list_wechat_main_processes()
+    all_pids = [int(p["pid"]) for p in procs if int(p.get("pid") or 0) > 0]
+    if not all_pids:
+        return [], []
+
+    raw_db = _normalize_user_path(db_storage_path)
+    if not raw_db:
+        return [], all_pids
+
+    prefixes: list[str] = []
+    try:
+        db_p = Path(raw_db).expanduser()
+        if db_p.is_file():
+            db_p = db_p.parent
+        norm_db = os.path.normcase(os.path.normpath(str(db_p)))
+        prefixes.append(norm_db)
+        if db_p.name.lower() == "db_storage" and db_p.parent:
+            prefixes.append(os.path.normcase(os.path.normpath(str(db_p.parent))))
+    except Exception:
+        prefixes.append(os.path.normcase(raw_db))
+
+    matched: list[int] = []
+    for item in procs:
+        pid = int(item.get("pid") or 0)
+        proc = item.get("proc")
+        if pid <= 0 or proc is None:
+            continue
+        try:
+            open_files = proc.open_files() or []
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            continue
+        hit = False
+        for f in open_files:
+            fpath = os.path.normcase(os.path.normpath(str(getattr(f, "path", "") or "")))
+            if not fpath:
+                continue
+            for pref in prefixes:
+                if pref and (fpath == pref or fpath.startswith(pref + os.sep)):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit and pid not in matched:
+            matched.append(pid)
+
+    return matched, all_pids
+
+
+def get_running_wechat_summary(db_storage_path: Optional[str] = None) -> dict[str, Any]:
+    """Return multi-WeChat process summary for UI guidance before Hook fallback."""
+    matched_pids, all_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+    return {
+        "running_wechat_count": len(all_pids),
+        "running_wechat_pids": all_pids,
+        "matched_target_pids": matched_pids,
+        "multi_wechat_detected": len(all_pids) > 1,
+    }
+
+
 def _get_db_key_with_v4(
         db_storage_path: Optional[str],
         internal_db_key: Optional[str] = None,
@@ -471,44 +592,54 @@ def _get_db_key_with_v4(
         raise RuntimeError("pymem 模块未安装，无法执行 V4 内存扫描") from e
 
     errors: list[str] = []
-    pid = None
+    pymem_pid: Optional[int] = None
     process_name_used = ""
     for process_name in WECHAT_EXECUTABLE_NAMES:
         try:
             pm = _pymem.Pymem(process_name)
-            pid = pm.process_id
+            pymem_pid = int(pm.process_id)
             process_name_used = process_name
             break
         except Exception as e:
             errors.append(f"{process_name}: {e}")
 
-    if not pid:
+    matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+    target_pids: list[int] = []
+    # 优先扫打开了目标账号 db_storage 句柄的微信进程；若未命中句柄则先试 pymem 默认进程，再遍历其余多开微信进程
+    for candidate_pid in [*matched_pids, *([pymem_pid] if pymem_pid else []), *all_main_pids]:
+        if candidate_pid and candidate_pid not in target_pids:
+            target_pids.append(candidate_pid)
+
+    if not target_pids:
         raise RuntimeError("未找到运行中的微信进程：" + "; ".join(errors))
 
     logger.info(
-        "[db_key_v4] 调用单文件扫描器: module=%s process=%s pid=%s probe_db=%s",
+        "[db_key_v4] 调用单文件扫描器: module=%s process=%s target_pids=%s matched_pids=%s probe_db=%s",
         getattr(key_v4_module, "__file__", "key_v4"),
-        process_name_used,
-        pid,
+        process_name_used or "Weixin.exe",
+        target_pids,
+        matched_pids,
         str(probe_db_path),
     )
 
     last_errors: list[str] = []
     recovered_key = ""
     used_internal_db_key_source = ""
+    matched_pid_used = 0
 
-    def _try_recover(candidate_internal_db_key: bytes, source: str) -> str:
+    def _try_recover(scan_pid: int, candidate_internal_db_key: bytes, source: str) -> str:
         if hasattr(key_v4_module, "finish_flag"):
             try:
                 key_v4_module.finish_flag = False
             except Exception:
                 pass
         if candidate_internal_db_key:
-            current_raw_key = key_v4_module.recover_key(pid, str(probe_db_path), candidate_internal_db_key)
+            current_raw_key = key_v4_module.recover_key(scan_pid, str(probe_db_path), candidate_internal_db_key)
         else:
-            current_raw_key = key_v4_module.recover_key(pid, str(probe_db_path))
+            current_raw_key = key_v4_module.recover_key(scan_pid, str(probe_db_path))
         logger.info(
-            "[db_key_v4] 单文件扫描器返回结果: type=%s has_value=%s candidate_internal_db_key_len=%s source=%s",
+            "[db_key_v4] 单文件扫描器返回结果: pid=%s type=%s has_value=%s candidate_internal_db_key_len=%s source=%s",
+            scan_pid,
             type(current_raw_key).__name__,
             bool(current_raw_key),
             len(candidate_internal_db_key),
@@ -523,27 +654,33 @@ def _get_db_key_with_v4(
         return current_key
 
     tried: list[str] = []
-    for candidate_internal_db_key, source in candidate_plan:
-        try:
-            tried.append(f"{source}:len={len(candidate_internal_db_key)}")
-            recovered_key = _try_recover(candidate_internal_db_key, source)
-            used_internal_db_key_source = source if candidate_internal_db_key else ""
+    for scan_pid in target_pids:
+        for candidate_internal_db_key, source in candidate_plan:
+            try:
+                tried.append(f"pid={scan_pid}:{source}:len={len(candidate_internal_db_key)}")
+                recovered_key = _try_recover(scan_pid, candidate_internal_db_key, source)
+                used_internal_db_key_source = source if candidate_internal_db_key else ""
+                matched_pid_used = scan_pid
+                break
+            except Exception as e:
+                last_errors.append(f"PID {scan_pid}: {e}")
+                recovered_key = ""
+                continue
+        if recovered_key:
             break
-        except Exception as e:
-            last_errors.append(str(e))
-            recovered_key = ""
-            continue
 
     if not recovered_key:
         raise RuntimeError("V4 内存扫描失败：" + ("; ".join(last_errors) if last_errors else "未找到有效密钥"))
 
-    logger.info("[db_key_v4] V4 内存扫描成功: probe_db=%s", str(probe_db_path))
+    logger.info("[db_key_v4] V4 内存扫描成功: pid=%s probe_db=%s", matched_pid_used, str(probe_db_path))
     return {
         "db_key": recovered_key,
         "method": "key_v4",
         "db_key_probe_path": str(probe_db_path),
         "internal_db_key_source": used_internal_db_key_source,
         "internal_db_key_candidate_count": scan_candidate_count,
+        "matched_pid": matched_pid_used,
+        "scanned_pid_count": len(target_pids),
     }
 
 
@@ -557,58 +694,94 @@ class WeChatKeyFetcher:
     def _is_wechat_process(self, name: Any) -> bool:
         return str(name or "").strip().lower() in self.process_names
 
-    def kill_wechat(self):
-        """检测并查杀微信进程"""
+    def kill_wechat(self, *, target_pids: Optional[List[int]] = None):
+        """检测并查杀微信进程；传入 target_pids 时仅退出指定目标进程及其子进程，保留其他多开微信。"""
         killed = False
-        for proc in psutil.process_iter(['pid', 'name']):
+        target_set = {int(p) for p in target_pids if int(p) > 0} if target_pids is not None else None
+        if target_set is not None and len(target_set) == 0:
+            return
+        for proc in psutil.process_iter(['pid', 'ppid', 'name']):
             try:
-                if self._is_wechat_process(proc.info['name']):
-                    logger.info(f"Killing WeChat process: {proc.info['pid']}")
-                    proc.terminate()
-                    killed = True
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                if not self._is_wechat_process(proc.info.get('name')):
+                    continue
+                pid = int(proc.info.get('pid') or 0)
+                ppid = int(proc.info.get('ppid') or 0)
+                if target_set is not None and pid not in target_set and ppid not in target_set:
+                    continue
+                logger.info(f"Killing WeChat process: {pid} (selective={target_set is not None})")
+                proc.terminate()
+                killed = True
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError, TypeError):
                 pass
 
         if killed:
             time.sleep(1)  # 等待完全退出
 
-    def launch_wechat(self, exe_path: str) -> int:
-        """启动微信并返回 PID"""
+    def launch_wechat(
+        self,
+        exe_path: str,
+        *,
+        exclude_pids: Optional[set[int]] = None,
+        wait_new_pid_seconds: float = 20.0,
+    ) -> int:
+        """启动微信并返回新主进程 PID；传入 exclude_pids 时严格排除其他已运行的多开微信 PID。"""
+        excluded = {int(p) for p in (exclude_pids or set()) if int(p) > 0}
         try:
             normalized_exe_path = _normalize_user_path(exe_path)
             process = subprocess.Popen(normalized_exe_path)
-            time.sleep(2)
-            candidates = []
+            deadline = time.time() + (max(3.0, float(wait_new_pid_seconds)) if excluded else 2.5)
+            time.sleep(1.5)
 
-            for proc in psutil.process_iter(['pid', 'name', 'exe', 'cmdline']):
-                try:
-                    p_name = proc.info.get('name')
-                    if p_name and p_name.lower() in self.process_names:
-                        cmdline_list = proc.info.get('cmdline') or []
-                        cmdline_str = " ".join(cmdline_list).lower()
+            while True:
+                candidates = []
+                for item in _list_wechat_main_processes():
+                    pid = int(item["pid"])
+                    if pid in excluded:
+                        continue
+                    candidates.append(
+                        {
+                            "pid": pid,
+                            "cmd_len": len(item.get("cmdline") or ""),
+                        }
+                    )
 
-                        if any(target.lower() in cmdline_str for target in WECHAT_EXECUTABLE_NAMES):
-                            candidates.append({
-                                "pid": proc.info['pid'],
-                                "cmd_len": len(cmdline_str)
-                            })
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                    continue
+                if candidates:
+                    main_proc = min(candidates, key=lambda x: x["cmd_len"])
+                    return int(main_proc["pid"])
 
-            if candidates:
-                # 选择命令行最短的一个作为主进程
-                main_proc = min(candidates, key=lambda x: x['cmd_len'])
-                target_pid = main_proc["pid"]
-                return target_pid
+                if not excluded:
+                    if process.pid and process.pid not in excluded:
+                        return int(process.pid)
 
-            return process.pid
+                if time.time() >= deadline:
+                    break
+                time.sleep(0.5)
 
+            if excluded:
+                raise RuntimeError(
+                    "已保留其他已登录微信未关闭，但受微信官方单开互斥锁限制，自动启动新微信窗口被拦截。"
+                    "请用您的多开工具手动新开一个微信登录窗口后再试，或在弹窗中改选「全部退出并重启」模式。"
+                )
+            return int(process.pid)
+
+        except RuntimeError:
+            raise
         except Exception as e:
             logger.error(f"启动微信失败: {e}")
             raise RuntimeError(f"无法启动微信: {e}")
 
-    def fetch_db_key(self, wechat_install_path: Optional[str] = None) -> dict:
-        """调用 wx_key 仅获取数据库密钥 (Hook 模式)"""
+    def fetch_db_key(
+        self,
+        wechat_install_path: Optional[str] = None,
+        *,
+        db_storage_path: Optional[str] = None,
+        hook_kill_scope: str = "target",
+    ) -> dict:
+        """调用 wx_key 仅获取数据库密钥 (Hook 模式)。
+
+        多开微信场景下默认 hook_kill_scope='target'：仅退出占用了目标 db_storage 的微信进程，
+        绝不误杀其他已登录微信，并通过新旧 PID 差分确保只 Hook 新拉起的微信窗口。
+        """
         if wx_key is None:
             raise RuntimeError("wx_key 模块未安装或加载失败")
 
@@ -634,8 +807,34 @@ class WeChatKeyFetcher:
 
         logger.info(f"Detect WeChat: {version or 'unknown'} at {exe_path}")
 
-        self.kill_wechat()
-        pid = self.launch_wechat(exe_path)
+        scope = str(hook_kill_scope or "target").strip().lower()
+        if scope not in {"target", "all"}:
+            scope = "target"
+
+        matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+        remaining_pids: set[int] = set()
+        if scope == "all" or len(all_main_pids) <= 1:
+            self.kill_wechat()
+        else:
+            # 多开微信场景：仅退出目标账号对应的微信进程，其余已登录微信全部保留
+            if matched_pids:
+                logger.info(
+                    "[db_key] 多开选择性退出：仅关闭目标账号 PID=%s，保留其余微信 PID=%s",
+                    matched_pids,
+                    [p for p in all_main_pids if p not in matched_pids],
+                )
+                self.kill_wechat(target_pids=matched_pids)
+            else:
+                logger.info(
+                    "[db_key] 多开选择性退出：目标账号未在运行（其余微信 PID=%s 全部保留，不关闭任何进程）",
+                    all_main_pids,
+                )
+            remaining_pids = {p for p in all_main_pids if p not in matched_pids}
+
+        if remaining_pids:
+            pid = self.launch_wechat(exe_path, exclude_pids=remaining_pids)
+        else:
+            pid = self.launch_wechat(exe_path)
         logger.info(f"WeChat launched, PID: {pid}")
 
         # 仅传入 PID，触发数据库密钥自动 Hook
@@ -679,6 +878,7 @@ def get_db_key_workflow(
         db_storage_path: Optional[str] = None,
         internal_db_key: Optional[str] = None,
         key_mode: str = "auto",
+        hook_kill_scope: str = "target",
         cancel_event: Any = None,
         timeout_seconds: float = 120.0,
 ):
@@ -735,7 +935,11 @@ def get_db_key_workflow(
 
     if mode == "hook":
         fetcher = WeChatKeyFetcher()
-        result = fetcher.fetch_db_key(wechat_install_path=wechat_install_path)
+        result = fetcher.fetch_db_key(
+            wechat_install_path=wechat_install_path,
+            db_storage_path=db_storage_path,
+            hook_kill_scope=hook_kill_scope,
+        )
         result["method"] = "hook"
         return result
 
@@ -755,7 +959,11 @@ def get_db_key_workflow(
 
     fetcher = WeChatKeyFetcher()
     try:
-        result = fetcher.fetch_db_key(wechat_install_path=wechat_install_path)
+        result = fetcher.fetch_db_key(
+            wechat_install_path=wechat_install_path,
+            db_storage_path=db_storage_path,
+            hook_kill_scope=hook_kill_scope,
+        )
     except TimeoutError as e:
         if v4_error:
             raise TimeoutError(f"V4 内存扫描失败: {v4_error}; Hook 获取超时: {e}") from e
