@@ -19,7 +19,7 @@
       :state="chatState"
     />
     <ChatAgentPanel v-if="aiSidebarOpen" :account="selectedAccount" :contact="selectedContact" :contacts="contacts" :focus-task-id="aiFocusTaskId" :locate-source="locateAiSource" :prepare-source="prepareAiSource" :profile-state="chatState" @close="aiSidebarOpen = false" />
-    <AiReplyDraftDrawer :open="replyDraftOpen" :account="selectedAccount" :contact="selectedContact" @close="replyDraftOpen = false" />
+    <AiReplyDraftDrawer :open="replyDraftOpen" :account="selectedAccount" :contact="selectedContact" @close="replyDraftOpen = false" @insert-draft="handleInsertDraft" />
     <ChatOverlays :state="chatState" />
     <UnifiedSearchDialog
       :open="unifiedSearchOpen"
@@ -1340,6 +1340,11 @@ const consumeAiNavigation = async () => {
 watch(aiNavigation, () => { void consumeAiNavigation() })
 onMounted(() => { void consumeAiNavigation() })
 
+const composerInsertSignal = ref(null)
+const handleInsertDraft = (text) => {
+  composerInsertSignal.value = { text: String(text || ''), seq: Date.now() }
+}
+
 const chatState = {
   groupMembersSidebarOpen,
   toggleGroupMembersSidebar,
@@ -1347,6 +1352,7 @@ const chatState = {
   toggleAiSidebar,
   replyDraftOpen,
   toggleReplyDraft,
+  composerInsertSignal,
   chatAccounts,
   selectedAccount,
   availableAccounts,

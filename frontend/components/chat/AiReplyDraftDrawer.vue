@@ -105,7 +105,14 @@
         <div v-if="result.handoffPack.suggestedHumanFirstLine" class="rounded-lg bg-white border border-rose-200 p-2 flex flex-col gap-1.5">
           <div class="text-[10.5px] font-medium text-rose-700">建议人工第一句（安抚/接管）：</div>
           <div class="text-xs text-[var(--app-text-primary,#111)] leading-5">{{ result.handoffPack.suggestedHumanFirstLine }}</div>
-          <div class="flex items-center justify-end gap-1.5">
+          <div class="flex items-center justify-end gap-1.5 flex-wrap">
+            <button
+              type="button"
+              class="px-2 py-1 rounded border border-[var(--app-accent,#07c160)] bg-[var(--app-accent,#07c160)]/10 text-[var(--app-accent,#07c160)] text-[11px] font-medium hover:bg-[var(--app-accent,#07c160)]/20"
+              @click="onInsertSingleBubble(result.handoffPack.suggestedHumanFirstLine, 'handoff-first')"
+            >
+              {{ insertedBubbleKey === 'handoff-first' ? '已填入 ✓' : '填入输入框' }}
+            </button>
             <button
               type="button"
               class="px-2 py-1 rounded bg-rose-600 text-white text-[11px] hover:brightness-95"
@@ -184,13 +191,22 @@
               class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#95ec69]/25 border border-[#07c160]/25 text-xs"
             >
               <span class="leading-5 flex-1">{{ bubble }}</span>
-              <button
-                type="button"
-                class="shrink-0 px-2 py-0.5 rounded bg-white border border-[var(--app-border,#e5e7eb)] text-[10px] hover:border-[var(--app-accent,#07c160)]"
-                @click="copySingleBubble(bubble, `${idx}-${bIdx}`)"
-              >
-                {{ copiedBubbleKey === `${idx}-${bIdx}` ? '已复制 ✓' : `复制第${bIdx + 1}条` }}
-              </button>
+              <div class="shrink-0 flex items-center gap-1">
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded bg-[var(--app-accent,#07c160)] text-white text-[10px] hover:brightness-95"
+                  @click="onInsertSingleBubble(bubble, `${idx}-${bIdx}`)"
+                >
+                  {{ insertedBubbleKey === `${idx}-${bIdx}` ? '已填入 ✓' : '填入输入框' }}
+                </button>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded bg-white border border-[var(--app-border,#e5e7eb)] text-[10px] hover:border-[var(--app-accent,#07c160)]"
+                  @click="copySingleBubble(bubble, `${idx}-${bIdx}`)"
+                >
+                  {{ copiedBubbleKey === `${idx}-${bIdx}` ? '已复制 ✓' : `复制第${bIdx + 1}条` }}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -200,7 +216,7 @@
             class="w-full text-xs leading-5 p-2 rounded-md border border-[var(--app-border,#eee)] bg-[var(--app-surface-subtle,#fafafa)] outline-none focus:border-[var(--app-accent,#07c160)]"
           />
 
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
             <button
               type="button"
               class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-[11px] text-[var(--app-text-secondary,#555)] hover:border-[var(--app-accent,#07c160)] hover:text-[var(--app-accent,#07c160)]"
@@ -208,13 +224,22 @@
             >
               {{ loggedIdx === idx ? '已回填复盘 ✓' : '标记已发送' }}
             </button>
-            <button
-              type="button"
-              class="px-3 py-1 rounded-md bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95"
-              @click="onCopyDraft(d)"
-            >
-              {{ copiedIndex === idx ? '已复制 ✓ 切微信 Ctrl+V' : '合并复制全部' }}
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-[11px] text-[var(--app-text-secondary,#555)] hover:border-[var(--app-accent,#07c160)] hover:text-[var(--app-accent,#07c160)]"
+                @click="onCopyDraft(d)"
+              >
+                {{ copiedIndex === idx ? '已复制 ✓' : '合并复制' }}
+              </button>
+              <button
+                type="button"
+                class="px-3 py-1 rounded-md bg-[var(--app-accent,#07c160)] text-white text-xs font-medium hover:brightness-95"
+                @click="onInsertDraft(d)"
+              >
+                {{ insertedIndex === idx ? '已填入 ✓' : '填入输入框' }}
+              </button>
+            </div>
           </div>
         </article>
       </div>
@@ -240,8 +265,8 @@
 
     <!-- Superhuman 占位符复制前拦截弹窗 -->
     <div v-if="placeholderModalOpen" class="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" @mousedown.self="placeholderModalOpen = false">
-      <form class="w-full max-w-sm rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3" @submit.prevent="confirmPlaceholderCopy">
-        <h3 class="text-sm font-semibold">复制前请补全占位符（防误发）</h3>
+      <form class="w-full max-w-sm rounded-xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-xl p-4 flex flex-col gap-3" @submit.prevent="confirmPlaceholderAction">
+        <h3 class="text-sm font-semibold">{{ pendingPlaceholderMode === 'insert' ? '填入前请补全占位符（防误发）' : '复制前请补全占位符（防误发）' }}</h3>
         <div v-for="ph in pendingPlaceholders" :key="ph.token" class="flex flex-col gap-1">
           <label class="text-xs font-medium">{{ ph.label }} <span class="text-[10px] text-[var(--app-text-muted,#888)]">{{ ph.token }}</span></label>
           <input
@@ -253,7 +278,7 @@
         </div>
         <div class="flex justify-end gap-2">
           <button type="button" class="px-3 py-1.5 rounded-md text-xs border border-[var(--app-border,#e5e7eb)]" @click="placeholderModalOpen = false">取消</button>
-          <button type="submit" class="px-3.5 py-1.5 rounded-md text-xs bg-[var(--app-accent,#07c160)] text-white font-medium">补全并复制</button>
+          <button type="submit" class="px-3.5 py-1.5 rounded-md text-xs bg-[var(--app-accent,#07c160)] text-white font-medium">{{ pendingPlaceholderMode === 'insert' ? '补全并填入输入框' : '补全并复制' }}</button>
         </div>
       </form>
     </div>
@@ -270,7 +295,7 @@ const props = defineProps({
   contact: { type: Object, default: null },
 })
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'insert-draft'])
 const api = useApi()
 
 const intentOptions = [
@@ -302,6 +327,8 @@ const errorMsg = ref('')
 const notice = ref('')
 const copiedIndex = ref(-1)
 const copiedBubbleKey = ref('')
+const insertedIndex = ref(-1)
+const insertedBubbleKey = ref('')
 const loggedIdx = ref(-1)
 
 const logTouchSent = async (text, actionType = 'copilot_draft', redlineHit = false) => {
@@ -330,6 +357,8 @@ const copySingleBubble = async (text, key) => {
   if (phs.length) {
     pendingDraft.value = { text }
     pendingDraftIdx.value = -1
+    pendingBubbleKey.value = key
+    pendingPlaceholderMode.value = 'copy'
     pendingPlaceholders.value = phs
     placeholderValues.value = Object.fromEntries(phs.map((p) => [p.token, '']))
     placeholderModalOpen.value = true
@@ -342,9 +371,41 @@ const copySingleBubble = async (text, key) => {
   } catch {}
 }
 
+const doInsertText = (text, { idx = -1, bubbleKey = '' } = {}) => {
+  const clean = String(text || '').trim()
+  if (!clean) return
+  emit('insert-draft', clean)
+  if (idx >= 0) {
+    insertedIndex.value = idx
+    setTimeout(() => { if (insertedIndex.value === idx) insertedIndex.value = -1 }, 1800)
+  }
+  if (bubbleKey) {
+    insertedBubbleKey.value = bubbleKey
+    setTimeout(() => { if (insertedBubbleKey.value === bubbleKey) insertedBubbleKey.value = '' }, 1800)
+  }
+  notice.value = '已填入底部发送框，微调后点击「发送」即可直发'
+}
+
+const onInsertSingleBubble = (text, key) => {
+  const phs = findPlaceholders(text)
+  if (phs.length) {
+    pendingDraft.value = { text }
+    pendingDraftIdx.value = -1
+    pendingBubbleKey.value = key
+    pendingPlaceholderMode.value = 'insert'
+    pendingPlaceholders.value = phs
+    placeholderValues.value = Object.fromEntries(phs.map((p) => [p.token, '']))
+    placeholderModalOpen.value = true
+    return
+  }
+  doInsertText(text, { bubbleKey: key })
+}
+
 const placeholderModalOpen = ref(false)
 const pendingDraft = ref(null)
 const pendingDraftIdx = ref(-1)
+const pendingBubbleKey = ref('')
+const pendingPlaceholderMode = ref('copy') // 'copy' | 'insert'
 const pendingPlaceholders = ref([])
 const placeholderValues = ref({})
 
@@ -410,6 +471,8 @@ const onCopyDraft = async (draft) => {
   if (phs.length > 0) {
     pendingDraft.value = draft
     pendingDraftIdx.value = idx
+    pendingBubbleKey.value = ''
+    pendingPlaceholderMode.value = 'copy'
     pendingPlaceholders.value = phs
     const vals = {}
     for (const p of phs) vals[p.token] = ''
@@ -420,7 +483,25 @@ const onCopyDraft = async (draft) => {
   await doCopyText(draft.text, idx)
 }
 
-const confirmPlaceholderCopy = async () => {
+const onInsertDraft = (draft) => {
+  const idx = (result.value?.drafts || []).indexOf(draft)
+  const phs = findPlaceholders(draft.text)
+  if (phs.length > 0) {
+    pendingDraft.value = draft
+    pendingDraftIdx.value = idx
+    pendingBubbleKey.value = ''
+    pendingPlaceholderMode.value = 'insert'
+    pendingPlaceholders.value = phs
+    const vals = {}
+    for (const p of phs) vals[p.token] = ''
+    placeholderValues.value = vals
+    placeholderModalOpen.value = true
+    return
+  }
+  doInsertText(draft.text, { idx })
+}
+
+const confirmPlaceholderAction = async () => {
   if (!pendingDraft.value) return
   let filled = String(pendingDraft.value.text || '')
   for (const p of pendingPlaceholders.value) {
@@ -429,7 +510,18 @@ const confirmPlaceholderCopy = async () => {
   }
   pendingDraft.value.text = filled
   placeholderModalOpen.value = false
-  await doCopyText(filled, pendingDraftIdx.value)
+  if (pendingPlaceholderMode.value === 'insert') {
+    doInsertText(filled, { idx: pendingDraftIdx.value, bubbleKey: pendingBubbleKey.value })
+  } else if (pendingBubbleKey.value) {
+    try {
+      await navigator.clipboard.writeText(filled)
+      copiedBubbleKey.value = pendingBubbleKey.value
+      const k = pendingBubbleKey.value
+      setTimeout(() => { if (copiedBubbleKey.value === k) copiedBubbleKey.value = '' }, 1800)
+    } catch {}
+  } else {
+    await doCopyText(filled, pendingDraftIdx.value)
+  }
 }
 
 const markSession = async (status, reason = '') => {
@@ -478,6 +570,8 @@ watch(() => props.contact?.username, () => {
   notice.value = ''
   errorMsg.value = ''
   copiedIndex.value = -1
+  insertedIndex.value = -1
+  insertedBubbleKey.value = ''
 })
 
 onMounted(() => {

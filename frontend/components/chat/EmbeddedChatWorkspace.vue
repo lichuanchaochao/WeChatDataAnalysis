@@ -32,6 +32,7 @@
       :account="selectedAccount"
       :contact="selectedContact"
       @close="replyDraftOpen = false"
+      @insert-draft="handleInsertDraft"
     />
     <ChatOverlays :state="chatState" />
   </div>
@@ -461,6 +462,11 @@ const locateAiSource = (source) => searchState.locateByAnchorId({ targetUsername
 
 const hidePersonaButton = computed(() => !!props.hidePersonaButton)
 
+const composerInsertSignal = ref(null)
+const handleInsertDraft = (text) => {
+  composerInsertSignal.value = { text: String(text || ''), seq: Date.now() }
+}
+
 const chatState = {
   hidePersonaButton,
   groupMembersSidebarOpen,
@@ -469,6 +475,7 @@ const chatState = {
   toggleAiSidebar,
   replyDraftOpen,
   toggleReplyDraft,
+  composerInsertSignal,
   chatAccounts,
   selectedAccount,
   availableAccounts,

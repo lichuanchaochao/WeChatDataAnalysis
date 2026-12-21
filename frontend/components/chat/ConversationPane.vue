@@ -61,16 +61,6 @@
           <button
             type="button"
             class="header-btn-icon"
-            :disabled="!selectedContact"
-            aria-label="真实发送"
-            title="真实发送到电脑端微信（免UIA+OCR防发错+本地库回读）"
-            @click="openDirectSend"
-          >
-            <span class="text-[11px] font-medium px-0.5">直发</span>
-          </button>
-          <button
-            type="button"
-            class="header-btn-icon"
             :disabled="isLoadingMessages || isJumpingToFirst"
             :aria-busy="isJumpingToFirst"
             aria-label="从第一条消息开始阅读"
@@ -173,19 +163,30 @@
         </div>
       </div>
 
-      <MessageList :state="state" />
+      <div class="flex-1 flex flex-col min-h-0 min-w-0 relative">
+        <MessageList :state="state" />
 
-      <button
-        v-if="showJumpToBottom"
-        type="button"
-        class="jump-to-bottom-btn absolute bottom-6 right-6 z-20 w-10 h-10 rounded-full border shadow flex items-center justify-center"
-        title="回到最新"
-        @click="scrollToBottom"
-      >
-        <svg class="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
+        <button
+          v-if="showJumpToBottom"
+          type="button"
+          class="jump-to-bottom-btn absolute bottom-4 right-6 z-20 w-10 h-10 rounded-full border shadow flex items-center justify-center"
+          title="回到最新"
+          @click="scrollToBottom"
+        >
+          <svg class="w-5 h-5 text-gray-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+      </div>
+
+      <ChatComposer
+        :account="selectedAccount"
+        :contact="selectedContact"
+        :reply-draft-open="replyDraftOpen"
+        :insert-signal="composerInsertSignal"
+        @toggle-reply-draft="toggleReplyDraft"
+        @sent="onComposerSent"
+      />
     </div>
 
     <div v-else class="conversation-empty flex-1 flex items-center justify-center">
@@ -218,122 +219,37 @@
         :class="{ 'privacy-blur': privacyMode }"
       >{{ groupAnnouncement }}</p>
     </GuideDialog>
-
-    <!-- 真实发送弹窗（免UIA + OCR标题校验 + 本地实时库回读） -->
-    <div v-if="directSendOpen" class="fixed inset-0 z-[9999] bg-black/40 flex items-center justify-center p-4" @click.self="closeDirectSend">
-      <div class="w-full max-w-lg rounded-2xl bg-[var(--app-surface,#fff)] border border-[var(--app-border,#e5e7eb)] shadow-2xl p-4 flex flex-col gap-3 text-[var(--app-text-primary,#111)]">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <div class="text-sm font-semibold">真实发送到电脑端微信</div>
-            <div class="text-[11px] text-[var(--app-text-muted,#888)]">目标：{{ selectedContact?.name }}（将经顶栏 OCR 核对名称后发送）</div>
-          </div>
-          <button type="button" class="px-2 py-0.5 rounded text-xs text-[var(--app-text-muted,#666)] hover:bg-gray-100" @click="closeDirectSend">关闭</button>
-        </div>
-        <textarea
-          v-model="directSendText"
-          rows="4"
-          placeholder="输入要真实发送到微信的文字内容（可留空，仅发送下方附件）…"
-          class="w-full p-2.5 text-xs rounded-lg border border-[var(--app-border,#d1d5db)] bg-[var(--app-surface-subtle,#fafafa)] resize-y"
-        />
-        <AttachmentDropField
-          v-model="directSendFilesText"
-          title="附件（图片 / 视频 / 文件，可选）"
-          hint="支持点击「选择本地文件」多选、直接拖拽本地文件到此虚线区，或手动粘贴绝对路径（每行一个，带不带双引号均可）。"
-          :rows="2"
-          :disabled="directSending"
-        />
-        <div v-if="directSendError" class="text-[11px] text-rose-600">{{ directSendError }}</div>
-        <div v-if="directSendResult" class="text-[11px] px-2.5 py-2 rounded-lg border" :class="directSendResult.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-amber-50 border-amber-200 text-amber-900'">
-          {{ directSendResult.message || directSendResult.status }}
-        </div>
-        <div class="flex items-center justify-between gap-2 pt-1">
-          <span class="text-[10.5px] text-[var(--app-text-muted,#888)]">结果未知时绝不自动重发，请先在微信核对</span>
-          <div class="flex items-center gap-1.5">
-            <button type="button" class="px-3 py-1 rounded-md border border-[var(--app-border,#e5e7eb)] text-xs" @click="closeDirectSend">取消</button>
-            <button
-              type="button"
-              class="px-3.5 py-1 rounded-md bg-[#07c160] text-white text-xs font-medium disabled:opacity-50"
-              :disabled="directSending || (!directSendText.trim() && !directSendFiles.length)"
-              @click="runDirectSend"
-            >
-              {{ directSending ? '发送中…' : '确认真实发送' }}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
 <script>
-import { computed, defineComponent, ref } from 'vue'
-import AttachmentDropField from '~/components/automation/AttachmentDropField.vue'
+import { defineComponent, onUnmounted } from 'vue'
+import ChatComposer from '~/components/chat/ChatComposer.vue'
 import MessageList from '~/components/chat/MessageList.vue'
-import { useApi } from '~/composables/useApi'
-import { inferAttachmentMessageType, parseAttachmentPaths } from '~/utils/attachmentFiles'
 
 export default defineComponent({
   name: 'ConversationPane',
-  components: { MessageList, AttachmentDropField },
+  components: { MessageList, ChatComposer },
   props: {
     state: { type: Object, required: true }
   },
   setup(props) {
-    const api = useApi()
-    const directSendOpen = ref(false)
-    const directSendText = ref('')
-    const directSendFilesText = ref('')
-    const directSendFiles = computed(() => parseAttachmentPaths(directSendFilesText.value))
-    const directSending = ref(false)
-    const directSendResult = ref(null)
-    const directSendError = ref('')
+    let composerRefreshTimer = null
 
-    const openDirectSend = () => {
-      directSendText.value = ''
-      directSendFilesText.value = ''
-      directSendResult.value = null
-      directSendError.value = ''
-      directSendOpen.value = true
+    const onComposerSent = () => {
+      if (composerRefreshTimer) clearTimeout(composerRefreshTimer)
+      composerRefreshTimer = setTimeout(() => {
+        composerRefreshTimer = null
+        void props.state?.refreshSelectedMessages?.()
+      }, 1200)
     }
-    const closeDirectSend = () => {
-      if (directSending.value) return
-      directSendOpen.value = false
-    }
-    const runDirectSend = async () => {
-      const c = props.state?.selectedContact?.value
-      if (!c || directSending.value) return
-      const text = String(directSendText.value || '').trim()
-      const files = directSendFiles.value
-      if (!text && !files.length) return
-      directSending.value = true
-      directSendError.value = ''
-      directSendResult.value = null
-      try {
-        const account = props.state?.selectedAccount?.value || ''
-        const messageType = files.length ? inferAttachmentMessageType(files, text) : 'text'
-        const resp = await api.sendViaAutomation({
-          account,
-          target_username: String(c.username || c.id || '').trim(),
-          search_key: String(c.name || c.displayName || '').trim(),
-          expect_title: String(c.name || c.displayName || '').trim(),
-          text,
-          files,
-          message_type: messageType,
-          manual: true,
-          bypass_quiet: true,
-        })
-        directSendResult.value = resp
-        if (resp?.ok) {
-          directSendText.value = ''
-          directSendFilesText.value = ''
-          setTimeout(() => { void props.state?.refreshSelectedMessages?.() }, 1200)
-        }
-      } catch (e) {
-        directSendError.value = e?.message || '真实发送失败'
-      } finally {
-        directSending.value = false
+
+    onUnmounted(() => {
+      if (composerRefreshTimer) {
+        clearTimeout(composerRefreshTimer)
+        composerRefreshTimer = null
       }
-    }
+    })
 
     const handleReturnToLatest = async () => {
       if (typeof props.state?.returnToLatestMessages === 'function') {
@@ -365,16 +281,7 @@ export default defineComponent({
       ...props.state,
       handleReturnToLatest,
       openCurrentPersona,
-      directSendOpen,
-      directSendText,
-      directSendFilesText,
-      directSendFiles,
-      directSending,
-      directSendResult,
-      directSendError,
-      openDirectSend,
-      closeDirectSend,
-      runDirectSend,
+      onComposerSent,
     }
   }
 })
