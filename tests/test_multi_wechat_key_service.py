@@ -185,3 +185,51 @@ def test_hook_all_scope_explicitly_kills_all(tmp_path: Path):
     assert res["db_key"] == "e" * 64
     kill_mock.assert_called_once_with()
     launch_mock.assert_called_once_with(str(exe_path))
+
+
+def test_hook_single_running_other_account_is_not_killed(tmp_path: Path):
+    """Single logged-in main account (PID 1001) must NOT be killed when decrypting unlogged-in small account B."""
+    exe_path = tmp_path / "Weixin.exe"
+    exe_path.write_bytes(b"")
+    fake_wx_key = _FakeWxKey("f" * 64)
+    fetcher = key_service.WeChatKeyFetcher()
+
+    with mock.patch.object(key_service, "wx_key", fake_wx_key), mock.patch.object(
+        key_service, "_read_wechat_version_from_exe", return_value="4.2.1.11"
+    ), mock.patch.object(
+        key_service, "_match_wechat_pids_for_db_storage", return_value=([], [1001])
+    ), mock.patch.object(
+        key_service, "_find_other_account_wechat_pids", return_value=[1001]
+    ), mock.patch.object(
+        fetcher, "kill_wechat"
+    ) as kill_mock, mock.patch.object(
+        fetcher, "launch_wechat", return_value=3003
+    ) as launch_mock:
+        res = fetcher.fetch_db_key(
+            wechat_install_path=str(exe_path),
+            db_storage_path="D:/wx/wxid_small/db_storage",
+            hook_kill_scope="target",
+        )
+
+    assert res["db_key"] == "f" * 64
+    kill_mock.assert_not_called()
+    launch_mock.assert_called_once_with(str(exe_path), exclude_pids={1001})
+    assert fake_wx_key.init_pids == [3003]
+
+
+def test_launch_wechat_mutex_error_guides_open_after_retry(tmp_path: Path):
+    exe_path = tmp_path / "Weixin.exe"
+    exe_path.write_bytes(b"")
+    fetcher = key_service.WeChatKeyFetcher()
+
+    with mock.patch.object(
+        key_service.subprocess, "Popen", return_value=types.SimpleNamespace(pid=9999)
+    ), mock.patch.object(
+        key_service, "_list_wechat_main_processes", return_value=[{"pid": 1001, "cmdline": "Weixin.exe"}]
+    ), mock.patch.object(key_service.time, "sleep"):
+        with pytest.raises(RuntimeError) as exc_info:
+            fetcher.launch_wechat(str(exe_path), exclude_pids={1001}, wait_new_pid_seconds=0.01)
+
+    msg = str(exc_info.value)
+    assert "20 秒内" in msg
+    assert "请勿提前打开" in msg

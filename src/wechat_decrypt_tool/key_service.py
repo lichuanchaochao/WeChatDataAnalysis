@@ -535,14 +535,67 @@ def _match_wechat_pids_for_db_storage(
     return matched, all_pids
 
 
+def _find_other_account_wechat_pids(
+    db_storage_path: Optional[str],
+    processes: Optional[list[dict[str, Any]]] = None,
+) -> list[int]:
+    """Return running WeChat main PIDs proven to hold open files in a DIFFERENT account's db_storage."""
+    raw_db = _normalize_user_path(db_storage_path)
+    if not raw_db:
+        return []
+    procs = processes if processes is not None else _list_wechat_main_processes()
+    if not procs:
+        return []
+
+    target_prefixes: list[str] = []
+    try:
+        db_p = Path(raw_db).expanduser()
+        if db_p.is_file():
+            db_p = db_p.parent
+        target_prefixes.append(os.path.normcase(os.path.normpath(str(db_p))))
+        if db_p.name.lower() == "db_storage" and db_p.parent:
+            target_prefixes.append(os.path.normcase(os.path.normpath(str(db_p.parent))))
+    except Exception:
+        target_prefixes.append(os.path.normcase(raw_db))
+
+    other_pids: list[int] = []
+    db_marker = f"{os.sep}db_storage{os.sep}"
+    for item in procs:
+        pid = int(item.get("pid") or 0)
+        proc = item.get("proc")
+        if pid <= 0 or proc is None:
+            continue
+        try:
+            open_files = proc.open_files() or []
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            continue
+        holds_target = False
+        holds_any_db = False
+        for f in open_files:
+            fpath = os.path.normcase(os.path.normpath(str(getattr(f, "path", "") or "")))
+            if not fpath:
+                continue
+            if any(pref and (fpath == pref or fpath.startswith(pref + os.sep)) for pref in target_prefixes):
+                holds_target = True
+                break
+            if db_marker in fpath or fpath.endswith(f"{os.sep}db_storage"):
+                holds_any_db = True
+        if not holds_target and holds_any_db and pid not in other_pids:
+            other_pids.append(pid)
+    return other_pids
+
+
 def get_running_wechat_summary(db_storage_path: Optional[str] = None) -> dict[str, Any]:
     """Return multi-WeChat process summary for UI guidance before Hook fallback."""
-    matched_pids, all_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+    procs = _list_wechat_main_processes()
+    matched_pids, all_pids = _match_wechat_pids_for_db_storage(db_storage_path, processes=procs)
+    other_pids = _find_other_account_wechat_pids(db_storage_path, processes=procs)
     return {
         "running_wechat_count": len(all_pids),
         "running_wechat_pids": all_pids,
         "matched_target_pids": matched_pids,
-        "multi_wechat_detected": len(all_pids) > 1,
+        "other_account_pids": other_pids,
+        "multi_wechat_detected": len(all_pids) > 1 or bool(other_pids),
     }
 
 
@@ -760,7 +813,8 @@ class WeChatKeyFetcher:
             if excluded:
                 raise RuntimeError(
                     "已保留其他已登录微信未关闭，但受微信官方单开互斥锁限制，自动启动新微信窗口被拦截。"
-                    "请用您的多开工具手动新开一个微信登录窗口后再试，或在弹窗中改选「全部退出并重启」模式。"
+                    "请点击重试进入 Hook 等待后，在 20 秒内用您的多开工具拉起一个新微信登录窗口（请勿提前打开）；"
+                    "或在弹窗中改选「全部退出并重启」模式。"
                 )
             return int(process.pid)
 
@@ -812,21 +866,30 @@ class WeChatKeyFetcher:
             scope = "target"
 
         matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+        other_account_pids = (
+            _find_other_account_wechat_pids(db_storage_path)
+            if (scope == "target" and db_storage_path and not matched_pids and len(all_main_pids) == 1)
+            else []
+        )
         remaining_pids: set[int] = set()
-        if scope == "all" or len(all_main_pids) <= 1:
+        if scope == "all":
+            self.kill_wechat()
+        elif len(all_main_pids) <= 1 and not other_account_pids:
+            # 单实例且确认就是目标账号（或无已登录的其他账号可保护）
             self.kill_wechat()
         else:
-            # 多开微信场景：仅退出目标账号对应的微信进程，其余已登录微信全部保留
+            # 多开微信场景，或单开但已确认当前运行的微信属于其他账号（例如单开主力号、解密未登录小号）：
+            # 仅退出目标账号对应的微信进程，其余已登录微信全部保留
             if matched_pids:
                 logger.info(
-                    "[db_key] 多开选择性退出：仅关闭目标账号 PID=%s，保留其余微信 PID=%s",
+                    "[db_key] 选择性退出：仅关闭目标账号 PID=%s，保留其余微信 PID=%s",
                     matched_pids,
                     [p for p in all_main_pids if p not in matched_pids],
                 )
                 self.kill_wechat(target_pids=matched_pids)
             else:
                 logger.info(
-                    "[db_key] 多开选择性退出：目标账号未在运行（其余微信 PID=%s 全部保留，不关闭任何进程）",
+                    "[db_key] 选择性退出：目标账号未在运行（其余已登录微信 PID=%s 全部保留，不关闭任何进程）",
                     all_main_pids,
                 )
             remaining_pids = {p for p in all_main_pids if p not in matched_pids}
