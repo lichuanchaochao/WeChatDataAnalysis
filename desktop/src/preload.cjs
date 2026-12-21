@@ -112,6 +112,7 @@ contextBridge.exposeInMainWorld("wechatDesktop", {
       return "";
     }
   },
+  saveClipboardImageToTemp: () => ipcRenderer.invoke("clipboard:saveImageToTemp"),
 
   // Data/output folder helpers
   getOutputDirInfo: () => ipcRenderer.invoke("app:getOutputDirInfo"),

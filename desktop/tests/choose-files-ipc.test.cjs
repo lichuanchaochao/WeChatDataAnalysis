@@ -94,3 +94,41 @@ test("preload exposes getPathForFile via webUtils and handles missing or throwin
   assert.equal(api.getPathForFile(null), "");
   assert.equal(api.getPathForFile({ shouldThrow: true }), "");
 });
+
+test("main.cjs imports clipboard and registers clipboard:saveImageToTemp writing PNG to os.tmpdir", () => {
+  const importBlock = mainSource.slice(0, mainSource.indexOf('require("electron")') + 20);
+  assert.match(importBlock, /\bclipboard\b/, "main.cjs must import clipboard from electron");
+
+  const start = mainSource.indexOf('ipcMain.handle("clipboard:saveImageToTemp"');
+  assert.notEqual(start, -1, "clipboard:saveImageToTemp handler must be registered in main.cjs");
+  const end = mainSource.indexOf("async function ensureBackendReadyWithFallback", start);
+  assert.notEqual(end, -1);
+
+  const handlerSource = mainSource.slice(start, end);
+  assert.match(handlerSource, /clipboard\.readImage\(\)/);
+  assert.match(handlerSource, /img\.isEmpty\(\)/);
+  assert.match(handlerSource, /img\.toPNG\(\)/);
+  assert.match(handlerSource, /os\.tmpdir\(\)/);
+  assert.match(handlerSource, /wda_clip_/);
+  assert.match(handlerSource, /fs\.writeFileSync\(/);
+  assert.match(handlerSource, /clipboard:saveImageToTemp failed/);
+});
+
+test("preload exposes saveClipboardImageToTemp invoking clipboard:saveImageToTemp IPC", async () => {
+  const calls = [];
+  const { api } = loadPreloadWithMockElectron({
+    invokeImpl: async (channel, payload) => {
+      calls.push({ channel, payload });
+      return { ok: true, path: "C:\\Temp\\wda_clip_123456_abcd1234.png" };
+    },
+  });
+
+  assert.equal(typeof api.saveClipboardImageToTemp, "function");
+  const res = await api.saveClipboardImageToTemp();
+
+  assert.deepEqual(res, {
+    ok: true,
+    path: "C:\\Temp\\wda_clip_123456_abcd1234.png",
+  });
+  assert.deepEqual(calls, [{ channel: "clipboard:saveImageToTemp", payload: undefined }]);
+});

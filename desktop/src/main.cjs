@@ -5,6 +5,7 @@ const {
   Tray,
   Notification,
   nativeImage,
+  clipboard,
   ipcMain,
   globalShortcut,
   dialog,
@@ -3570,6 +3571,30 @@ function registerWindowIpc() {
       return {
         canceled: true,
         filePaths: [],
+      };
+    }
+  });
+
+  ipcMain.handle("clipboard:saveImageToTemp", async () => {
+    try {
+      const img = clipboard.readImage();
+      if (!img || typeof img.isEmpty !== "function" || img.isEmpty()) {
+        return { ok: false, path: "", reason: "empty" };
+      }
+      const pngBuffer = img.toPNG();
+      if (!pngBuffer || !pngBuffer.length) {
+        return { ok: false, path: "", reason: "empty" };
+      }
+      const rand = crypto.randomBytes(4).toString("hex");
+      const filePath = path.join(os.tmpdir(), `wda_clip_${Date.now()}_${rand}.png`);
+      fs.writeFileSync(filePath, pngBuffer);
+      return { ok: true, path: filePath };
+    } catch (err) {
+      logMain(`[main] clipboard:saveImageToTemp failed: ${err?.message || err}`);
+      return {
+        ok: false,
+        path: "",
+        reason: String(err?.message || err),
       };
     }
   });

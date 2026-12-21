@@ -35,7 +35,7 @@
     <div class="composer-toolbar px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
       <div class="flex items-center gap-1 min-w-0 flex-wrap">
         <!-- 表情按钮 + 浮层 -->
-        <div class="relative">
+        <div ref="emojiAnchorEl" class="relative">
           <button
             type="button"
             class="composer-tool-btn"
@@ -90,7 +90,7 @@
         </button>
 
         <!-- @ 群成员（仅群聊显示） -->
-        <div v-if="isGroup" class="relative">
+        <div v-if="isGroup" ref="mentionAnchorEl" class="relative">
           <button
             type="button"
             class="composer-tool-btn"
@@ -277,6 +277,8 @@
           :disabled="sending"
           :placeholder="inputPlaceholder"
           class="composer-textarea flex-1 w-full min-h-[34px] resize-none bg-transparent text-[13.5px] leading-relaxed text-[var(--app-text-primary,#191919)] placeholder:text-[var(--app-text-muted,#909090)] outline-none select-text disabled:opacity-60"
+          @focus="closePopovers"
+          @mousedown="closePopovers"
           @keydown="onKeydown"
           @paste="onPaste"
         />
@@ -375,6 +377,8 @@ const emit = defineEmits(['toggle-reply-draft', 'sent'])
 const api = useApi()
 
 const rootEl = ref(null)
+const emojiAnchorEl = ref(null)
+const mentionAnchorEl = ref(null)
 const textareaEl = ref(null)
 const mentionSearchEl = ref(null)
 
@@ -512,7 +516,8 @@ const loadAutomationStatus = async () => {
   if (!acc) return
   try {
     const resp = await api.getAutomationSettings(acc)
-    if (resp?.config?.mode) automationMode.value = String(resp.config.mode)
+    const resolvedMode = resp?.config?.adapter_mode || resp?.config?.mode
+    if (resolvedMode) automationMode.value = String(resolvedMode)
     circuitOpen.value = Boolean(resp?.state?.circuitOpen)
     circuitReason.value = String(resp?.state?.circuitReason || '')
   } catch {
@@ -610,6 +615,11 @@ const insertAtCursor = async (snippet) => {
   const nextPos = start + snippet.length
   el.focus()
   el.setSelectionRange(nextPos, nextPos)
+}
+
+const closePopovers = () => {
+  emojiOpen.value = false
+  mentionOpen.value = false
 }
 
 const toggleEmoji = () => {
@@ -773,13 +783,14 @@ const looksLikeAbsoluteLocalPath = (line) => {
   return false
 }
 
-const onPaste = (ev) => {
+const onPaste = async (ev) => {
   const dt = ev?.clipboardData
   if (!dt) return
+  const desktop = typeof window !== 'undefined' ? window.wechatDesktop : null
+
   // 1) 若剪贴板直接带文件对象（从资源管理器 Ctrl+C 文件）
   const clipFiles = Array.from(dt.files || [])
   if (clipFiles.length) {
-    const desktop = typeof window !== 'undefined' ? window.wechatDesktop : null
     const paths = []
     for (const f of clipFiles) {
       let p = ''
@@ -799,7 +810,34 @@ const onPaste = (ev) => {
       return
     }
   }
-  // 2) 若剪贴板为带/不带双引号的本地文件绝对路径文本（如资源管理器“复制文件地址”）
+
+  // 2) 若剪贴板包含无本地磁盘路径的截图位图（image/*），通过 Electron 写入临时 PNG 并加入附件列表
+  const hasClipboardImage =
+    clipFiles.some((f) => String(f?.type || '').toLowerCase().startsWith('image/')) ||
+    Array.from(dt.items || []).some(
+      (it) => it?.kind === 'file' && String(it?.type || '').toLowerCase().startsWith('image/')
+    )
+  if (hasClipboardImage) {
+    ev.preventDefault()
+    if (!desktop?.saveClipboardImageToTemp) {
+      setFeedback('warn', '当前非桌面端环境，暂不支持直接粘贴剪贴板截图，请先保存为图片后拖拽或选择', { autoClearMs: 4000 })
+      return
+    }
+    try {
+      const res = await desktop.saveClipboardImageToTemp()
+      if (res?.ok && res?.path) {
+        const added = addFilePaths([res.path])
+        if (added > 0) setFeedback('info', '已将剪贴板截图添加为图片附件', { autoClearMs: 2600 })
+      } else {
+        setFeedback('warn', '未能读取剪贴板图片，请重试截图或选择本地图片文件', { autoClearMs: 3500 })
+      }
+    } catch (err) {
+      setFeedback('err', err?.message || '保存剪贴板截图失败', { autoClearMs: 4000 })
+    }
+    return
+  }
+
+  // 3) 若剪贴板为带/不带双引号的本地文件绝对路径文本（如资源管理器“复制文件地址”）
   const rawText = String(dt.getData('text/plain') || '')
   const lines = rawText.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)
   if (lines.length && lines.every(looksLikeAbsoluteLocalPath)) {
@@ -873,6 +911,7 @@ const handleSend = async () => {
   const attached = files.value.slice()
   if (!text && !attached.length) return
 
+  const sentKey = contactKey.value
   const targetUsername = String(c.username || c.id || '').trim()
   const expectTitle = String(c.name || c.displayName || targetUsername).trim()
   const messageType = attached.length ? inferAttachmentMessageType(attached, text) : 'text'
@@ -893,23 +932,29 @@ const handleSend = async () => {
     })
 
     if (resp?.ok) {
-      draftText.value = ''
-      files.value = []
-      if (contactKey.value) DRAFT_STORE.delete(contactKey.value)
-      const okMsg = resp?.message || (automationMode.value === 'clipboard_only' ? '已复制到剪贴板，请切回微信粘贴发送' : '已发送并回读确认')
-      setFeedback('ok', okMsg, { autoClearMs: 4500 })
+      if (sentKey) DRAFT_STORE.delete(sentKey)
+      if (contactKey.value === sentKey) {
+        draftText.value = ''
+        files.value = []
+        const okMsg = resp?.message || (automationMode.value === 'clipboard_only' ? '已复制到剪贴板，请切回微信粘贴发送' : '已发送并回读确认')
+        setFeedback('ok', okMsg, { autoClearMs: 4500 })
+      }
       emit('sent', resp)
       void loadAutomationStatus()
     } else {
       // 发送被拦截或失败时保留文字与附件不清空
-      const fail = formatSendFailure(resp, expectTitle)
-      setFeedback(fail.tone, fail.text, { showReset: fail.showReset })
+      if (contactKey.value === sentKey) {
+        const fail = formatSendFailure(resp, expectTitle)
+        setFeedback(fail.tone, fail.text, { showReset: fail.showReset })
+      }
       void loadAutomationStatus()
     }
   } catch (e) {
-    const detail = e?.data?.detail || e?.message || '真实发送请求异常'
-    const isCircuit = String(detail).includes('circuit_open') || String(detail).includes('熔断')
-    setFeedback('err', detail, { showReset: isCircuit })
+    if (contactKey.value === sentKey) {
+      const detail = e?.data?.detail || e?.message || '真实发送请求异常'
+      const isCircuit = String(detail).includes('circuit_open') || String(detail).includes('熔断')
+      setFeedback('err', detail, { showReset: isCircuit })
+    }
     void loadAutomationStatus()
   } finally {
     sending.value = false
@@ -925,10 +970,12 @@ const openAutomationSettings = () => {
 }
 
 const onDocumentClick = (ev) => {
-  if (!emojiOpen.value && !mentionOpen.value) return
-  if (rootEl.value && rootEl.value.contains(ev.target)) return
-  emojiOpen.value = false
-  mentionOpen.value = false
+  if (emojiOpen.value && emojiAnchorEl.value && !emojiAnchorEl.value.contains(ev.target)) {
+    emojiOpen.value = false
+  }
+  if (mentionOpen.value && mentionAnchorEl.value && !mentionAnchorEl.value.contains(ev.target)) {
+    mentionOpen.value = false
+  }
 }
 
 const onGlobalKeydown = (ev) => {
