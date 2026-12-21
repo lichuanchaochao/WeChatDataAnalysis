@@ -141,12 +141,18 @@ import { DESKTOP_SETTING_DEFAULT_TO_CHAT_KEY, readLocalBoolSetting } from '~/lib
 import { isFirstUseAgreementAccepted } from '~/lib/first-use-agreement'
 
 const { listChatAccounts } = useApi()
+const route = useRoute()
 const router = useRouter()
 const exportDialogOpen = ref(false)
+const INITIAL_CHAT_REDIRECT_KEY = 'wda_initial_chat_redirect_done'
 
 onMounted(async () => {
   if (!process.client || typeof window === 'undefined') return
   if (!isFirstUseAgreementAccepted()) return
+  if (String(route.query?.stay || '') === '1') return
+  try {
+    if (window.sessionStorage.getItem(INITIAL_CHAT_REDIRECT_KEY) === '1') return
+  } catch {}
 
   const enabled = readLocalBoolSetting(DESKTOP_SETTING_DEFAULT_TO_CHAT_KEY, true)
   if (!enabled) return
@@ -155,6 +161,9 @@ onMounted(async () => {
     const resp = await listChatAccounts()
     const accounts = resp?.accounts || []
     if (accounts.length) {
+      try {
+        window.sessionStorage.setItem(INITIAL_CHAT_REDIRECT_KEY, '1')
+      } catch {}
       // 提前获取路由实例，避免等待账号请求后丢失 Nuxt 上下文。
       await router.replace('/chat')
     }

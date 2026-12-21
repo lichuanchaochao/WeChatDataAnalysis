@@ -366,6 +366,28 @@
               </div>
             </button>
           </div>
+
+          <div class="mt-2 flex items-center gap-2 border-t border-[#ececec] pt-2">
+            <button
+              type="button"
+              class="flex-1 rounded-[8px] bg-[#07C160] px-3 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#06AD56] disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="accountDeleteLoading"
+              @click="goDetectAnotherAccount"
+            >
+              + 检测并接入其他微信账号
+            </button>
+            <button
+              type="button"
+              class="rounded-[8px] border border-[#dcdcdc] bg-white px-3 py-1.5 text-[12px] text-[#444] transition hover:border-[#07C160] hover:text-[#07C160] disabled:cursor-not-allowed disabled:opacity-50"
+              :disabled="accountDeleteLoading"
+              @click="goImportFromDialog"
+            >
+              导入备份
+            </button>
+          </div>
+          <div class="mt-1 px-1 text-[10.5px] leading-relaxed text-[#8a8a8a]">
+            电脑上登录了多个微信？点击「检测并接入其他微信账号」完成密钥获取与解密后，所有已接入账号都会列在上方供一键切换。
+          </div>
         </div>
 
         <div v-if="accountInfoLoading" class="text-[12px] text-[#7a7a7a]">正在加载账号信息...</div>
@@ -739,7 +761,15 @@ const goAntiRecall = async () => { await navigateTo('/antirecall') }
 const goCrm = async () => { await navigateTo('/crm') }
 const isAutomationRoute = computed(() => route.path?.startsWith('/automation'))
 const goAutomation = async () => { await navigateTo('/automation') }
-const goGuide = async () => { await navigateTo('/') }
+const goGuide = async () => { await navigateTo({ path: '/', query: { stay: '1' } }) }
+const goDetectAnotherAccount = async () => {
+  accountDialogOpen.value = false
+  await navigateTo('/detection-result')
+}
+const goImportFromDialog = async () => {
+  accountDialogOpen.value = false
+  await navigateTo('/import')
+}
 const goSettings = () => { openSettingsDialog() }
 
 const onWindowKeydown = (event) => {
@@ -797,7 +827,7 @@ const deleteCurrentAccountData = async () => {
 
     accountDialogOpen.value = false
     await chatAccounts.ensureLoaded({ force: true })
-    await navigateTo('/')
+    await navigateTo({ path: '/', query: { stay: '1' } })
   } catch (e) {
     accountDeleteError.value = e?.message || '删除账号数据失败'
   } finally {
