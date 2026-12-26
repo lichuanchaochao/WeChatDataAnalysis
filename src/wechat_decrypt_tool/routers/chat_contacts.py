@@ -36,6 +36,13 @@ from ..chat_helpers import (
     _resolve_account_dir,
     _should_keep_session,
 )
+from ..group_member_history import (
+    backfill_removed_members_from_sources,
+    list_removed_group_members,
+    maybe_schedule_all_groups_baseline,
+    set_removed_member_ignored,
+    sync_group_members_snapshot,
+)
 from ..path_fix import PathFixRoute
 from ..source_fallback import build_source_fallback_meta
 from ..export_integrity import (
@@ -2740,23 +2747,29 @@ def get_chat_contact_profile(
     }
 
 
-@router.get("/api/chat/contacts/group_members", summary="分页获取群成员")
-def get_chat_group_members(
-    request: Request,
-    account: Optional[str] = None,
-    username: str = "",
-    limit: int = 40,
-    offset: int = 0,
-    source: Optional[str] = None,
-):
-    account_dir = _resolve_account_dir(account)
-    base_url = str(request.base_url).rstrip("/")
-    group_username = _normalize_text(username)
-    if not group_username:
-        raise HTTPException(status_code=400, detail="username is required.")
-    if limit < 1 or offset < 0:
-        raise HTTPException(status_code=400, detail="limit must be positive and offset must not be negative.")
+class GroupMembersRescanRequest(BaseModel):
+    account: Optional[str] = None
+    username: str = ""
+    include_ignored: bool = False
+    source: Optional[str] = None
 
+
+class GroupRemovedMemberStateRequest(BaseModel):
+    account: Optional[str] = None
+    username: str = ""
+    member_username: str = ""
+    ignored: bool = True
+
+
+def _query_group_member_rows(
+    *,
+    account_dir: Path,
+    group_username: str,
+    source_active: str,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], Any]:
+    limit_clause = f"\n        LIMIT {int(limit) + 1} OFFSET {int(offset)}" if limit is not None else ""
     sql = f"""
         SELECT nm.username AS username,
                COALESCE(NULLIF(c.remark, ''), NULLIF(s.remark, ''), '') AS remark,
@@ -2767,54 +2780,247 @@ def get_chat_group_members(
         LEFT JOIN contact c ON c.username = nm.username
         LEFT JOIN stranger s ON s.username = nm.username
         WHERE cr.username = {_sql_literal(group_username)}
-        ORDER BY cm.rowid
-        LIMIT {int(limit) + 1} OFFSET {int(offset)}
+        ORDER BY cm.rowid{limit_clause}
     """
-
-    def read_members(source_active: str) -> list[dict[str, Any]]:
-        if source_active == "realtime":
-            try:
-                rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
-                with rt_conn.lock:
-                    return _wcdb_exec_query(rt_conn.handle, kind="contact", path=None, sql=sql)
-            except WCDBRealtimeError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Realtime group member lookup failed: {exc}") from exc
-
-        contact_db_path = account_dir / "contact.db"
-        if not contact_db_path.is_file():
-            raise HTTPException(status_code=400, detail="Decrypted contact database unavailable.")
-        conn = sqlite3.connect(str(contact_db_path))
-        conn.row_factory = sqlite3.Row
+    if source_active == "realtime":
         try:
-            return [dict(row) for row in conn.execute(sql).fetchall()]
-        except sqlite3.Error as exc:
-            raise HTTPException(status_code=400, detail=f"Decrypted group member lookup failed: {exc}") from exc
-        finally:
-            conn.close()
+            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
+            with rt_conn.lock:
+                rows = _wcdb_exec_query(rt_conn.handle, kind="contact", path=None, sql=sql)
+            return list(rows or []), rt_conn
+        except WCDBRealtimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Realtime group member lookup failed: {exc}") from exc
 
-    rows, _, _ = _run_contacts_read_with_fallback(
+    contact_db_path = account_dir / "contact.db"
+    if not contact_db_path.is_file():
+        raise HTTPException(status_code=400, detail="Decrypted contact database unavailable.")
+    conn = sqlite3.connect(str(contact_db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        return [dict(row) for row in conn.execute(sql).fetchall()], None
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=400, detail=f"Decrypted group member lookup failed: {exc}") from exc
+    finally:
+        conn.close()
+
+
+def _format_group_member_row(row: dict[str, Any], *, account_name: str, base_url: str) -> Optional[dict[str, Any]]:
+    member_username = _normalize_text(_pick_case_insensitive_value(row, "username", "user_name"))
+    if not member_username:
+        return None
+    remark = _normalize_text(_pick_case_insensitive_value(row, "remark"))
+    nick_name = _normalize_text(_pick_case_insensitive_value(row, "nick_name", "nickName"))
+    return {
+        "username": member_username,
+        "displayName": _pick_display_name(row, member_username),
+        "remark": remark,
+        "nick_name": nick_name,
+        "avatar": base_url + _build_avatar_url(account_name, member_username),
+    }
+
+
+def _sync_and_fetch_removed_members(
+    *,
+    account_dir: Path,
+    base_url: str,
+    group_username: str,
+    all_member_items: list[dict[str, Any]],
+    source_norm: str,
+    rt_conn: Any,
+    include_ignored: bool = False,
+    force_rescan: bool = False,
+) -> dict[str, Any]:
+    try:
+        sync_group_members_snapshot(account_dir.name, group_username, all_member_items)
+        current_ids = {str(m["username"]) for m in all_member_items if m.get("username")}
+        backfill_removed_members_from_sources(
+            account_dir,
+            group_username,
+            current_ids,
+            source_active=source_norm,
+            rt_conn=rt_conn,
+            force=bool(force_rescan),
+        )
+        removed_info = list_removed_group_members(
+            account_dir.name,
+            group_username,
+            include_ignored=bool(include_ignored),
+        )
+        for item in removed_info.get("members") or []:
+            uname = _normalize_text(item.get("username"))
+            item["avatar"] = base_url + _build_avatar_url(account_dir.name, uname) if uname else ""
+        return removed_info
+    except Exception as exc:
+        logger.warning("[group-history] failed to sync/fetch removed members for %s: %s", group_username, exc)
+        return {
+            "members": [],
+            "removedCount": 0,
+            "ignoredCount": 0,
+            "historyBackfilled": False,
+        }
+
+
+@router.get("/api/chat/contacts/group_members", summary="分页获取群成员（含已移出/历史退群记录）")
+def get_chat_group_members(
+    request: Request,
+    account: Optional[str] = None,
+    username: str = "",
+    limit: int = 40,
+    offset: int = 0,
+    source: Optional[str] = None,
+    include_removed: bool = True,
+    include_ignored: bool = False,
+    force_rescan: bool = False,
+):
+    account_dir = _resolve_account_dir(account)
+    base_url = str(request.base_url).rstrip("/")
+    group_username = _normalize_text(username)
+    if not group_username:
+        raise HTTPException(status_code=400, detail="username is required.")
+    if limit < 1 or offset < 0:
+        raise HTTPException(status_code=400, detail="limit must be positive and offset must not be negative.")
+
+    need_full_roster = (offset == 0 and bool(include_removed)) or bool(force_rescan)
+    (rows, rt_conn), source_norm, _ = _run_contacts_read_with_fallback(
         account_dir=account_dir,
         source=source,
-        read=read_members,
+        read=lambda source_active: _query_group_member_rows(
+            account_dir=account_dir,
+            group_username=group_username,
+            source_active=source_active,
+            limit=None if need_full_roster else limit,
+            offset=0 if need_full_roster else offset,
+        ),
     )
+
+    if need_full_roster:
+        all_items = []
+        for row in rows:
+            item = _format_group_member_row(row, account_name=account_dir.name, base_url=base_url)
+            if item is not None:
+                all_items.append(item)
+        total_active_count = len(all_items)
+        page_slice = all_items[offset : offset + limit]
+        has_more = total_active_count > (offset + limit)
+        members = [
+            {
+                "username": item["username"],
+                "displayName": item["displayName"],
+                "avatar": item["avatar"],
+            }
+            for item in page_slice
+        ]
+        removed_info = _sync_and_fetch_removed_members(
+            account_dir=account_dir,
+            base_url=base_url,
+            group_username=group_username,
+            all_member_items=all_items,
+            source_norm=source_norm,
+            rt_conn=rt_conn,
+            include_ignored=include_ignored,
+            force_rescan=force_rescan,
+        )
+        maybe_schedule_all_groups_baseline(account_dir, source_active=source_norm)
+        return {
+            "status": "success",
+            "members": members,
+            "hasMore": has_more,
+            "nextOffset": offset + len(members),
+            "totalActiveCount": total_active_count,
+            "removedMembers": removed_info.get("members") or [],
+            "removedCount": int(removed_info.get("removedCount") or 0),
+            "ignoredCount": int(removed_info.get("ignoredCount") or 0),
+            "historyBackfilled": bool(removed_info.get("historyBackfilled")),
+        }
+
     has_more = len(rows) > limit
     members = []
     for row in rows[:limit]:
-        member_username = _normalize_text(_pick_case_insensitive_value(row, "username", "user_name"))
-        if not member_username:
-            continue
-        members.append({
-            "username": member_username,
-            "displayName": _pick_display_name(row, member_username),
-            "avatar": base_url + _build_avatar_url(account_dir.name, member_username),
-        })
+        item = _format_group_member_row(row, account_name=account_dir.name, base_url=base_url)
+        if item is not None:
+            members.append({
+                "username": item["username"],
+                "displayName": item["displayName"],
+                "avatar": item["avatar"],
+            })
     return {
         "status": "success",
         "members": members,
         "hasMore": has_more,
         "nextOffset": offset + len(members),
+    }
+
+
+@router.post("/api/chat/contacts/group_members/rescan", summary="重新同步群成员快照并回溯历史退群成员")
+def rescan_chat_group_members(request: Request, req: GroupMembersRescanRequest):
+    account_dir = _resolve_account_dir(req.account)
+    base_url = str(request.base_url).rstrip("/")
+    group_username = _normalize_text(req.username)
+    if not group_username:
+        raise HTTPException(status_code=400, detail="username is required.")
+
+    (rows, rt_conn), source_norm, _ = _run_contacts_read_with_fallback(
+        account_dir=account_dir,
+        source=req.source,
+        read=lambda source_active: _query_group_member_rows(
+            account_dir=account_dir,
+            group_username=group_username,
+            source_active=source_active,
+            limit=None,
+            offset=0,
+        ),
+    )
+    all_items = []
+    for row in rows:
+        item = _format_group_member_row(row, account_name=account_dir.name, base_url=base_url)
+        if item is not None:
+            all_items.append(item)
+
+    removed_info = _sync_and_fetch_removed_members(
+        account_dir=account_dir,
+        base_url=base_url,
+        group_username=group_username,
+        all_member_items=all_items,
+        source_norm=source_norm,
+        rt_conn=rt_conn,
+        include_ignored=bool(req.include_ignored),
+        force_rescan=True,
+    )
+    return {
+        "status": "success",
+        "totalActiveCount": len(all_items),
+        "removedMembers": removed_info.get("members") or [],
+        "removedCount": int(removed_info.get("removedCount") or 0),
+        "ignoredCount": int(removed_info.get("ignoredCount") or 0),
+        "historyBackfilled": bool(removed_info.get("historyBackfilled")),
+    }
+
+
+@router.post("/api/chat/contacts/group_members/removed_state", summary="隐藏或恢复单条已移出群成员记录")
+def update_chat_group_removed_member_state(req: GroupRemovedMemberStateRequest):
+    account_dir = _resolve_account_dir(req.account)
+    group_username = _normalize_text(req.username)
+    member_username = _normalize_text(req.member_username)
+    if not group_username or not member_username:
+        raise HTTPException(status_code=400, detail="username and member_username are required.")
+    try:
+        res = set_removed_member_ignored(
+            account_dir.name,
+            group_username,
+            member_username,
+            ignored=bool(req.ignored),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "status": "success",
+        "ok": True,
+        "username": res["username"],
+        "memberStatus": res["status"],
     }
 
 
@@ -2868,6 +3074,8 @@ def list_chat_contacts(
         include_former_friends=bool(include_former_friends),
         include_blocked=bool(include_blocked),
     )
+
+    maybe_schedule_all_groups_baseline(account_dir, source_active=source_norm)
 
     return {
         "status": "success",

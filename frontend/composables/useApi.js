@@ -1093,7 +1093,34 @@ export const useApi = () => {
       offset: String(params.offset ?? 0),
       source: 'auto'
     })
+    if (params.includeRemoved != null) query.set('include_removed', String(!!params.includeRemoved))
+    if (params.includeIgnored != null) query.set('include_ignored', String(!!params.includeIgnored))
+    if (params.forceRescan) query.set('force_rescan', 'true')
     return await request(`/chat/contacts/group_members?${query}`, { signal: params.signal })
+  }
+
+  const rescanChatGroupMembers = async (payload = {}) => {
+    return await request('/chat/contacts/group_members/rescan', {
+      method: 'POST',
+      body: {
+        account: payload.account || null,
+        username: payload.username || '',
+        include_ignored: !!payload.includeIgnored,
+        source: payload.source || 'auto'
+      }
+    })
+  }
+
+  const setGroupRemovedMemberState = async (payload = {}) => {
+    return await request('/chat/contacts/group_members/removed_state', {
+      method: 'POST',
+      body: {
+        account: payload.account || null,
+        username: payload.username || '',
+        member_username: payload.memberUsername || '',
+        ignored: payload.ignored == null ? true : !!payload.ignored
+      }
+    })
   }
 
   const exportChatContacts = async (payload = {}) => {
@@ -1872,6 +1899,8 @@ export const useApi = () => {
     listChatContacts,
     getChatContactProfile,
     getChatGroupMembers,
+    rescanChatGroupMembers,
+    setGroupRemovedMemberState,
     exportChatContacts,
     createAccountArchiveExport,
     getAccountArchiveExport,

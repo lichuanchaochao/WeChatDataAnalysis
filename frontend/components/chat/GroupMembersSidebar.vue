@@ -15,12 +15,44 @@
       @lostpointercapture="finishResize"
       @keydown="resizeKeyboard"
     />
-    <div class="resource-sidebar-header border-b px-4 py-4">
-      <h3 class="resource-sidebar-title text-sm font-medium">群成员</h3>
+    <div class="resource-sidebar-header border-b px-4 py-3.5 flex items-center justify-between gap-2">
+      <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
+        <h3 class="resource-sidebar-title text-sm font-medium">
+          群成员<span v-if="totalActiveCount != null" class="ml-1 text-xs font-normal text-[var(--app-text-muted,#909090)]">({{ totalActiveCount }})</span>
+        </h3>
+        <span
+          v-if="removedCount > 0"
+          class="text-[11px] text-[var(--app-text-muted,#909090)]"
+          title="本地已记录的移出或历史退群成员数"
+        >
+          · {{ removedCount }}人已移出
+        </span>
+      </div>
+      <button
+        type="button"
+        class="shrink-0 p-1 rounded-md text-[var(--app-text-muted,#909090)] hover:text-[var(--app-text-primary,#191919)] hover:bg-[var(--app-list-hover,rgba(128,128,128,0.1))] disabled:opacity-45 transition-colors"
+        :disabled="loading || rescanning"
+        title="重新同步当前群成员并回溯历史退群成员"
+        @click="handleRescan"
+      >
+        <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': rescanning }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <polyline points="21 3 21 9 15 9" />
+        </svg>
+      </button>
     </div>
+
     <div ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-custom" @scroll.passive="onScroll">
+      <!-- 现存群成员（与电脑端微信实时同步） -->
       <div class="grid grid-cols-[repeat(auto-fill,minmax(42px,1fr))] gap-x-2 gap-y-3">
-        <div v-for="member in members" :key="member.username" class="min-w-0 text-center" :class="{ 'privacy-blur': privacyMode }" @mouseenter="onMemberMouseEnter($event, member)" @mouseleave="state.onMessageAvatarMouseLeave">
+        <div
+          v-for="member in members"
+          :key="member.username"
+          class="min-w-0 text-center"
+          :class="{ 'privacy-blur': privacyMode }"
+          @mouseenter="onMemberMouseEnter($event, member)"
+          @mouseleave="state.onMessageAvatarMouseLeave"
+        >
           <div class="mx-auto flex h-8 w-8 items-center justify-center overflow-hidden rounded-md bg-gray-200 text-xs text-gray-500">
             <img v-if="member.avatar" :src="member.avatar" :alt="member.displayName" class="h-full w-full object-cover" loading="lazy" referrerpolicy="no-referrer" @error="member.avatar = ''" />
             <span v-else>{{ member.displayName.charAt(0) }}</span>
@@ -28,9 +60,122 @@
           <div class="mt-1 truncate text-[11px]">{{ member.displayName }}</div>
         </div>
       </div>
+
       <ErrorNotice v-if="error" :message="error" compact class="mt-3 text-xs" />
       <div v-if="loading" class="resource-sidebar-muted py-4 text-center text-xs">加载中...</div>
       <div v-else-if="!members.length && !error" class="resource-sidebar-muted py-4 text-center text-xs">暂无群成员</div>
+
+      <!-- 已移出 / 历史退群成员（可折叠暗淡灰度头像分区） -->
+      <section
+        v-if="removedMembers.length > 0 || ignoredCount > 0"
+        class="mt-5 pt-3 border-t border-[var(--app-border,#e5e7eb)]"
+      >
+        <div class="flex items-center justify-between gap-2 mb-2.5">
+          <button
+            type="button"
+            class="flex items-center gap-1 min-w-0 text-left text-[11.5px] font-medium text-[var(--app-text-muted,#909090)] hover:text-[var(--app-text-primary,#191919)] transition-colors"
+            :aria-expanded="!removedCollapsed"
+            @click="toggleRemovedCollapsed"
+          >
+            <svg
+              class="w-3 h-3 shrink-0 transition-transform"
+              :class="{ '-rotate-90': removedCollapsed }"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+            <span class="truncate">已移出 / 历史退群 ({{ removedCount }})</span>
+          </button>
+
+          <button
+            v-if="ignoredCount > 0"
+            type="button"
+            class="shrink-0 text-[10.5px] text-[var(--app-text-muted,#909090)] hover:text-[var(--app-accent,#07c160)] transition-colors"
+            @click="toggleShowIgnored"
+          >
+            {{ showIgnored ? '收起已隐藏' : `已隐藏 ${ignoredCount}` }}
+          </button>
+        </div>
+
+        <div v-if="!removedCollapsed">
+          <div class="grid grid-cols-[repeat(auto-fill,minmax(42px,1fr))] gap-x-2 gap-y-3">
+            <div
+              v-for="member in visibleRemovedMembers"
+              :key="`removed:${member.username}`"
+              class="group relative min-w-0 text-center"
+              :class="{ 'privacy-blur': privacyMode }"
+              :title="removedMemberTooltip(member)"
+              @mouseenter="onMemberMouseEnter($event, member)"
+              @mouseleave="state.onMessageAvatarMouseLeave"
+            >
+              <!-- 暗淡灰度头像 + 细虚线框 + 右下角暗色移出角标 -->
+              <div class="relative mx-auto h-8 w-8">
+                <div
+                  class="flex h-8 w-8 items-center justify-center overflow-hidden rounded-md border border-dashed border-[var(--app-border,#cbd5e1)] bg-[var(--app-surface-soft,#f3f4f6)] text-xs text-[var(--app-text-muted,#909090)] grayscale opacity-35 group-hover:opacity-75 transition-opacity"
+                  :class="{ 'opacity-20': member.status === 'ignored' }"
+                >
+                  <img
+                    v-if="member.avatar"
+                    :src="member.avatar"
+                    :alt="member.displayName"
+                    class="h-full w-full object-cover"
+                    loading="lazy"
+                    referrerpolicy="no-referrer"
+                    @error="member.avatar = ''"
+                  />
+                  <span v-else>{{ member.displayName.charAt(0) }}</span>
+                </div>
+
+                <!-- 极小移出状态点（区分实时捕获 vs 历史回溯） -->
+                <span
+                  class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border border-[var(--app-surface-bg,#ffffff)] flex items-center justify-center text-[7px] leading-none"
+                  :class="member.detectSource === 'snapshot_diff' ? 'bg-amber-500/80 text-white' : 'bg-gray-400/85 text-white'"
+                  aria-hidden="true"
+                >−</span>
+
+                <!-- 悬停时单条隐藏/恢复按钮 -->
+                <button
+                  type="button"
+                  class="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-1.5 -right-1.5 z-10 h-4 w-4 rounded-full bg-[var(--app-surface-bg,#ffffff)] border border-[var(--app-border,#d1d5db)] text-[10px] leading-none text-[var(--app-text-muted,#666)] hover:text-rose-600 hover:border-rose-300 shadow-sm flex items-center justify-center transition-opacity"
+                  :title="member.status === 'ignored' ? '恢复显示该移出成员' : '暂时隐藏该条移出记录（仅隐藏本地显示）'"
+                  @click.stop="toggleMemberIgnored(member)"
+                >
+                  {{ member.status === 'ignored' ? '+' : '×' }}
+                </button>
+              </div>
+
+              <div
+                class="mt-1 truncate text-[11px] text-[var(--app-text-muted,#909090)] opacity-70 group-hover:opacity-100 transition-opacity"
+                :class="{ 'line-through opacity-45': member.status === 'ignored' }"
+              >
+                {{ member.displayName }}
+              </div>
+              <div class="truncate text-[9.5px] leading-tight text-[var(--app-text-muted,#909090)] opacity-60">
+                {{ removedMemberShortMeta(member) }}
+              </div>
+            </div>
+          </div>
+
+          <button
+            v-if="!removedExpandedAll && removedMembers.length > DEFAULT_REMOVED_VISIBLE"
+            type="button"
+            class="mt-3 w-full py-1.5 rounded-md border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-soft,#f7f7f7)] text-[11px] text-[var(--app-text-secondary,#5f5f5f)] hover:border-[var(--app-accent,#07c160)] hover:text-[var(--app-accent,#07c160)] transition-colors"
+            @click="removedExpandedAll = true"
+          >
+            展开剩余 {{ removedMembers.length - DEFAULT_REMOVED_VISIBLE }} 位已移出成员
+          </button>
+
+          <p class="mt-2.5 text-[10px] leading-relaxed text-[var(--app-text-muted,#909090)] opacity-75">
+            暗淡头像仅记录于本机账本：实时变动自动捕获所有退群/移出，历史退群自动从群发言与旧快照回溯。
+          </p>
+        </div>
+      </section>
     </div>
   </aside>
   <Teleport to="body">
@@ -46,6 +191,9 @@ import { useApi } from '~/composables/useApi'
 import { useAgentPanelResize } from '~/composables/useAgentPanelResize'
 import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
 
+const LS_REMOVED_COLLAPSED_KEY = 'chat-group-removed-members-collapsed-v1'
+const DEFAULT_REMOVED_VISIBLE = 24
+
 const props = defineProps({
   account: { type: String, required: true },
   username: { type: String, required: true },
@@ -59,7 +207,15 @@ const { width: panelWidth, minimum: minWidth, maximum: maxWidth, resizing, start
 })
 const scrollRef = ref(null)
 const members = ref([])
+const totalActiveCount = ref(null)
+const removedMembers = ref([])
+const removedCount = ref(0)
+const ignoredCount = ref(0)
+const showIgnored = ref(false)
+const removedCollapsed = ref(false)
+const removedExpandedAll = ref(false)
 const loading = ref(false)
+const rescanning = ref(false)
 const error = ref('')
 const hasMore = ref(true)
 let nextOffset = 0
@@ -71,6 +227,60 @@ const memberProfileOpen = computed(() => unref(props.state.contactProfileCardOpe
   && String(unref(props.state.contactProfileCardMessageId)).startsWith(memberCardPrefix))
 let memberAnchor = null
 let profileObserver = null
+
+const visibleRemovedMembers = computed(() => {
+  if (removedExpandedAll.value) return removedMembers.value
+  return removedMembers.value.slice(0, DEFAULT_REMOVED_VISIBLE)
+})
+
+const formatShortDate = (ts) => {
+  const n = Number(ts || 0)
+  if (!n) return ''
+  const d = new Date(n > 1e12 ? n : n * 1000)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return `${mm}/${dd}`
+}
+
+const formatDateTime = (ts) => {
+  const n = Number(ts || 0)
+  if (!n) return ''
+  const d = new Date(n > 1e12 ? n : n * 1000)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`
+}
+
+const removedMemberShortMeta = (m) => {
+  if (m.status === 'ignored') return '已隐藏'
+  if (m.removedAt > 0) return `${formatShortDate(m.removedAt)} 移出`
+  if (m.lastMessageAt > 0) return `${formatShortDate(m.lastMessageAt)} 活跃`
+  return '已移出'
+}
+
+const removedMemberTooltip = (m) => {
+  const parts = [`${m.displayName}（已不在当前群聊）`]
+  if (m.detectSource === 'snapshot_diff' && m.removedAt > 0) {
+    parts.push(`实时变动发现于：${formatDateTime(m.removedAt)}`)
+  } else if (m.detectSource === 'decrypted_contact_diff') {
+    parts.push('来源：旧解密快照对比')
+  } else {
+    parts.push('来源：历史群消息回溯')
+  }
+  if (m.messageCount > 0) {
+    parts.push(`群内历史发言：${m.messageCount} 条${m.lastMessageAt > 0 ? `（最后发言 ${formatDateTime(m.lastMessageAt)}）` : ''}`)
+  }
+  return parts.join('\n')
+}
+
+const toggleRemovedCollapsed = () => {
+  removedCollapsed.value = !removedCollapsed.value
+  try {
+    localStorage.setItem(LS_REMOVED_COLLAPSED_KEY, removedCollapsed.value ? '1' : '0')
+  } catch {}
+}
 
 const updateProfilePosition = () => {
   if (!profileHost.value || !memberAnchor) return
@@ -102,21 +312,40 @@ const onMemberMouseEnter = (event, member) => {
   })
 }
 
+const applyRemovedMeta = (result) => {
+  if (typeof result?.totalActiveCount === 'number') {
+    totalActiveCount.value = result.totalActiveCount
+  }
+  if (Array.isArray(result?.removedMembers)) {
+    removedMembers.value = result.removedMembers
+  }
+  if (typeof result?.removedCount === 'number') {
+    removedCount.value = result.removedCount
+  }
+  if (typeof result?.ignoredCount === 'number') {
+    ignoredCount.value = result.ignoredCount
+  }
+}
+
 const loadMore = async () => {
   if (loading.value || !hasMore.value || controller.signal.aborted) return
   loading.value = true
   error.value = ''
   try {
+    const isFirstPage = nextOffset === 0
     const result = await api.getChatGroupMembers({
       account: props.account,
       username: props.username,
       offset: nextOffset,
+      includeRemoved: isFirstPage,
+      includeIgnored: showIgnored.value,
       signal: controller.signal
     })
     if (controller.signal.aborted) return
-    members.value.push(...result.members)
+    members.value.push(...(result.members || []))
     nextOffset = result.nextOffset
     hasMore.value = result.hasMore
+    if (isFirstPage) applyRemovedMeta(result)
   } catch (err) {
     if (!controller.signal.aborted) error.value = err?.message || '群成员加载失败'
   } finally {
@@ -125,6 +354,67 @@ const loadMore = async () => {
   await nextTick()
   const el = scrollRef.value
   if (!error.value && el && el.scrollHeight <= el.clientHeight) void loadMore()
+}
+
+const handleRescan = async () => {
+  if (rescanning.value || loading.value) return
+  rescanning.value = true
+  error.value = ''
+  try {
+    const res = await api.rescanChatGroupMembers({
+      account: props.account,
+      username: props.username,
+      includeIgnored: showIgnored.value
+    })
+    applyRemovedMeta(res)
+    // 同时刷新第一页在群成员，保持与最新状态一致
+    members.value = []
+    nextOffset = 0
+    hasMore.value = true
+    await loadMore()
+  } catch (err) {
+    error.value = err?.message || '重新同步群成员失败'
+  } finally {
+    rescanning.value = false
+  }
+}
+
+const toggleShowIgnored = async () => {
+  showIgnored.value = !showIgnored.value
+  try {
+    const result = await api.getChatGroupMembers({
+      account: props.account,
+      username: props.username,
+      limit: 1,
+      offset: 0,
+      includeRemoved: true,
+      includeIgnored: showIgnored.value
+    })
+    applyRemovedMeta(result)
+  } catch {}
+}
+
+const toggleMemberIgnored = async (member) => {
+  const nextIgnored = member.status !== 'ignored'
+  try {
+    await api.setGroupRemovedMemberState({
+      account: props.account,
+      username: props.username,
+      memberUsername: member.username,
+      ignored: nextIgnored
+    })
+    const result = await api.getChatGroupMembers({
+      account: props.account,
+      username: props.username,
+      limit: 1,
+      offset: 0,
+      includeRemoved: true,
+      includeIgnored: showIgnored.value
+    })
+    applyRemovedMeta(result)
+  } catch (err) {
+    error.value = err?.message || '更新移出成员显示状态失败'
+  }
 }
 
 const onScroll = (event) => {
@@ -141,7 +431,12 @@ watch(resizing, async (active) => {
   if (el && el.scrollHeight <= el.clientHeight) void loadMore()
 })
 
-onMounted(loadMore)
+onMounted(() => {
+  try {
+    removedCollapsed.value = localStorage.getItem(LS_REMOVED_COLLAPSED_KEY) === '1'
+  } catch {}
+  void loadMore()
+})
 onUnmounted(() => {
   controller.abort()
   profileObserver?.disconnect()
