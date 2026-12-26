@@ -208,7 +208,7 @@
                 ref="messageSearchInputRef"
                 v-model="messageSearchQuery"
                 type="text"
-                placeholder="输入关键词..."
+                :placeholder="messageSearchSender ? `在「${messageSearchSenderLabel}」的发言中搜关键词（留空看全部）...` : '输入关键词，或直接选下方发送者查看全部发言...'"
                 class="search-input-inline"
                 :class="{ 'privacy-blur': privacyMode }"
                 @focus="searchInputFocused = true"
@@ -249,7 +249,7 @@
 
             <!-- 第二行：筛选条件 -->
             <div class="search-filters-row">
-              <!-- 消息类型筛选（支持全部/纯文本/语音转文字/文件/链接/引用） -->
+              <!-- 消息类型筛选（支持全部/纯文本/图片/视频/语音/文件/链接/引用/表情） -->
               <select
                 v-model="messageSearchRenderType"
                 class="search-filter-select"
@@ -257,10 +257,13 @@
               >
                 <option value="">全部类型</option>
                 <option value="text">纯文本</option>
-                <option value="voice">语音转文字</option>
+                <option value="image">图片</option>
+                <option value="video">视频</option>
+                <option value="voice">语音</option>
                 <option value="file">文件</option>
                 <option value="link">链接</option>
                 <option value="quote">引用消息</option>
+                <option value="emoji">表情</option>
               </select>
 
               <!-- 时间范围 -->
@@ -313,15 +316,47 @@
                   v-if="messageSearchSenderDropdownOpen"
                   class="chat-overlay-dropdown absolute left-0 right-0 mt-1 rounded-md z-50 overflow-hidden"
                 >
-                  <div class="p-2 border-b border-gray-100">
+                  <div class="p-2 border-b border-gray-100 flex flex-col gap-1.5">
                     <input
                       ref="messageSearchSenderDropdownInputRef"
                       v-model="messageSearchSenderDropdownQuery"
                       type="text"
-                      placeholder="搜索发送者"
+                      placeholder="搜索发送者（支持搜已移出成员）"
                       class="w-full text-xs px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-md outline-none focus:border-[#03C160] focus:ring-1 focus:ring-[#03C160]/20"
                       :class="{ 'privacy-blur': privacyMode }"
                     />
+                    <div
+                      v-if="messageSearchScope === 'conversation' && selectedContact?.isGroup && messageSearchSenderStatusCounts.removed > 0"
+                      class="flex items-center gap-1"
+                    >
+                      <button
+                        type="button"
+                        class="px-2 py-0.5 rounded text-[10.5px] border transition-colors"
+                        :class="messageSearchSenderStatusFilter === 'all' ? 'border-[#07C160] bg-[#07C160]/10 text-[#07C160] font-medium' : 'border-transparent text-gray-500 hover:bg-gray-100'"
+                        @mousedown.stop
+                        @click.stop.prevent="messageSearchSenderStatusFilter = 'all'"
+                      >
+                        全部 ({{ messageSearchSenderStatusCounts.all }})
+                      </button>
+                      <button
+                        type="button"
+                        class="px-2 py-0.5 rounded text-[10.5px] border transition-colors"
+                        :class="messageSearchSenderStatusFilter === 'active' ? 'border-[#07C160] bg-[#07C160]/10 text-[#07C160] font-medium' : 'border-transparent text-gray-500 hover:bg-gray-100'"
+                        @mousedown.stop
+                        @click.stop.prevent="messageSearchSenderStatusFilter = 'active'"
+                      >
+                        在群 ({{ messageSearchSenderStatusCounts.active }})
+                      </button>
+                      <button
+                        type="button"
+                        class="px-2 py-0.5 rounded text-[10.5px] border transition-colors"
+                        :class="messageSearchSenderStatusFilter === 'removed' ? 'border-amber-500 bg-amber-50 text-amber-700 font-medium' : 'border-transparent text-gray-500 hover:bg-gray-100'"
+                        @mousedown.stop
+                        @click.stop.prevent="messageSearchSenderStatusFilter = 'removed'"
+                      >
+                        已移出 ({{ messageSearchSenderStatusCounts.removed }})
+                      </button>
+                    </div>
                   </div>
 
                   <div class="max-h-64 overflow-y-auto">
@@ -355,14 +390,23 @@
                         @mousedown.stop
                         @click.stop.prevent="selectMessageSearchSender(s.username)"
                       >
-                        <div class="w-6 h-6 rounded-md overflow-hidden bg-gray-300 flex-shrink-0" :class="{ 'privacy-blur': privacyMode }">
+                        <div
+                          class="w-6 h-6 rounded-md overflow-hidden bg-gray-300 flex-shrink-0"
+                          :class="{ 'privacy-blur': privacyMode, 'grayscale opacity-45': s.memberStatus === 'removed' }"
+                        >
                           <img v-if="s.avatar" :src="s.avatar" :alt="(s.displayName || s.username) + '头像'" class="w-full h-full object-cover" />
                           <div v-else class="w-full h-full flex items-center justify-center text-white text-[10px] font-bold" style="background-color: #6B7280">
                             {{ String(s.displayName || s.username || '').charAt(0) }}
                           </div>
                         </div>
                         <div class="min-w-0 flex-1" :class="{ 'privacy-blur': privacyMode }">
-                          <div class="truncate text-gray-800">{{ s.displayName || s.username }}</div>
+                          <div class="flex items-center gap-1 min-w-0">
+                            <span class="truncate" :class="s.memberStatus === 'removed' ? 'text-gray-400' : 'text-gray-800'">{{ s.displayName || s.username }}</span>
+                            <span
+                              v-if="s.memberStatus === 'removed'"
+                              class="shrink-0 px-1 py-0.2 rounded text-[9.5px] bg-gray-200/80 text-gray-500"
+                            >已移出</span>
+                          </div>
                           <div class="truncate text-[10px] text-gray-400">{{ s.username }}</div>
                         </div>
                         <div class="text-[10px] text-gray-400 flex-shrink-0">{{ formatCount(s.count) }}</div>
@@ -417,10 +461,39 @@
                 title="结束日期"
               />
             </div>
+            <!-- 正在按成员浏览发言提示条 -->
+            <div
+              v-if="messageSearchSender"
+              class="mt-2 px-2.5 py-1.5 rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface-soft,#f7f7f7)] flex items-center justify-between gap-2 text-xs"
+            >
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  class="w-5 h-5 rounded overflow-hidden bg-gray-200 shrink-0"
+                  :class="{ 'privacy-blur': privacyMode, 'grayscale opacity-50': messageSearchSelectedSenderInfo?.memberStatus === 'removed' }"
+                >
+                  <img v-if="messageSearchSelectedSenderInfo?.avatar" :src="messageSearchSelectedSenderInfo.avatar" alt="" class="w-full h-full object-cover" />
+                  <span v-else class="w-full h-full flex items-center justify-center text-[10px] text-gray-500">{{ messageSearchSelectedSenderInitial }}</span>
+                </span>
+                <span class="truncate text-[var(--app-text-primary,#191919)]" :class="{ 'privacy-blur': privacyMode }">
+                  查看 <strong>{{ messageSearchSenderLabel }}</strong> 的发言
+                </span>
+                <span
+                  v-if="messageSearchSelectedSenderInfo?.memberStatus === 'removed'"
+                  class="shrink-0 px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-800"
+                >已移出</span>
+              </div>
+              <button
+                type="button"
+                class="shrink-0 text-[11px] text-[var(--app-text-muted,#888)] hover:text-rose-500"
+                @click="clearMessageSearchSender"
+              >
+                清除
+              </button>
+            </div>
           </div>
 
           <!-- 搜索历史 -->
-          <div v-if="!messageSearchQuery.trim() && searchHistory.length > 0" class="search-sidebar-history">
+          <div v-if="!hasActiveSearchCriteria && searchHistory.length > 0" class="search-sidebar-history">
             <div class="sidebar-section-header">
               <span class="sidebar-section-title">搜索历史</span>
               <button type="button" class="sidebar-clear-btn" @click="clearSearchHistory">清空</button>
@@ -445,12 +518,15 @@
           <!-- 搜索状态 -->
           <div class="search-sidebar-status">
             <ErrorNotice v-if="messageSearchError" :message="messageSearchError" compact class="sidebar-status-error" />
-            <div v-else-if="messageSearchQuery.trim()" class="sidebar-status-info">
+            <div v-else-if="hasActiveSearchCriteria" class="sidebar-status-info">
               <div class="flex items-center justify-between gap-2">
                 <div class="min-w-0">
                   <template v-if="messageSearchBackendStatus === 'index_building'">
                     正在建立索引
                     <span v-if="messageSearchIndexProgressText" class="sidebar-status-detail">（{{ messageSearchIndexProgressText }}）</span>
+                  </template>
+                  <template v-else-if="messageSearchSender && !messageSearchQuery.trim()">
+                    共 <strong>{{ messageSearchTotal }}</strong> 条发言
                   </template>
                   <template v-else>
                     {{ messageSearchMode === 'hybrid' ? '召回' : '找到' }} <strong>{{ messageSearchTotal }}</strong> {{ messageSearchMode === 'hybrid' ? '条相关候选' : '条结果' }}
@@ -537,6 +613,22 @@
                     </div>
                     <div v-if="hit.matchMethods?.includes('semantic')" class="sidebar-result-content">{{ hit.snippet || hit.content || hit.title || '' }}</div>
                     <div v-else class="sidebar-result-content" v-html="highlightKeyword(hit.snippet || hit.content || hit.title || '', messageSearchQuery)"></div>
+                    <div
+                      v-if="(hit.renderType === 'image' && hit.imageUrl) || (hit.renderType === 'video' && hit.thumbUrl)"
+                      class="mt-1.5 flex items-center gap-2"
+                    >
+                      <img
+                        :src="hit.imageUrl || hit.thumbUrl"
+                        :alt="hit.renderType === 'video' ? '视频缩略图' : '图片'"
+                        class="h-14 w-14 rounded-md object-cover border border-[var(--app-border,#e5e7eb)] bg-black/5"
+                        loading="lazy"
+                        referrerpolicy="no-referrer"
+                        @error="$event.target.style.display = 'none'"
+                      />
+                      <span class="text-[10.5px] text-[var(--app-text-muted,#909090)]">
+                        {{ hit.renderType === 'video' ? '点击定位到群聊查看视频' : '点击定位到群聊查看原图' }}
+                      </span>
+                    </div>
                     <span v-if="hit.matchMethods" class="text-[10px] text-[var(--app-accent)]">{{ hit.matchMethods.includes('semantic') ? (hit.matchMethods.includes('keyword') ? '关键词＋语义匹配' : '语义相关（按意思找到）') : '关键词匹配' }}</span>
                   </div>
                 </div>
@@ -556,7 +648,7 @@
             </div>
 
             <!-- 索引构建中 -->
-            <div v-else-if="messageSearchQuery.trim() && !messageSearchLoading && !messageSearchError && messageSearchBackendStatus === 'index_building'" class="sidebar-empty-state">
+            <div v-else-if="hasActiveSearchCriteria && !messageSearchLoading && !messageSearchError && messageSearchBackendStatus === 'index_building'" class="sidebar-empty-state">
               <svg class="sidebar-empty-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
               </svg>
@@ -566,22 +658,22 @@
             </div>
 
             <!-- 空状态 -->
-            <div v-else-if="messageSearchQuery.trim() && !messageSearchLoading && !messageSearchError && messageSearchBackendStatus !== 'index_building' && messageSearchTotal === 0" class="sidebar-empty-state">
+            <div v-else-if="hasActiveSearchCriteria && !messageSearchLoading && !messageSearchError && messageSearchBackendStatus !== 'index_building' && messageSearchTotal === 0" class="sidebar-empty-state">
               <svg class="sidebar-empty-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
               </svg>
-              <div class="sidebar-empty-text">未找到相关消息</div>
-              <div class="sidebar-empty-hint">尝试调整关键词或过滤条件</div>
+              <div class="sidebar-empty-text">{{ messageSearchSender && !messageSearchQuery.trim() ? '该成员暂无发言记录' : '未找到相关消息' }}</div>
+              <div class="sidebar-empty-hint">{{ messageSearchSender && !messageSearchQuery.trim() ? '当前筛选条件下未查到该成员在本会话发送的消息' : '尝试调整关键词或过滤条件' }}</div>
             </div>
 
             <!-- 初始提示 -->
-            <div v-else-if="!messageSearchQuery.trim() && !searchHistory.length" class="sidebar-initial-state">
+            <div v-else-if="!hasActiveSearchCriteria && !searchHistory.length" class="sidebar-initial-state">
               <svg class="sidebar-initial-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/>
               </svg>
-              <div class="sidebar-initial-text">输入关键词开始搜索</div>
+              <div class="sidebar-initial-text">输入关键词或选择发送者</div>
               <div class="sidebar-initial-hint">
-                <kbd>Enter</kbd> 下一条 · <kbd>Shift+Enter</kbd> 上一条
+                选发送者可免关键词浏览 TA 的全部发言 · <kbd>Enter</kbd> 下一条
               </div>
             </div>
           </div>

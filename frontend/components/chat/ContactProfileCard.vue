@@ -195,12 +195,22 @@
           <div class="contact-value contact-code" :class="{ 'privacy-blur': privacyMode }">{{ contactProfileResolvedAddTime }}</div>
         </div>
       </div>
+
+      <div v-if="canViewGroupMemberMessages" class="contact-profile-section pt-2">
+        <button
+          type="button"
+          class="w-full py-1.5 px-3 rounded-md border border-[#07C160]/45 bg-[#07C160]/10 text-[#07C160] text-xs font-medium hover:bg-[#07C160]/20 transition-colors"
+          @click.stop="viewMemberMessagesInCurrentGroup"
+        >
+          查看TA在本群的全部发言
+        </button>
+      </div>
     </div>
   </div>
 </template>
 
 <script>
-import { defineComponent, onUnmounted, ref } from 'vue'
+import { computed, defineComponent, onUnmounted, ref, unref } from 'vue'
 import { useRouter } from 'vue-router'
 
 export default defineComponent({
@@ -279,6 +289,36 @@ export default defineComponent({
       try { window.open(url, '_blank', 'noopener,noreferrer') } catch {}
     }
 
+    const resolvedMemberUsernameForGroup = computed(() => {
+      const fromData = String(unref(props.state?.contactProfileData)?.username || '').trim()
+      if (fromData) return fromData
+      const cardId = String(unref(props.state?.contactProfileCardMessageId) || '')
+      if (cardId.startsWith('group-member:')) {
+        const parts = cardId.split(':')
+        if (parts.length >= 3) return String(parts.slice(2).join(':') || '').trim()
+      }
+      return ''
+    })
+
+    const canViewGroupMemberMessages = computed(() => {
+      const contact = unref(props.state?.selectedContact)
+      if (!contact?.isGroup) return false
+      const targetU = resolvedMemberUsernameForGroup.value
+      if (!targetU || targetU === String(contact.username || '').trim()) return false
+      return typeof props.state?.openSenderMessages === 'function'
+    })
+
+    const viewMemberMessagesInCurrentGroup = () => {
+      const uname = resolvedMemberUsernameForGroup.value
+      if (!uname) return
+      props.state?.closeContactProfileCard?.()
+      props.state?.openSenderMessages?.({
+        username: uname,
+        displayName: String(unref(props.state?.contactProfileResolvedName) || uname).trim(),
+        avatar: String(unref(props.state?.contactProfileResolvedAvatar) || '').trim(),
+      })
+    }
+
     onUnmounted(() => {
       if (copiedTimer) clearTimeout(copiedTimer)
       copiedTimer = null
@@ -290,7 +330,9 @@ export default defineComponent({
       copyContactProfileText,
       openCommonChatroom,
       verificationContentSegments,
-      openVerificationUrl
+      openVerificationUrl,
+      canViewGroupMemberMessages,
+      viewMemberMessagesInCurrentGroup
     }
   }
 })

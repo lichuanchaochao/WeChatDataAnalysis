@@ -48,8 +48,10 @@
         <div
           v-for="member in members"
           :key="member.username"
-          class="min-w-0 text-center"
+          class="min-w-0 text-center cursor-pointer rounded-md py-0.5 hover:bg-[var(--app-list-hover,rgba(128,128,128,0.08))] transition-colors"
           :class="{ 'privacy-blur': privacyMode }"
+          :title="`${member.displayName} · 点击查看TA在本群的全部发言`"
+          @click="onMemberClick(member, false)"
           @mouseenter="onMemberMouseEnter($event, member)"
           @mouseleave="state.onMessageAvatarMouseLeave"
         >
@@ -108,9 +110,10 @@
             <div
               v-for="member in visibleRemovedMembers"
               :key="`removed:${member.username}`"
-              class="group relative min-w-0 text-center"
+              class="group relative min-w-0 text-center cursor-pointer rounded-md py-0.5 hover:bg-[var(--app-list-hover,rgba(128,128,128,0.08))] transition-colors"
               :class="{ 'privacy-blur': privacyMode }"
-              :title="removedMemberTooltip(member)"
+              :title="`${removedMemberTooltip(member)}\n点击查看TA在本群的全部发言`"
+              @click="onMemberClick(member, true)"
               @mouseenter="onMemberMouseEnter($event, member)"
               @mouseleave="state.onMessageAvatarMouseLeave"
             >
@@ -297,6 +300,17 @@ watch(profileHost, (element) => {
   profileObserver = new ResizeObserver(updateProfilePosition)
   profileObserver.observe(element)
 })
+
+const onMemberClick = (member, isRemoved) => {
+  props.state.closeContactProfileCard?.()
+  props.state.openSenderMessages?.({
+    username: member.username,
+    displayName: member.displayName,
+    avatar: member.avatar,
+    memberStatus: isRemoved ? 'removed' : 'active',
+    count: typeof member.messageCount === 'number' ? member.messageCount : null
+  })
+}
 
 const onMemberMouseEnter = (event, member) => {
   const cardId = memberCardPrefix + member.username

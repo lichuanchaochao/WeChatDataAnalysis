@@ -2904,6 +2904,70 @@ async def session_last_message_build(
     )
 
 
+def _load_group_member_status_maps(
+    account_dir: Path,
+    chatroom: str,
+    *,
+    source_requested: str = "auto",
+) -> tuple[set[str], dict[str, dict[str, Any]], Any, str]:
+    """Return (active_member_ids, removed_history_map, rt_conn_or_none, active_source)."""
+    from ..group_member_history import list_removed_group_members
+
+    room = str(chatroom or "").strip()
+    active_ids: set[str] = set()
+    rt_conn = None
+    active_source = "decrypted"
+
+    prefer_decrypted = source_requested == "decrypted" or account_prefers_decrypted_snapshot(account_dir)
+    sql = (
+        "SELECT nm.username AS username "
+        "FROM chat_room cr "
+        "JOIN chatroom_member cm ON cm.room_id = cr.id "
+        "JOIN name2id nm ON nm.rowid = cm.member_id "
+        f"WHERE cr.username = '{room.replace(chr(39), chr(39) * 2)}'"
+    )
+    if not prefer_decrypted:
+        try:
+            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
+            with rt_conn.lock:
+                rows = _wcdb_exec_query(rt_conn.handle, kind="contact", path=None, sql=sql) or []
+            for r in rows:
+                u = str((r or {}).get("username") or (r or {}).get("user_name") or "").strip()
+                if u:
+                    active_ids.add(u)
+            active_source = "realtime"
+        except Exception:
+            rt_conn = None
+
+    if not active_ids:
+        contact_db = account_dir / "contact.db"
+        if contact_db.is_file():
+            try:
+                c = sqlite3.connect(str(contact_db), timeout=5)
+                c.row_factory = sqlite3.Row
+                try:
+                    for r in c.execute(sql).fetchall():
+                        u = str(r["username"] or "").strip()
+                        if u:
+                            active_ids.add(u)
+                finally:
+                    c.close()
+            except Exception:
+                pass
+
+    removed_map: dict[str, dict[str, Any]] = {}
+    try:
+        rem = list_removed_group_members(account_dir.name, room, include_ignored=True)
+        for item in rem.get("members") or []:
+            u = str(item.get("username") or "").strip()
+            if u and u not in active_ids:
+                removed_map[u] = item
+    except Exception:
+        pass
+
+    return active_ids, removed_map, rt_conn, active_source
+
+
 @router.get("/api/chat/search-index/senders", summary="消息搜索索引发送者列表")
 async def chat_search_index_senders(
     account: Optional[str] = None,
@@ -2941,6 +3005,123 @@ async def chat_search_index_senders(
     account_dir = _resolve_account_dir(account)
     contact_db_path = account_dir / "contact.db"
     source_requested = _normalize_chat_source(source)
+
+    # 群聊直查通道：无需依赖搜索索引，直接聚合真实消息表（含图片/视频/实时新消息）并附带在群/已移出状态
+    if (
+        username
+        and username.endswith("@chatroom")
+        and message_q is None
+        and start_time is None
+        and end_time is None
+        and not str(render_types or "").strip()
+    ):
+        from ..group_member_history import (
+            _aggregate_group_message_senders_decrypted,
+            _aggregate_group_message_senders_realtime,
+            _lookup_profiles_for_usernames,
+        )
+
+        active_ids, removed_map, rt_conn, active_source = _load_group_member_status_maps(
+            account_dir,
+            username,
+            source_requested=source_requested,
+        )
+        speaker_stats: dict[str, dict[str, int]] = {}
+        if active_source == "realtime" and rt_conn is not None:
+            try:
+                speaker_stats = _aggregate_group_message_senders_realtime(account_dir, username, rt_conn=rt_conn)
+            except Exception:
+                speaker_stats = {}
+        if not speaker_stats:
+            try:
+                speaker_stats = _aggregate_group_message_senders_decrypted(account_dir, username)
+            except Exception:
+                speaker_stats = {}
+
+        if speaker_stats or removed_map:
+            all_sender_ids = list(dict.fromkeys(list(speaker_stats.keys()) + list(removed_map.keys())))
+            profiles = _lookup_profiles_for_usernames(
+                account_dir,
+                all_sender_ids,
+                source_active=active_source,
+                rt_conn=rt_conn,
+            )
+            contact_rows = _load_contact_rows(contact_db_path, all_sender_ids)
+            head_image_db_path = account_dir / "head_image.db"
+            local_sender_avatars = _query_head_image_usernames(head_image_db_path, all_sender_ids)
+            group_nicknames = _load_group_nickname_map(
+                account_dir=account_dir,
+                contact_db_path=contact_db_path,
+                chatroom_id=username,
+                sender_usernames=all_sender_ids,
+                allow_native_fallback=(active_source == "realtime"),
+            )
+
+            senders_live: list[dict[str, Any]] = []
+            q_low = q.lower() if q else ""
+            for su in all_sender_ids:
+                stats = speaker_stats.get(su) or {}
+                cnt = int(stats.get("message_count") or 0)
+                rem_info = removed_map.get(su)
+                is_active = (su in active_ids) if active_ids else (rem_info is None)
+                member_status = "active" if is_active else "removed"
+
+                prof = profiles.get(su) or {}
+                crow = contact_rows.get(su)
+                display_name = ""
+                for cand in (
+                    prof.get("remark"),
+                    group_nicknames.get(su),
+                    prof.get("nick_name"),
+                    _pick_display_name(crow, su) if crow is not None else "",
+                    (rem_info or {}).get("displayName"),
+                ):
+                    c_str = str(cand or "").strip()
+                    if c_str and c_str != su:
+                        display_name = c_str
+                        break
+                if not display_name:
+                    display_name = su
+
+                if q_low and (q_low not in display_name.lower()) and (q_low not in su.lower()):
+                    continue
+
+                avatar_url = _avatar_url_unified(
+                    account_dir=account_dir,
+                    username=su,
+                    local_avatar_usernames=local_sender_avatars,
+                )
+                senders_live.append(
+                    {
+                        "username": su,
+                        "displayName": display_name,
+                        "avatar": avatar_url,
+                        "count": cnt,
+                        "memberStatus": member_status,
+                        "removedAt": int((rem_info or {}).get("removedAt") or 0),
+                        "lastMessageAt": int(stats.get("last_msg_time") or (rem_info or {}).get("lastMessageAt") or 0),
+                    }
+                )
+
+            senders_live.sort(
+                key=lambda x: (
+                    -int(x.get("count") or 0),
+                    0 if x.get("memberStatus") == "active" else 1,
+                    str(x.get("displayName") or x.get("username") or "").lower(),
+                )
+            )
+            senders_live = senders_live[: int(limit)]
+            return {
+                "status": "success",
+                "account": account_dir.name,
+                "username": username,
+                "scope": "conversation",
+                "source": active_source,
+                "senders": senders_live,
+                "activeCount": sum(1 for x in senders_live if x.get("memberStatus") == "active"),
+                "removedCount": sum(1 for x in senders_live if x.get("memberStatus") == "removed"),
+            }
+
     index_status = get_chat_search_index_status(account_dir, source=source_requested)
     index = dict(index_status.get("index") or {})
     build = dict(index.get("build") or {})
@@ -3062,6 +3243,15 @@ async def chat_search_index_senders(
     head_image_db_path = account_dir / "head_image.db"
     local_sender_avatars = _query_head_image_usernames(head_image_db_path, sender_usernames)
 
+    group_active_ids: set[str] = set()
+    group_removed_map: dict[str, dict[str, Any]] = {}
+    if username and username.endswith("@chatroom"):
+        group_active_ids, group_removed_map, _, _ = _load_group_member_status_maps(
+            account_dir,
+            username,
+            source_requested=source_requested,
+        )
+
     senders: list[dict[str, Any]] = []
     for r in rows:
         su = str(r["sender_username"] or "").strip()
@@ -3074,14 +3264,18 @@ async def chat_search_index_senders(
             username=su,
             local_avatar_usernames=local_sender_avatars,
         )
-        senders.append(
-            {
-                "username": su,
-                "displayName": _pick_display_name(row, su) if row is not None else su,
-                "avatar": avatar_url,
-                "count": cnt,
-            }
-        )
+        entry: dict[str, Any] = {
+            "username": su,
+            "displayName": _pick_display_name(row, su) if row is not None else su,
+            "avatar": avatar_url,
+            "count": cnt,
+        }
+        if username and username.endswith("@chatroom"):
+            is_act = (su in group_active_ids) if group_active_ids else (su not in group_removed_map)
+            entry["memberStatus"] = "active" if is_act else "removed"
+            if not is_act and su in group_removed_map:
+                entry["removedAt"] = int(group_removed_map[su].get("removedAt") or 0)
+        senders.append(entry)
 
     return {
         "status": "success",
@@ -7714,9 +7908,11 @@ async def _search_chat_messages_via_fts(
     include_official: bool,
     source: Optional[str] = None,
     allow_native_enrichment: bool = True,
+    allow_empty_q_for_sender: bool = False,
 ) -> dict[str, Any]:
     tokens = _make_search_tokens(q)
-    if not tokens:
+    sender_only_browse = bool(allow_empty_q_for_sender and not tokens and str(sender or "").strip())
+    if not tokens and not sender_only_browse:
         raise HTTPException(status_code=400, detail="Missing q.")
 
     if limit <= 0:
@@ -7846,24 +8042,22 @@ async def _search_chat_messages_via_fts(
             "message": "Search index is building. Please retry in a moment.",
         }
 
-    fts_query = _build_fts_query(q)
-    if not fts_query:
+    fts_query = _build_fts_query(q) if not sender_only_browse else ""
+    if (not fts_query) and (not sender_only_browse):
         raise HTTPException(status_code=400, detail="Missing q.")
 
     index_db_path = get_chat_search_index_db_path(account_dir)
     conn = sqlite3.connect(str(index_db_path))
     conn.row_factory = sqlite3.Row
-    index_query_mode = "fts"
+    index_query_mode = "sender_browse" if sender_only_browse else "fts"
     try:
         try:
-            single_char_token = _single_char_recent_probe_token(q, tokens)
-            if _should_use_single_char_recent_probe(conn, single_char_token):
-                # 高频单字（如“奶”）在 FTS 命中后再按时间排序会把大量命中项全部取出排序。
-                # 新索引同步维护 message_meta 的时间顺序索引；对高频单字改为从最近消息向前探测，
-                # 只取 limit+1 条，避免单字搜索被全量排序拖慢。低频/旧索引仍走 FTS。
-                index_query_mode = "single_char_recent_probe"
-                where_parts: list[str] = ["instr(m.text, ?) > 0"]
-                params: list[Any] = [single_char_token]
+            single_char_token = "" if sender_only_browse else _single_char_recent_probe_token(q, tokens)
+            if sender_only_browse or _should_use_single_char_recent_probe(conn, single_char_token):
+                # 既支持按发送者免关键词浏览，也支持高频单字最近探测
+                index_query_mode = "sender_browse" if sender_only_browse else "single_char_recent_probe"
+                where_parts: list[str] = [] if sender_only_browse else ["instr(m.text, ?) > 0"]
+                params: list[Any] = [] if sender_only_browse else [single_char_token]
 
                 if username:
                     where_parts.append("m.username = ?")
@@ -8394,10 +8588,305 @@ async def _search_chat_messages_via_fts(
 
 
 
+class _CompatRow(dict):
+    """Dict wrapper compatible with sqlite3.Row indexing used by _row_to_search_hit."""
+
+    def __getitem__(self, key: str) -> Any:
+        if key in self:
+            return super().__getitem__(key)
+        kl = str(key).lower()
+        for k, v in self.items():
+            if str(k).lower() == kl:
+                return v
+        return None
+
+
+def _attach_hit_media_preview(hit: dict[str, Any], *, account_name: str, username: str, base_url: str) -> None:
+    rt = str(hit.get("renderType") or "")
+    lid = int(hit.get("localId") or 0)
+    ct = int(hit.get("createTime") or 0)
+    if lid <= 0 or ct <= 0:
+        return
+    file_id = f"{lid}_{ct}"
+    if rt == "image":
+        if not hit.get("imageUrl"):
+            hit["imageUrl"] = (
+                base_url
+                + f"/api/chat/media/image?account={quote(account_name)}&file_id={quote(file_id)}&username={quote(username)}"
+            )
+    elif rt == "video":
+        if not hit.get("thumbUrl"):
+            hit["thumbUrl"] = (
+                base_url
+                + f"/api/chat/media/image?account={quote(account_name)}&file_id={quote(file_id)}&username={quote(username)}"
+            )
+
+
+def _browse_sender_messages_in_conversation(
+    request: Request,
+    *,
+    account: Optional[str],
+    username: str,
+    sender: str,
+    limit: int = 50,
+    offset: int = 0,
+    start_time: Optional[int] = None,
+    end_time: Optional[int] = None,
+    render_types: Optional[str] = None,
+    source: Optional[str] = None,
+    allow_native_enrichment: bool = True,
+) -> dict[str, Any]:
+    """Direct full-history browse for a specific sender inside a conversation (all message types, no keyword required)."""
+    from ..chat_realtime_reader import _resolve_tables
+    from ..group_member_history import _iter_decrypted_message_dbs, _open_ro_sqlite
+    from ..media_helpers import _resolve_account_db_storage_dir
+
+    account_dir = _resolve_account_dir(account)
+    base_url = str(request.base_url).rstrip("/")
+    conv_username = str(username or "").strip()
+    sender_clean = str(sender or "").strip()
+    limit = max(1, min(200, int(limit or 50)))
+    offset = max(0, int(offset or 0))
+    start_ts = max(0, int(start_time)) if start_time is not None else None
+    end_ts = max(0, int(end_time)) if end_time is not None else None
+
+    want_types: Optional[set[str]] = None
+    if render_types is not None:
+        parts = [p.strip() for p in str(render_types or "").split(",") if p.strip()]
+        want_types = {p for p in parts if p} or None
+
+    source_requested = _normalize_chat_source(source)
+    prefer_decrypted = source_requested == "decrypted" or account_prefers_decrypted_snapshot(account_dir)
+    is_group = bool(conv_username.endswith("@chatroom"))
+    self_username = str(resolve_account_self_username(account_dir) or account_dir.name or "").strip()
+
+    all_hits: list[dict[str, Any]] = []
+    source_used = "decrypted"
+    rt_conn = None
+
+    if not prefer_decrypted:
+        try:
+            rt_conn = WCDB_REALTIME.ensure_connected(account_dir)
+            db_storage_dir = _resolve_account_db_storage_dir(account_dir)
+            tables, _, _, _ = _resolve_tables(
+                rt_conn=rt_conn,
+                db_storage_dir=db_storage_dir,
+                username=conv_username,
+                exec_query=_wcdb_exec_query,
+            )
+            if tables:
+                source_used = "realtime"
+                esc_sender = sender_clean.replace("'", "''")
+                esc_self = self_username.replace("'", "''")
+                where_parts = [f"n.user_name = '{esc_sender}'"]
+                if start_ts is not None:
+                    where_parts.append(f"m.create_time >= {int(start_ts)}")
+                if end_ts is not None:
+                    where_parts.append(f"m.create_time <= {int(end_ts)}")
+                where_sql = " AND ".join(where_parts)
+
+                for db_path, table_name in tables:
+                    safe_table = '"' + str(table_name).replace('"', '""') + '"'
+                    my_rowid: Optional[int] = None
+                    if esc_self:
+                        try:
+                            with rt_conn.lock:
+                                my_rows = _wcdb_exec_query(
+                                    rt_conn.handle,
+                                    kind="message",
+                                    path=str(db_path),
+                                    sql=f"SELECT rowid AS rowid FROM Name2Id WHERE user_name = '{esc_self}' LIMIT 1",
+                                )
+                            if my_rows:
+                                my_rowid = int(my_rows[0].get("rowid") or 0) or None
+                        except Exception:
+                            my_rowid = None
+
+                    sql = (
+                        "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
+                        "m.create_time, m.message_content, m.compress_content, n.user_name AS sender_username "
+                        f"FROM {safe_table} m "
+                        "JOIN Name2Id n ON m.real_sender_id = n.rowid "
+                        f"WHERE {where_sql} "
+                        "ORDER BY m.sort_seq DESC, m.local_id DESC"
+                    )
+                    try:
+                        with rt_conn.lock:
+                            rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql) or []
+                    except Exception:
+                        continue
+                    for r in rows:
+                        try:
+                            hit = _row_to_search_hit(
+                                _CompatRow(r),
+                                db_path=db_path,
+                                table_name=table_name,
+                                username=conv_username,
+                                account_dir=account_dir,
+                                is_group=is_group,
+                                my_rowid=my_rowid,
+                                self_username=self_username,
+                            )
+                        except Exception:
+                            continue
+                        if want_types is not None and str(hit.get("renderType") or "") not in want_types:
+                            continue
+                        _attach_hit_media_preview(hit, account_name=account_dir.name, username=conv_username, base_url=base_url)
+                        hit["snippet"] = str(hit.get("content") or hit.get("title") or "").strip()
+                        all_hits.append(hit)
+        except Exception:
+            rt_conn = None
+            all_hits = []
+
+    if source_used != "realtime":
+        for db_path in _iter_decrypted_message_dbs(account_dir):
+            msg_conn = _open_ro_sqlite(db_path)
+            try:
+                table_name = _resolve_msg_table_name(msg_conn, conv_username)
+                if not table_name:
+                    continue
+                quoted_table = _quote_ident(table_name)
+                my_rowid: Optional[int] = None
+                if self_username:
+                    try:
+                        my_r = msg_conn.execute(
+                            "SELECT rowid AS rowid FROM Name2Id WHERE user_name = ? LIMIT 1",
+                            (self_username,),
+                        ).fetchone()
+                        if my_r is not None:
+                            my_rowid = int(my_r["rowid"] or 0) or None
+                    except Exception:
+                        my_rowid = None
+                where_parts = ["n.user_name = ?"]
+                qparams: list[Any] = [sender_clean]
+                if start_ts is not None:
+                    where_parts.append("m.create_time >= ?")
+                    qparams.append(int(start_ts))
+                if end_ts is not None:
+                    where_parts.append("m.create_time <= ?")
+                    qparams.append(int(end_ts))
+                sql = (
+                    "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
+                    "m.create_time, m.message_content, m.compress_content, n.user_name AS sender_username "
+                    f"FROM {quoted_table} m "
+                    "JOIN Name2Id n ON m.real_sender_id = n.rowid "
+                    f"WHERE {' AND '.join(where_parts)} "
+                    "ORDER BY m.sort_seq DESC, m.local_id DESC"
+                )
+                try:
+                    msg_rows = msg_conn.execute(sql, qparams).fetchall()
+                except Exception:
+                    continue
+                for rr in msg_rows:
+                    try:
+                        hit = _row_to_search_hit(
+                            rr,
+                            db_path=db_path,
+                            table_name=table_name,
+                            username=conv_username,
+                            account_dir=account_dir,
+                            is_group=is_group,
+                            my_rowid=my_rowid,
+                            self_username=self_username,
+                        )
+                    except Exception:
+                        continue
+                    if want_types is not None and str(hit.get("renderType") or "") not in want_types:
+                        continue
+                    _attach_hit_media_preview(hit, account_name=account_dir.name, username=conv_username, base_url=base_url)
+                    hit["snippet"] = str(hit.get("content") or hit.get("title") or "").strip()
+                    all_hits.append(hit)
+            finally:
+                msg_conn.close()
+
+    all_hits.sort(
+        key=lambda x: (
+            int(x.get("createTime") or 0),
+            int(x.get("sortSeq") or 0),
+            int(x.get("localId") or 0),
+        ),
+        reverse=True,
+    )
+    total = len(all_hits)
+    hits = all_hits[offset : offset + limit]
+    has_more = (offset + len(hits)) < total
+
+    contact_db_path = account_dir / "contact.db"
+    head_image_db_path = account_dir / "head_image.db"
+    uniq_usernames = list(
+        dict.fromkeys([conv_username, sender_clean] + [str(x.get("senderUsername") or "") for x in hits])
+    )
+    contact_rows = _load_contact_rows(contact_db_path, uniq_usernames)
+    local_avatar_usernames = _query_head_image_usernames(head_image_db_path, uniq_usernames)
+
+    wcdb_display_names: dict[str, str] = {}
+    if allow_native_enrichment and source_used == "realtime" and rt_conn is not None:
+        try:
+            with rt_conn.lock:
+                wcdb_display_names = _wcdb_get_display_names(rt_conn.handle, uniq_usernames) or {}
+        except Exception:
+            wcdb_display_names = {}
+
+    conv_row = contact_rows.get(conv_username)
+    conv_name = _pick_display_name(conv_row, conv_username)
+    if conv_name == conv_username and wcdb_display_names.get(conv_username):
+        conv_name = str(wcdb_display_names[conv_username]).strip()
+    conv_avatar = base_url + _avatar_url_unified(
+        account_dir=account_dir,
+        username=conv_username,
+        local_avatar_usernames=local_avatar_usernames,
+    )
+    group_nicknames = _load_group_nickname_map(
+        account_dir=account_dir,
+        contact_db_path=contact_db_path,
+        chatroom_id=conv_username,
+        sender_usernames=uniq_usernames,
+        allow_native_fallback=(allow_native_enrichment and source_used == "realtime"),
+    )
+
+    for h in hits:
+        su = str(h.get("senderUsername") or sender_clean).strip()
+        h["conversationName"] = conv_name
+        h["conversationAvatar"] = conv_avatar
+        if su:
+            h["senderDisplayName"] = _resolve_sender_display_name(
+                sender_username=su,
+                sender_contact_rows=contact_rows,
+                wcdb_display_names=wcdb_display_names,
+                group_nicknames=group_nicknames,
+            )
+            h["senderAvatar"] = base_url + _avatar_url_unified(
+                account_dir=account_dir,
+                username=su,
+                local_avatar_usernames=local_avatar_usernames,
+            )
+        _postprocess_special_message_content(
+            message=h,
+            sender_contact_rows=contact_rows,
+            wcdb_display_names=wcdb_display_names,
+        )
+        if not str(h.get("snippet") or "").strip():
+            h["snippet"] = str(h.get("content") or h.get("title") or "").strip()
+
+    return {
+        "status": "success",
+        "account": account_dir.name,
+        "scope": "conversation",
+        "username": conv_username,
+        "sender": sender_clean,
+        "q": "",
+        "browseMode": "sender",
+        "source": source_used,
+        "total": total,
+        "hasMore": has_more,
+        "hits": hits,
+    }
+
+
 @router.get("/api/chat/search", summary="搜索聊天记录（消息）")
 async def search_chat_messages(
     request: Request,
-    q: str,
+    q: str = "",
     account: Optional[str] = None,
     username: Optional[str] = None,
     sender: Optional[str] = None,
@@ -8418,6 +8907,46 @@ async def search_chat_messages(
     search_ticket: Optional[str] = None,
 ):
     source_requested = _normalize_chat_source(source)
+    q_clean = str(q or "").strip()
+    sender_clean = str(sender or "").strip()
+    username_clean = str(username or "").strip()
+
+    if not q_clean:
+        if not sender_clean:
+            raise HTTPException(status_code=400, detail="Missing q.")
+        if username_clean:
+            return await asyncio.to_thread(
+                _browse_sender_messages_in_conversation,
+                request,
+                account=account,
+                username=username_clean,
+                sender=sender_clean,
+                limit=limit,
+                offset=offset,
+                start_time=start_time,
+                end_time=end_time,
+                render_types=render_types,
+                source=source_requested,
+                allow_native_enrichment=allow_native_enrichment,
+            )
+        return await _search_chat_messages_via_fts(
+            request,
+            q="",
+            account=account,
+            username=None,
+            sender=sender_clean,
+            session_type=session_type,
+            limit=limit,
+            offset=offset,
+            start_time=start_time,
+            end_time=end_time,
+            render_types=render_types,
+            include_hidden=include_hidden,
+            include_official=include_official,
+            source=source_requested,
+            allow_native_enrichment=allow_native_enrichment,
+            allow_empty_q_for_sender=True,
+        )
 
     if retrieval_mode not in {'keyword', 'hybrid'}:
         raise HTTPException(400, '不支持的检索方式')

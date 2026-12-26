@@ -148,6 +148,8 @@ const messageSearchSenderOptions = ref([])
 const messageSearchSenderLoading = ref(false)
 const messageSearchSenderError = ref('')
 const messageSearchSenderOptionsKey = ref('')
+const messageSearchSenderStatusFilter = ref('all') // all | active | removed（群聊发送者筛选）
+const messageSearchPinnedSenderInfo = ref(null)
 const messageSearchSenderDropdownOpen = ref(false)
 const messageSearchSenderDropdownRef = ref(null)
 const messageSearchSenderDropdownInputRef = ref(null)
@@ -288,12 +290,18 @@ if (!selectedAccount.value) return true
 return false
 })
 
+const hasActiveSearchCriteria = computed(() =>
+  Boolean(String(messageSearchQuery.value || '').trim() || String(messageSearchSender.value || '').trim())
+)
+
 const messageSearchSelectedSenderInfo = computed(() => {
 const u = String(messageSearchSender.value || '').trim()
 if (!u) return null
 const list = Array.isArray(messageSearchSenderOptions.value) ? messageSearchSenderOptions.value : []
 const found = list.find((s) => String(s?.username || '').trim() === u)
 if (found) return found
+const pinned = messageSearchPinnedSenderInfo.value
+if (pinned && String(pinned.username || '').trim() === u) return pinned
 return { username: u, displayName: u, avatar: null, count: null }
 })
 
@@ -313,11 +321,25 @@ const info = messageSearchSelectedSenderInfo.value
 return String(info?.displayName || info?.username || cur)
 })
 
+const messageSearchSenderStatusCounts = computed(() => {
+const list = Array.isArray(messageSearchSenderOptions.value) ? messageSearchSenderOptions.value : []
+let active = 0
+let removed = 0
+for (const s of list) {
+  if (s?.memberStatus === 'removed') removed += 1
+  else if (s?.memberStatus === 'active') active += 1
+}
+return { all: list.length, active, removed }
+})
+
 const filteredMessageSearchSenderOptions = computed(() => {
 const list = Array.isArray(messageSearchSenderOptions.value) ? messageSearchSenderOptions.value : []
+const statusFilter = String(messageSearchSenderStatusFilter.value || 'all')
 const q = String(messageSearchSenderDropdownQuery.value || '').trim().toLowerCase()
-if (!q) return list
 return list.filter((s) => {
+  if (statusFilter === 'active' && s?.memberStatus === 'removed') return false
+  if (statusFilter === 'removed' && s?.memberStatus !== 'removed') return false
+  if (!q) return true
   const u = String(s?.username || '').toLowerCase()
   const n = String(s?.displayName || '').toLowerCase()
   return u.includes(q) || n.includes(q)
@@ -366,7 +388,15 @@ try {
 }
 
 const selectMessageSearchSender = (username) => {
-messageSearchSender.value = String(username || '')
+const clean = String(username || '').trim()
+if (!clean) messageSearchPinnedSenderInfo.value = null
+messageSearchSender.value = clean
+closeMessageSearchSenderDropdown()
+}
+
+const clearMessageSearchSender = () => {
+messageSearchPinnedSenderInfo.value = null
+messageSearchSender.value = ''
 closeMessageSearchSenderDropdown()
 }
 
@@ -483,7 +513,8 @@ try {
   messageSearchSenderOptions.value = list
   messageSearchSenderOptionsKey.value = getMessageSearchSenderFacetKey()
   const cur = String(messageSearchSender.value || '').trim()
-  if (cur && !list.some((s) => String(s?.username || '').trim() === cur)) {
+  const pinnedU = String(messageSearchPinnedSenderInfo.value?.username || '').trim()
+  if (cur && cur !== pinnedU && !list.some((s) => String(s?.username || '').trim() === cur)) {
     messageSearchSender.value = ''
   }
   logSearchPhase('search-senders:end', {
@@ -1025,8 +1056,9 @@ if (!selectedAccount.value) {
 ensureMessageSearchScopeValid()
 
 const q = String(messageSearchQuery.value || '').trim()
+const sender = String(messageSearchSender.value || '').trim()
 logSearchPhase('runMessageSearch:start', buildRunSearchLogDetails({ source, reset }))
-if (!q) {
+if (!q && !sender) {
   logSearchPhase('runMessageSearch:skip:empty-query', buildRunSearchLogDetails({ source, reset }))
   messageSearchResults.value = []
   messageSearchHasMore.value = false
@@ -1853,8 +1885,7 @@ messageSearchSender.value = senderUsername
 }
 
 const onSearchNext = async () => {
-const q = String(messageSearchQuery.value || '').trim()
-if (!q) return
+if (!hasActiveSearchCriteria.value) return
 
 if (!messageSearchResults.value.length && !messageSearchLoading.value) {
   await runMessageSearch({ reset: true, source: 'search-next-bootstrap' })
@@ -1868,8 +1899,7 @@ await locateSearchHit(messageSearchResults.value[next])
 }
 
 const onSearchPrev = async () => {
-const q = String(messageSearchQuery.value || '').trim()
-if (!q) return
+if (!hasActiveSearchCriteria.value) return
 
 if (!messageSearchResults.value.length && !messageSearchLoading.value) {
   await runMessageSearch({ reset: true, source: 'search-prev-bootstrap' })
@@ -1880,6 +1910,32 @@ const cur = Number(messageSearchSelectedIndex.value || 0)
 const prev = (cur - 1 + messageSearchResults.value.length) % messageSearchResults.value.length
 messageSearchSelectedIndex.value = prev
 await locateSearchHit(messageSearchResults.value[prev])
+}
+
+const openSenderMessages = async (member) => {
+const uname = String(member?.username || '').trim()
+if (!uname) return
+closeTimeSidebar()
+closeMessageSearchSenderDropdown()
+messageSearchPinnedSenderInfo.value = {
+  username: uname,
+  displayName: String(member?.displayName || uname).trim() || uname,
+  avatar: member?.avatar || '',
+  memberStatus: member?.memberStatus || '',
+  count: typeof member?.count === 'number' ? member.count : null
+}
+messageSearchQuery.value = ''
+messageSearchRenderType.value = ''
+messageSearchRangeDays.value = ''
+messageSearchStartDate.value = ''
+messageSearchEndDate.value = ''
+messageSearchSenderStatusFilter.value = 'all'
+messageSearchScope.value = selectedContact.value?.username ? 'conversation' : 'global'
+messageSearchOpen.value = true
+messageSearchSender.value = uname
+await nextTick()
+void ensureMessageSearchSendersLoaded()
+await runMessageSearch({ reset: true, source: 'group-member-view' })
 }
 const openMessageSearch = async () => {
 closeTimeSidebar()
@@ -1927,7 +1983,7 @@ closeMessageSearchSenderDropdown()
 messageSearchOffset.value = 0
 messageSearchResults.value = []
 messageSearchSelectedIndex.value = -1
-if (String(messageSearchQuery.value || '').trim()) {
+if (hasActiveSearchCriteria.value) {
   await runMessageSearch({ reset: true, source: 'render-type-change' })
 }
 })
@@ -1944,7 +2000,7 @@ closeMessageSearchSenderDropdown()
 messageSearchOffset.value = 0
 messageSearchResults.value = []
 messageSearchSelectedIndex.value = -1
-if (String(messageSearchQuery.value || '').trim()) {
+if (hasActiveSearchCriteria.value) {
   await runMessageSearch({ reset: true, source: 'range-change' })
 }
 })
@@ -1959,6 +2015,7 @@ logSearchPhase('message-search-session-type:change', {
 if (!messageSearchOpen.value) return
 if (String(messageSearchScope.value || '') !== 'global') return
 closeMessageSearchSenderDropdown()
+messageSearchPinnedSenderInfo.value = null
 messageSearchSender.value = ''
 messageSearchSenderOptions.value = []
 messageSearchSenderOptionsKey.value = ''
@@ -1966,7 +2023,7 @@ await fetchMessageSearchSenders()
 messageSearchOffset.value = 0
 messageSearchResults.value = []
 messageSearchSelectedIndex.value = -1
-if (String(messageSearchQuery.value || '').trim()) {
+if (hasActiveSearchCriteria.value) {
   await runMessageSearch({ reset: true, source: 'session-type-change' })
 }
 })
@@ -1985,7 +2042,7 @@ closeMessageSearchSenderDropdown()
 messageSearchOffset.value = 0
 messageSearchResults.value = []
 messageSearchSelectedIndex.value = -1
-if (String(messageSearchQuery.value || '').trim()) {
+if (hasActiveSearchCriteria.value) {
   await runMessageSearch({ reset: true, source: 'custom-range-change' })
 }
 })
@@ -2001,8 +2058,13 @@ if (!messageSearchOpen.value) return
 messageSearchOffset.value = 0
 messageSearchResults.value = []
 messageSearchSelectedIndex.value = -1
-if (String(messageSearchQuery.value || '').trim()) {
+if (hasActiveSearchCriteria.value) {
   await runMessageSearch({ reset: true, source: 'sender-change' })
+} else {
+  messageSearchTotal.value = 0
+  messageSearchHasMore.value = false
+  messageSearchError.value = ''
+  messageSearchBackendStatus.value = ''
 }
 })
 
@@ -2016,7 +2078,8 @@ if (!messageSearchOpen.value) return
 if (messageSearchDebounceTimer) clearTimeout(messageSearchDebounceTimer)
 messageSearchDebounceTimer = null
 const q = String(messageSearchQuery.value || '').trim()
-if (!q) {
+const hasSender = !!String(messageSearchSender.value || '').trim()
+if (!q && !hasSender) {
   logSearchPhase('message-search-query:debounce:skip-empty', {
     queryLength: q.length
   })
@@ -2030,7 +2093,7 @@ messageSearchDebounceTimer = setTimeout(() => {
   logSearchPhase('message-search-query:debounce:fire', {
     queryLength: String(messageSearchQuery.value || '').trim().length
   })
-  runMessageSearch({ reset: true, source: 'query-debounce' })
+  runMessageSearch({ reset: true, source: q ? 'query-debounce' : 'query-cleared-keep-sender' })
 }, 280)
 })
 
@@ -2045,11 +2108,13 @@ async () => {
   if (!messageSearchOpen.value) return
   if (String(messageSearchScope.value || '') !== 'conversation') return
   closeMessageSearchSenderDropdown()
+  messageSearchPinnedSenderInfo.value = null
   messageSearchSender.value = ''
+  messageSearchSenderStatusFilter.value = 'all'
   messageSearchSenderOptions.value = []
   messageSearchSenderOptionsKey.value = ''
   await fetchMessageSearchSenders()
-  if (String(messageSearchQuery.value || '').trim()) {
+  if (hasActiveSearchCriteria.value) {
     await runMessageSearch({ reset: true, source: 'selected-contact-change' })
   }
 }
@@ -2248,6 +2313,9 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     messageSearchSelectedSenderInfo,
     messageSearchSelectedSenderInitial,
     messageSearchSenderLabel,
+    messageSearchSenderStatusFilter,
+    messageSearchSenderStatusCounts,
+    hasActiveSearchCriteria,
     filteredMessageSearchSenderOptions,
     searchContextBannerText,
     timeSidebarOpen,
@@ -2273,6 +2341,8 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     ensureMessageSearchSendersLoaded,
     toggleMessageSearchSenderDropdown,
     selectMessageSearchSender,
+    clearMessageSearchSender,
+    openSenderMessages,
     fetchMessageSearchIndexStatus,
     fetchMessageSearchSenders,
     onMessageSearchIndexAction,
