@@ -211,3 +211,104 @@ def test_4k_maximized_dpi_aware_title_and_dropdown_bboxes(monkeypatch: pytest.Mo
     cx1, cy1, cx2, cy2 = ws._compute_title_strip_bbox(rect_4k, custom, hwnd=123)
     assert cx1 == -13 + int(3866 * 0.22)
     assert cx2 == -13 + int(3866 * 0.60)
+
+
+def test_self_app_ui_fingerprint_blocks_title_and_dropdown(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    dummy = tmp_path / "dummy.png"
+    dummy.write_bytes(b"png")
+
+    def _fake_cap(_rect, _region=None, **_kw):
+        meta = _kw.get("capture_meta")
+        if isinstance(meta, dict):
+            meta["source"] = "desktop_grab"
+        return dummy
+
+    monkeypatch.setattr(ws, "capture_title_strip", _fake_cap)
+    monkeypatch.setattr(
+        ws,
+        "run_winrt_ocr_lines",
+        lambda _p, lang="zh-Hans-CN": [
+            {"text": "全 局", "x": 10, "y": 10, "w": 40, "h": 20},
+            {"text": "李 拾 郎", "x": 120, "y": 10, "w": 80, "h": 20},
+        ],
+    )
+    matched, raw, _lines = ws._check_title_strip_match((0, 0, 1000, 800), "李拾郎")
+    assert matched is False
+    assert "李 拾 郎" in raw
+
+    # Dropdown must also refuse clicking when self-app tokens appear
+    monkeypatch.setattr(ws, "_grab_window_bbox_printwindow", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ws, "_grab_bbox", lambda *_a, **_kw: dummy)
+    clicked_pts: list[tuple[int, int]] = []
+    monkeypatch.setattr(ws, "click_screen_point", lambda x, y: clicked_pts.append((x, y)))
+    drop = ws.locate_and_click_search_result((0, 0, 1000, 800), "李拾郎", "李拾郎", drop_path=dummy)
+    assert drop["clicked"] is False
+    assert drop["selfUiDetected"] is True
+    assert clicked_pts == []
+
+
+def test_same_chat_fast_path_requires_print_window_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    dummy = tmp_path / "dummy.png"
+    dummy.write_bytes(b"png")
+
+    def _fake_cap_desktop(_rect, _region=None, **_kw):
+        meta = _kw.get("capture_meta")
+        if isinstance(meta, dict):
+            meta["source"] = "desktop_grab"
+        return dummy
+
+    monkeypatch.setattr(ws, "capture_title_strip", _fake_cap_desktop)
+    monkeypatch.setattr(
+        ws,
+        "run_winrt_ocr_lines",
+        lambda _p, lang="zh-Hans-CN": [{"text": "李 拾 郎", "x": 120, "y": 10, "w": 80, "h": 20}],
+    )
+    # Must refuse require_print_window=True when capture fell back to desktop_grab
+    matched, _, _ = ws._check_title_strip_match((0, 0, 1000, 800), "李拾郎", require_print_window=True)
+    assert matched is False
+
+
+def test_final_pre_send_title_guard_aborts_before_paste_if_chat_changed(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = {"hwnd": 0}
+    events = _install_common_mocks(monkeypatch, box)
+    main_win = ws.WeixinWindow(pid=99, hwnd=2222, visible=True, class_name="Qt51514QWindowIcon", title="微信", left=100, top=100, width=1000, height=700)
+    monkeypatch.setattr(ws, "list_weixin_standalone_chat_windows", lambda bound_pid=0: [])
+    monkeypatch.setattr(ws, "pick_target_window", lambda *_a, **_kw: main_win)
+
+    calls = {"n": 0}
+
+    def _title_check(_rect, expect, _region=None, **_kw):
+        calls["n"] += 1
+        # Call 1 (same_chat_fast_path pre-check) passes; Call 2 (final pre-send gate right before paste) sees wrong chat!
+        if calls["n"] == 1:
+            return (True, expect, [expect])
+        return (False, "文件传输助手", ["文件传输助手"])
+
+    monkeypatch.setattr(ws, "_check_title_strip_match", _title_check)
+
+    res = ws._adapter_win_direct_ocr(
+        account="acc1",
+        target_username="wxid_li",
+        search_key="李拾郎",
+        expect_title="李拾郎",
+        text="绝对不能误发给别人",
+        wait_idle=False,
+    )
+    assert res["state"] == "target_mismatch"
+    assert res["reason"] == "title_mismatch_aborted"
+    assert res["ocrRaw"] == "文件传输助手"
+    # Verify Ctrl+V and Enter were NEVER sent!
+    assert ("hotkey", (ws.VK_CONTROL, ws.VK_V)) not in events
+    assert ("hotkey", (ws.VK_RETURN,)) not in events
+
+
+def test_dropdown_aborts_if_foreground_lost_to_other_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    dummy = tmp_path / "dummy.png"
+    dummy.write_bytes(b"png")
+    monkeypatch.setattr(ws, "_is_foreground_same_process", lambda _hwnd: False)
+    clicked: list[tuple[int, int]] = []
+    monkeypatch.setattr(ws, "click_screen_point", lambda x, y: clicked.append((x, y)))
+    res = ws.locate_and_click_search_result((0, 0, 1000, 800), "李拾郎", "李拾郎", drop_path=dummy, hwnd=2222)
+    assert res["clicked"] is False
+    assert res["reason"] == "foreground_lost_during_search"
+    assert clicked == []

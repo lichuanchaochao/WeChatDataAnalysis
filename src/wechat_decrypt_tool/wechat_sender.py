@@ -82,6 +82,7 @@ MAPVK_VK_TO_VSC = 0
 if IS_WINDOWS:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
+    gdi32 = ctypes.windll.gdi32
     try:
         user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
     except Exception:
@@ -100,6 +101,50 @@ if IS_WINDOWS:
 else:
     user32 = None  # type: ignore[assignment]
     kernel32 = None  # type: ignore[assignment]
+    gdi32 = None  # type: ignore[assignment]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wt.DWORD),
+        ("biWidth", wt.LONG),
+        ("biHeight", wt.LONG),
+        ("biPlanes", wt.WORD),
+        ("biBitCount", wt.WORD),
+        ("biCompression", wt.DWORD),
+        ("biSizeImage", wt.DWORD),
+        ("biXPelsPerMeter", wt.LONG),
+        ("biYPelsPerMeter", wt.LONG),
+        ("biClrUsed", wt.DWORD),
+        ("biClrImportant", wt.DWORD),
+    ]
+
+
+# Fingerprints unique to our own WeChatDataAnalysis-HD UI (NEVER present in real WeChat PC header/dropdown).
+# If OCR ever reads any of these tokens, it means the desktop screenshot caught our own lookalike UI
+# (e.g. during DWM window-switch animation) -> MUST HARD-ABORT so we never mis-send to the wrong chat!
+_SELF_APP_UI_TOKENS = (
+    "全局",
+    "帮我回",
+    "画像",
+    "待我回复",
+    "置顶聊天",
+    "私域营销",
+    "防撤回",
+    "免uia直发",
+    "高仿微信",
+)
+
+
+def _contains_self_app_ui_fingerprint(lines: list[str]) -> str:
+    """Return the matched self-app UI token if any OCR line clearly came from our own app UI."""
+    joined = normalize_ocr(" ".join(lines or []))
+    if not joined:
+        return ""
+    for tok in _SELF_APP_UI_TOKENS:
+        if tok in joined:
+            return tok
+    return ""
 
 
 class LASTINPUTINFO(ctypes.Structure):
@@ -339,6 +384,7 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
         user32.ShowWindow(hwnd, SW_SHOW)
 
     fg = user32.GetForegroundWindow()
+    switched_from_other = int(fg or 0) != int(hwnd)
     cur_tid = kernel32.GetCurrentThreadId()
     fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
     tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
@@ -358,7 +404,7 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
         if attached_fg:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
 
-    time.sleep(0.06)
+    time.sleep(0.10)
     # Windows foreground lock can reject SetForegroundWindow from background backend processes.
     # Fallback 1: Alt key tap unlocks foreground lock for this process.
     if int(user32.GetForegroundWindow() or 0) != hwnd:
@@ -371,14 +417,14 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
             user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
-        time.sleep(0.10)
+        time.sleep(0.12)
     # Fallback 2: SwitchToThisWindow
     if int(user32.GetForegroundWindow() or 0) != hwnd:
         try:
             user32.SwitchToThisWindow(hwnd, True)
         except Exception:
             pass
-        time.sleep(0.10)
+        time.sleep(0.12)
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     # Fallback 3: real mouse click on the window title bar area always activates a window
@@ -387,11 +433,16 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
             cx = rect.left + max(40, (rect.right - rect.left) // 2)
             cy = rect.top + 22
             click_screen_point(cx, cy)
-            time.sleep(0.14)
+            time.sleep(0.18)
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
         except Exception:
             pass
-    _human_sleep(0.06, 0.11)
+    # When switching from another app (e.g. our own maximized Electron UI) to a maximized 4K WeChat
+    # window, Windows 11 DWM needs ~200-280ms to finish compositing WeChat on top of the old window.
+    if switched_from_other:
+        _human_sleep(0.24, 0.30)
+    else:
+        _human_sleep(0.06, 0.10)
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 
@@ -795,6 +846,101 @@ def _grab_bbox(x1: int, y1: int, x2: int, y2: int, save_path: Path, scale: float
     return save_path
 
 
+def _grab_window_bbox_printwindow(
+    hwnd: int,
+    win_rect: tuple[int, int, int, int],
+    crop_bbox: tuple[int, int, int, int],
+    save_path: Path,
+    scale: float = 1.0,
+) -> Path | None:
+    """Capture pixels strictly from the target window HWND via PrintWindow(PW_RENDERFULLCONTENT).
+
+    Guarantees that overlapping windows or our own lookalike Electron UI can NEVER leak into
+    the captured OCR crop even during DWM window-switching lag. Returns None on failure so
+    callers can cleanly decide whether to fall back or abort.
+    """
+    if not IS_WINDOWS or not hwnd or user32 is None or gdi32 is None:
+        return None
+    left, top, w, h = win_rect
+    if w <= 0 or h <= 0:
+        return None
+    from PIL import Image
+
+    hdc_win = 0
+    hdc_mem = 0
+    hbmp = 0
+    old_obj = 0
+    try:
+        hdc_win = user32.GetWindowDC(int(hwnd))
+        if not hdc_win:
+            return None
+        hdc_mem = gdi32.CreateCompatibleDC(hdc_win)
+        if not hdc_mem:
+            return None
+        hbmp = gdi32.CreateCompatibleBitmap(hdc_win, int(w), int(h))
+        if not hbmp:
+            return None
+        old_obj = gdi32.SelectObject(hdc_mem, hbmp)
+        # PW_RENDERFULLCONTENT = 2 (renders DWM-composited Qt/DirectComposition window directly)
+        ok = user32.PrintWindow(int(hwnd), hdc_mem, 2)
+        if not ok:
+            return None
+
+        bmi = _BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.biWidth = int(w)
+        bmi.biHeight = -int(h)
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0  # BI_RGB
+        buf = ctypes.create_string_buffer(int(w) * int(h) * 4)
+        got = gdi32.GetDIBits(hdc_mem, hbmp, 0, int(h), buf, ctypes.byref(bmi), 0)
+        if not got:
+            return None
+
+        img = Image.frombuffer("RGBA", (int(w), int(h)), buf, "raw", "BGRA", 0, 1).convert("RGB")
+        rx1 = max(0, min(int(w) - 1, int(crop_bbox[0]) - int(left)))
+        ry1 = max(0, min(int(h) - 1, int(crop_bbox[1]) - int(top)))
+        rx2 = max(rx1 + 1, min(int(w), int(crop_bbox[2]) - int(left)))
+        ry2 = max(ry1 + 1, min(int(h), int(crop_bbox[3]) - int(top)))
+        crop = img.crop((rx1, ry1, rx2, ry2))
+        extrema = crop.getextrema()
+        # Reject completely black/unrendered surfaces
+        if all(hi == 0 for (_lo, hi) in extrema):
+            return None
+        if scale and abs(scale - 1.0) > 0.01:
+            crop = crop.resize(
+                (max(1, int(crop.width * scale)), max(1, int(crop.height * scale))),
+                Image.Resampling.BICUBIC,
+            )
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        crop.save(save_path)
+        return save_path
+    except Exception:
+        return None
+    finally:
+        if hdc_mem and old_obj:
+            try:
+                gdi32.SelectObject(hdc_mem, old_obj)
+            except Exception:
+                pass
+        if hbmp:
+            try:
+                gdi32.DeleteObject(hbmp)
+            except Exception:
+                pass
+        if hdc_mem:
+            try:
+                gdi32.DeleteDC(hdc_mem)
+            except Exception:
+                pass
+        if hdc_win:
+            try:
+                user32.ReleaseDC(int(hwnd), hdc_win)
+            except Exception:
+                pass
+
+
 def get_window_dpi_scale(hwnd: int = 0) -> float:
     """Return Windows DPI scaling factor for hwnd (e.g. 1.0 at 96 DPI, 2.0 at 192 DPI / 4K)."""
     if not IS_WINDOWS or user32 is None:
@@ -847,9 +993,9 @@ def _compute_title_strip_bbox(
 
     if _is_default_title_region(title_region):
         # WeChat PC 4.x left nav rail + session list stay near fixed DIP width (typically
-        # 280–460 DIP) even on 4K/ultrawide maximized windows (width=3866 at 200% DPI), and
+        # 305–460 DIP) even on 4K/ultrawide maximized windows (width=3866 at 200% DPI), and
         # the header title sits around y=55–80 DIP (above the first session row at ~110 DIP).
-        x1 = left + min(int(width * 0.23), int(290 * scale))
+        x1 = left + min(int(width * 0.24), int(305 * scale))
         x2 = left + min(int(width * 0.72), max(int(width * 0.55), int(1050 * scale)))
         y1 = top + min(int(height * 0.015), int(16 * scale))
         y2 = top + min(int(height * 0.11), int(96 * scale))
@@ -878,9 +1024,27 @@ def _compute_dropdown_bbox(
     scale = get_window_dpi_scale(hwnd)
     x1 = left + min(int(width * 0.06), int(60 * scale))
     x2 = left + min(int(width * 0.38), int(480 * scale))
-    y1 = top + min(int(height * 0.08), int(76 * scale))
+    # Start cleanly below the search input box (~58-74 DIP) so typed search text
+    # itself is never mistaken for a clickable dropdown result row.
+    y1 = top + min(int(height * 0.085), int(84 * scale))
     y2 = top + min(int(height * 0.74), int(720 * scale))
     return x1, y1, max(x1 + 80, x2), max(y1 + 100, y2)
+
+
+def _is_foreground_same_process(hwnd: int) -> bool:
+    """Return True iff the current Windows foreground window belongs to hwnd's process."""
+    if not IS_WINDOWS or not hwnd or user32 is None:
+        return True
+    fg = int(user32.GetForegroundWindow() or 0)
+    if not fg:
+        return False
+    if fg == int(hwnd):
+        return True
+    pid_fg = wt.DWORD()
+    pid_tgt = wt.DWORD()
+    user32.GetWindowThreadProcessId(fg, ctypes.byref(pid_fg))
+    user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid_tgt))
+    return bool(pid_fg.value and pid_fg.value == pid_tgt.value)
 
 
 def capture_title_strip(
@@ -890,12 +1054,21 @@ def capture_title_strip(
     *,
     hwnd: int = 0,
     standalone: bool = False,
+    capture_meta: dict[str, Any] | None = None,
 ) -> Path:
-    x1, y1, x2, y2 = _compute_title_strip_bbox(rect, title_region, hwnd=hwnd, standalone=standalone)
+    bbox = _compute_title_strip_bbox(rect, title_region, hwnd=hwnd, standalone=standalone)
     dpi_scale = get_window_dpi_scale(hwnd)
     crop_scale = 1.0 if dpi_scale >= 1.5 else 2.0
     out = save_path or Path(tempfile.gettempdir()) / f"wda_title_{uuid.uuid4().hex[:8]}.png"
-    return _grab_bbox(x1, y1, x2, y2, out, scale=crop_scale)
+    if hwnd:
+        pw_out = _grab_window_bbox_printwindow(hwnd, rect, bbox, out, scale=crop_scale)
+        if pw_out is not None:
+            if isinstance(capture_meta, dict):
+                capture_meta["source"] = "print_window"
+            return pw_out
+    if isinstance(capture_meta, dict):
+        capture_meta["source"] = "desktop_grab"
+    return _grab_bbox(bbox[0], bbox[1], bbox[2], bbox[3], out, scale=crop_scale)
 
 
 def locate_and_click_search_result(
@@ -906,9 +1079,19 @@ def locate_and_click_search_result(
     drop_path: Path | None = None,
     hwnd: int = 0,
 ) -> dict[str, Any]:
+    if hwnd and not _is_foreground_same_process(hwnd):
+        return {
+            "clicked": False,
+            "reason": "foreground_lost_during_search",
+            "lines": [],
+        }
     x1, y1, x2, y2 = _compute_dropdown_bbox(rect, hwnd=hwnd)
     tmp_path = drop_path or (Path(tempfile.gettempdir()) / f"wda_dropdown_{uuid.uuid4().hex[:8]}.png")
     try:
+        # Use desktop grab for the search dropdown so both embedded search lists AND
+        # separate Qt popup dropdowns are captured accurately (guarded by foreground-PID
+        # verification above + self-app UI fingerprint rejection below, followed by
+        # PrintWindow-isolated title verification after clicking).
         _grab_bbox(x1, y1, x2, y2, tmp_path, scale=1.0)
         lines = run_winrt_ocr_lines(tmp_path)
     finally:
@@ -919,6 +1102,15 @@ def locate_and_click_search_result(
             except Exception:
                 pass
     lines.sort(key=lambda item: int(item.get("y") or 0))
+    raw_texts = [str(l.get("text") or "") for l in lines]
+    self_tok = _contains_self_app_ui_fingerprint(raw_texts)
+    if self_tok:
+        return {
+            "clicked": False,
+            "selfUiDetected": True,
+            "reason": f"self_app_ui_detected:{self_tok}",
+            "lines": raw_texts,
+        }
 
     section = "unknown"
     valid_sections = {"联系人", "最常使用", "群聊", "功能"}
@@ -1178,12 +1370,20 @@ def _check_title_strip_match(
     *,
     hwnd: int = 0,
     standalone: bool = False,
+    require_print_window: bool = False,
 ) -> tuple[bool, str, list[str]]:
-    """Run one title-strip OCR pass and strictly check normalized exact title match."""
+    """Run one title-strip OCR pass and strictly check normalized exact title match.
+
+    Hard-rejects any OCR result containing our own app's UI fingerprints (e.g. '全局', '帮我回')
+    so a desktop screenshot during DWM transition can NEVER masquerade as WeChat's title bar.
+    """
     expect_norm = normalize_title_exact(expect)
     if not expect_norm:
         return False, "", []
-    crop_path = capture_title_strip(rect, title_region, hwnd=hwnd, standalone=standalone)
+    cap_meta: dict[str, Any] = {}
+    crop_path = capture_title_strip(
+        rect, title_region, hwnd=hwnd, standalone=standalone, capture_meta=cap_meta
+    )
     try:
         lines = run_winrt_ocr_lines(crop_path)
         ocr_lines = [str(x.get("text") or "") for x in lines]
@@ -1193,6 +1393,10 @@ def _check_title_strip_match(
             crop_path.unlink(missing_ok=True)
         except Exception:
             pass
+    if require_print_window and cap_meta.get("source") != "print_window":
+        return False, ocr_text, ocr_lines
+    if _contains_self_app_ui_fingerprint(ocr_lines):
+        return False, ocr_text, ocr_lines
     matched = any(normalize_title_exact(line) == expect_norm for line in ocr_lines) or (
         normalize_title_exact(ocr_text) == expect_norm
     )
@@ -1302,9 +1506,10 @@ def _adapter_win_direct_ocr(
                 "window": win.to_dict(),
             }
 
-        # Route 2: Same-conversation fast path (if main window is ALREADY on expect_title, skip Ctrl+F!)
+        # Route 2: Same-conversation fast path — ONLY allowed when verified directly from
+        # WeChat's own HWND via PrintWindow (mathematically impossible to read our own app UI!)
         pre_matched, pre_ocr_text, pre_ocr_lines = _check_title_strip_match(
-            rect, expect, merged.get("title_region"), hwnd=win.hwnd
+            rect, expect, merged.get("title_region"), hwnd=win.hwnd, require_print_window=True
         )
         if pre_matched:
             route = "same_chat_fast_path"
@@ -1327,8 +1532,8 @@ def _adapter_win_direct_ocr(
                 pick_info = locate_and_click_search_result(rect, search_str, expect, hwnd=win.hwnd)
                 if pick_info.get("clicked"):
                     break
-                # Strict anti-wrong-person guard: abort immediately if multiple ambiguous rows appear
-                if pick_info.get("ambiguous"):
+                # Strict anti-wrong-person guard: abort immediately on ambiguous rows or self-app UI
+                if pick_info.get("ambiguous") or pick_info.get("selfUiDetected"):
                     break
                 if probe_i < 5:
                     _human_sleep(0.12, 0.16)
@@ -1348,7 +1553,7 @@ def _adapter_win_direct_ocr(
                     "timingMs": int((time.monotonic() - started_mono) * 1000),
                 }
 
-            _human_sleep(0.14, 0.22)
+            _human_sleep(0.16, 0.24)
             # Adaptive title strip OCR verification (hard guard against sending to wrong person)
             for attempt in range(6):
                 title_matched, ocr_text, ocr_lines = _check_title_strip_match(
@@ -1394,6 +1599,31 @@ def _adapter_win_direct_ocr(
         _human_sleep(0.08, 0.12)
         click_screen_point(input_x, input_y)
         _human_sleep(0.08, 0.12)
+
+    # FINAL last-millisecond safety gate (~10ms): confirm WeChat's actual window buffer STILL
+    # shows expect_title right before Ctrl+V + Enter so we NEVER send into the wrong chat!
+    final_ok, final_ocr, final_lines = _check_title_strip_match(
+        rect,
+        expect,
+        _STANDALONE_TITLE_REGION if route == "standalone_window_fast_path" else merged.get("title_region"),
+        hwnd=win.hwnd,
+        standalone=(route == "standalone_window_fast_path"),
+    )
+    if not final_ok:
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "target_mismatch",
+            "attempted": False,
+            "verified": False,
+            "reason": "title_mismatch_aborted",
+            "route": route,
+            "pickInfo": pick_info,
+            "ocrRaw": final_ocr,
+            "ocrLines": final_lines,
+            "expectTitle": expect,
+            "window": win.to_dict(),
+            "timingMs": int((time.monotonic() - started_mono) * 1000),
+        }
 
     # Anti-machine-gun floor: never fire two physical dispatches faster than human pace
     _enforce_manual_burst_floor(account)
