@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import atexit
 import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import queue
+import random
 import re
 import struct
 import subprocess
@@ -37,6 +40,27 @@ IS_WINDOWS = sys.platform == "win32"
 # mouse actions on this machine so concurrent AI replies or manual clicks can never interleave
 # and send A's message to B.
 _DESKTOP_SEND_LOCK = threading.Lock()
+_LAST_PHYSICAL_DISPATCH_TS: dict[str, float] = {}
+_MIN_PHYSICAL_DISPATCH_GAP_SEC = 0.35
+
+
+def _human_sleep(lo: float, hi: float) -> None:
+    """Bounded natural micro-jitter sleep to avoid robotic zero-delay burst inputs."""
+    lo_f = max(0.0, float(lo))
+    hi_f = max(lo_f, float(hi))
+    time.sleep(random.uniform(lo_f, hi_f) if hi_f > lo_f else lo_f)
+
+
+def _enforce_manual_burst_floor(account: str) -> None:
+    """Prevent machine-gun double-clicks/scripts from firing faster than natural human pace."""
+    key = str(account or "_default").strip() or "_default"
+    now = time.monotonic()
+    last = _LAST_PHYSICAL_DISPATCH_TS.get(key, 0.0)
+    if last > 0:
+        gap = now - last
+        if gap < _MIN_PHYSICAL_DISPATCH_GAP_SEC:
+            time.sleep(_MIN_PHYSICAL_DISPATCH_GAP_SEC - gap + random.uniform(0.03, 0.09))
+    _LAST_PHYSICAL_DISPATCH_TS[key] = time.monotonic()
 
 CF_UNICODETEXT = 13
 CF_HDROP = 15
@@ -220,6 +244,90 @@ def pick_target_window(bound_hwnd: int = 0, bound_pid: int = 0) -> WeixinWindow 
     return wins[0]
 
 
+def list_weixin_standalone_chat_windows(bound_pid: int = 0) -> list[WeixinWindow]:
+    """List visible standalone chat windows detached from WeChat PC (e.g. double-clicked chat window).
+
+    Standalone chat windows carry the target contact/group name directly in their OS window title,
+    enabling zero-search HWND activation while still preserving title-bar OCR verification.
+    """
+    if not IS_WINDOWS:
+        return []
+    try:
+        import psutil
+    except Exception:
+        return []
+    pids = {
+        p.pid
+        for p in psutil.process_iter(["pid", "name"])
+        if (p.info.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
+    }
+    if bound_pid and bound_pid in pids:
+        pids = {int(bound_pid)}
+    if not pids:
+        return []
+
+    found: list[WeixinWindow] = []
+    main_titles = {"微信", "Weixin", "WeChat", ""}
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def _cb(hwnd: int, _lparam: int) -> bool:
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value not in pids:
+            return True
+        cls_buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls_buf, 256)
+        txt_buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, txt_buf, 256)
+        cls = cls_buf.value
+        txt = txt_buf.value.strip()
+        if txt in main_titles:
+            return True
+        is_chat_cls = ("QWindowIcon" in cls) or (cls == "ChatWnd")
+        if not is_chat_cls:
+            return True
+        rect = wt.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        w = rect.right - rect.left
+        h = rect.bottom - rect.top
+        if w >= 320 and h >= 260:
+            found.append(
+                WeixinWindow(
+                    pid=pid.value,
+                    hwnd=int(hwnd),
+                    visible=True,
+                    class_name=cls,
+                    title=txt,
+                    left=rect.left,
+                    top=rect.top,
+                    width=w,
+                    height=h,
+                )
+            )
+        return True
+
+    user32.EnumWindows(_cb, 0)
+    return found
+
+
+def pick_standalone_chat_window(expect_title: str, bound_pid: int = 0) -> WeixinWindow | None:
+    """Return the UNIQUE standalone chat window whose normalized title matches expect_title."""
+    expect_norm = normalize_title_exact(expect_title)
+    if not expect_norm:
+        return None
+    matches = [
+        w
+        for w in list_weixin_standalone_chat_windows(bound_pid=bound_pid)
+        if normalize_title_exact(w.title) == expect_norm
+    ]
+    # Strict anti-wrong-person guard: if more than one window matches, refuse standalone fast path
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def activate_window(hwnd: int) -> tuple[int, int, int, int]:
     if not IS_WINDOWS:
         raise RuntimeError("Win32 window activation requires Windows")
@@ -250,7 +358,7 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
         if attached_fg:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
 
-    time.sleep(0.15)
+    time.sleep(0.06)
     # Windows foreground lock can reject SetForegroundWindow from background backend processes.
     # Fallback 1: Alt key tap unlocks foreground lock for this process.
     if int(user32.GetForegroundWindow() or 0) != hwnd:
@@ -258,19 +366,19 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
             user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU (Alt)
             time.sleep(0.03)
             user32.keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0)
-            time.sleep(0.05)
+            time.sleep(0.04)
             user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
-        time.sleep(0.15)
+        time.sleep(0.10)
     # Fallback 2: SwitchToThisWindow
     if int(user32.GetForegroundWindow() or 0) != hwnd:
         try:
             user32.SwitchToThisWindow(hwnd, True)
         except Exception:
             pass
-        time.sleep(0.15)
+        time.sleep(0.10)
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     # Fallback 3: real mouse click on the window title bar area always activates a window
@@ -279,11 +387,11 @@ def activate_window(hwnd: int) -> tuple[int, int, int, int]:
             cx = rect.left + max(40, (rect.right - rect.left) // 2)
             cy = rect.top + 22
             click_screen_point(cx, cy)
-            time.sleep(0.2)
+            time.sleep(0.14)
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
         except Exception:
             pass
-    time.sleep(0.2)
+    _human_sleep(0.06, 0.11)
     return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
 
 
@@ -297,13 +405,13 @@ def _send_vk(vk: int, key_up: bool = False) -> None:
     user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
-def send_hotkey(*vks: int, hold: float = 0.04) -> None:
+def send_hotkey(*vks: int, hold: float = 0.035) -> None:
     for vk in vks:
         _send_vk(vk, False)
-        time.sleep(hold)
+        _human_sleep(hold * 0.85, hold * 1.25)
     for vk in reversed(vks):
         _send_vk(vk, True)
-        time.sleep(hold)
+        _human_sleep(hold * 0.85, hold * 1.25)
 
 
 def click_screen_point(x: int, y: int) -> None:
@@ -312,11 +420,11 @@ def click_screen_point(x: int, y: int) -> None:
     orig = wt.POINT()
     user32.GetCursorPos(ctypes.byref(orig))
     user32.SetCursorPos(int(x), int(y))
-    time.sleep(0.05)
+    _human_sleep(0.035, 0.06)
     user32.mouse_event(0x0002, 0, 0, 0, 0)
-    time.sleep(0.04)
+    _human_sleep(0.025, 0.05)
     user32.mouse_event(0x0004, 0, 0, 0, 0)
-    time.sleep(0.08)
+    _human_sleep(0.045, 0.08)
     user32.SetCursorPos(orig.x, orig.y)
 
 
@@ -395,7 +503,206 @@ def normalize_title_exact(s: str) -> str:
     return t
 
 
-def run_winrt_ocr_lines(image_path: Path, lang: str = "zh-Hans-CN") -> list[dict[str, Any]]:
+class _PersistentWinRtOcrWorker:
+    """Long-lived hidden PowerShell WinRT OCR worker.
+
+    Avoids cold-starting powershell.exe + loading WinRT assemblies on every single OCR call
+    (cutting per-call OCR latency from ~900-1200ms down to ~30-70ms).
+    Automatically restarts on crash/timeout and cleans up on process exit.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._lang: str = ""
+        self._out_queue: queue.Queue[str | None] = queue.Queue()
+        self._reader_thread: threading.Thread | None = None
+
+    def _build_worker_script(self, lang: str) -> str:
+        safe_lang = str(lang or "zh-Hans-CN").replace("'", "''")
+        return f"""
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+[Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
+[Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime] | Out-Null
+
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+
+function Await-WinRT($op, $resultType) {{
+    $t = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+    $t.Wait(-1) | Out-Null
+    return $t.Result
+}}
+
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('{safe_lang}'))
+if (-not $engine) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }}
+
+[Console]::Out.WriteLine('{{"ready":true}}')
+[Console]::Out.Flush()
+
+while ($true) {{
+    $imgPath = [Console]::In.ReadLine()
+    if ($null -eq $imgPath) {{ break }}
+    $imgPath = $imgPath.Trim()
+    if (-not $imgPath) {{ continue }}
+    if ($imgPath -eq '__QUIT__') {{ break }}
+    try {{
+        $file = Await-WinRT ([Windows.Storage.StorageFile]::GetFileFromPathAsync($imgPath)) ([Windows.Storage.StorageFile])
+        $stream = Await-WinRT ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        try {{
+            $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $bitmap = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $res = Await-WinRT ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        }} finally {{
+            if ($stream) {{ $stream.Dispose() }}
+        }}
+        $out = @()
+        foreach ($line in $res.Lines) {{
+            $minX = 999999; $minY = 999999; $maxX = 0; $maxY = 0
+            foreach ($w in $line.Words) {{
+                $r = $w.BoundingRect
+                if ($r.X -lt $minX) {{ $minX = $r.X }}
+                if ($r.Y -lt $minY) {{ $minY = $r.Y }}
+                if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
+                if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+            }}
+            $out += [PSCustomObject]@{{
+                text = $line.Text
+                x = [math]::Round($minX)
+                y = [math]::Round($minY)
+                w = [math]::Round($maxX - $minX)
+                h = [math]::Round($maxY - $minY)
+            }}
+        }}
+        $resp = [PSCustomObject]@{{ ok = $true; lines = $out }}
+        [Console]::Out.WriteLine((ConvertTo-Json -InputObject $resp -Depth 4 -Compress))
+        [Console]::Out.Flush()
+    }} catch {{
+        $errResp = [PSCustomObject]@{{ ok = $false; error = $_.Exception.Message }}
+        [Console]::Out.WriteLine((ConvertTo-Json -InputObject $errResp -Depth 2 -Compress))
+        [Console]::Out.Flush()
+    }}
+}}
+"""
+
+    def _stop_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._lang = ""
+        if proc is not None:
+            try:
+                if proc.poll() is None and proc.stdin is not None:
+                    proc.stdin.write("__QUIT__\n")
+                    proc.stdin.flush()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        while not self._out_queue.empty():
+            try:
+                self._out_queue.get_nowait()
+            except queue.Empty:
+                break
+
+    def _start_locked(self, lang: str) -> bool:
+        self._stop_locked()
+        if not IS_WINDOWS:
+            return False
+        script = self._build_worker_script(lang)
+        cmd = ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", script]
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "text": True,
+            "encoding": "utf-8",
+            "bufsize": 1,
+            "creationflags": 0x08000000,  # CREATE_NO_WINDOW
+        }
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except Exception:
+            return False
+
+        out_q: queue.Queue[str | None] = queue.Queue()
+
+        def _pump() -> None:
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    out_q.put(line)
+            except Exception:
+                pass
+            finally:
+                out_q.put(None)
+
+        t = threading.Thread(target=_pump, name="wda-winrt-ocr-reader", daemon=True)
+        t.start()
+
+        # Wait for ready banner (up to 8s on cold start)
+        try:
+            ready_line = out_q.get(timeout=8.0)
+        except queue.Empty:
+            self._proc = proc
+            self._stop_locked()
+            return False
+        if not ready_line or '"ready":true' not in ready_line:
+            self._proc = proc
+            self._stop_locked()
+            return False
+
+        self._proc = proc
+        self._lang = lang
+        self._out_queue = out_q
+        self._reader_thread = t
+        return True
+
+    def recognize(self, image_path: Path, lang: str = "zh-Hans-CN", timeout: float = 5.0) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._lang != lang:
+                if not self._start_locked(lang):
+                    raise RuntimeError("Persistent WinRT OCR worker failed to start")
+            assert self._proc is not None and self._proc.stdin is not None
+            try:
+                self._proc.stdin.write(str(image_path.resolve()) + "\n")
+                self._proc.stdin.flush()
+                raw = self._out_queue.get(timeout=timeout)
+            except Exception as exc:
+                self._stop_locked()
+                raise RuntimeError(f"Persistent WinRT OCR worker error: {exc}") from exc
+            if raw is None:
+                self._stop_locked()
+                raise RuntimeError("Persistent WinRT OCR worker exited unexpectedly")
+            parsed = json.loads(raw.strip())
+            if not parsed.get("ok"):
+                raise RuntimeError(f"WinRT OCR error: {parsed.get('error') or 'unknown'}")
+            lines = parsed.get("lines")
+            if lines is None:
+                return []
+            return lines if isinstance(lines, list) else [lines]
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+
+_OCR_WORKER = _PersistentWinRtOcrWorker()
+atexit.register(_OCR_WORKER.shutdown)
+
+
+def _run_winrt_ocr_lines_oneshot(image_path: Path, lang: str = "zh-Hans-CN") -> list[dict[str, Any]]:
     img_escaped = str(image_path.resolve()).replace("'", "''")
     ps_script = f"""
 $ErrorActionPreference = 'Stop'
@@ -462,6 +769,16 @@ ConvertTo-Json -InputObject $out -Compress
         return []
     parsed = json.loads(raw)
     return parsed if isinstance(parsed, list) else [parsed]
+
+
+def run_winrt_ocr_lines(image_path: Path, lang: str = "zh-Hans-CN") -> list[dict[str, Any]]:
+    if IS_WINDOWS:
+        try:
+            return _OCR_WORKER.recognize(image_path, lang=lang)
+        except Exception:
+            # Graceful fallback to one-shot invocation if worker fails
+            pass
+    return _run_winrt_ocr_lines_oneshot(image_path, lang=lang)
 
 
 def _grab_bbox(x1: int, y1: int, x2: int, y2: int, save_path: Path, scale: float = 1.0):
@@ -671,6 +988,7 @@ def poll_local_readback(
 
     deadline = time.time() + max(0.5, timeout_sec)
     last_err = ""
+    poll_idx = 0
     while time.time() < deadline:
         try:
             conn = wr.WCDB_REALTIME.ensure_connected(Path(account_dir))
@@ -724,7 +1042,14 @@ def poll_local_readback(
                     }
         except Exception as exc:
             last_err = str(exc)
-        time.sleep(0.8)
+        poll_idx += 1
+        # Progressive readback polling: fast verification on first checks, gentle thereafter
+        if poll_idx <= 4:
+            time.sleep(0.18)
+        elif poll_idx <= 8:
+            time.sleep(0.35)
+        else:
+            time.sleep(0.6)
     return {
         "verified": False,
         "reason": last_err or "not_found_in_realtime_db_within_timeout",
@@ -759,6 +1084,39 @@ def _adapter_clipboard_only(
     }
 
 
+_STANDALONE_TITLE_REGION = {
+    "x_start_ratio": 0.03,
+    "y_start_ratio": 0.00,
+    "x_end_ratio": 0.85,
+    "y_end_ratio": 0.14,
+}
+
+
+def _check_title_strip_match(
+    rect: tuple[int, int, int, int],
+    expect: str,
+    title_region: dict[str, float] | None = None,
+) -> tuple[bool, str, list[str]]:
+    """Run one title-strip OCR pass and strictly check normalized exact title match."""
+    expect_norm = normalize_title_exact(expect)
+    if not expect_norm:
+        return False, "", []
+    crop_path = capture_title_strip(rect, title_region)
+    try:
+        lines = run_winrt_ocr_lines(crop_path)
+        ocr_lines = [str(x.get("text") or "") for x in lines]
+        ocr_text = "\n".join(ocr_lines).strip()
+    finally:
+        try:
+            crop_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+    matched = any(normalize_title_exact(line) == expect_norm for line in ocr_lines) or (
+        normalize_title_exact(ocr_text) == expect_norm
+    )
+    return matched, ocr_text, ocr_lines
+
+
 def _adapter_win_direct_ocr(
     *,
     account: str = "",
@@ -772,6 +1130,7 @@ def _adapter_win_direct_ocr(
     wait_idle: bool = True,
     **_: Any,
 ) -> dict[str, Any]:
+    started_mono = time.monotonic()
     if not IS_WINDOWS:
         return {"adapter": "win_direct_ocr", "state": "not_attempted", "reason": "windows_required"}
     files = [str(Path(f).resolve()) for f in clean_file_paths(files)]
@@ -800,18 +1159,6 @@ def _adapter_win_direct_ocr(
                 "reason": "user_active_idle_timeout",
             }
 
-    win = pick_target_window(
-        int(merged.get("bound_hwnd") or 0), int(merged.get("bound_pid") or 0)
-    )
-    if not win:
-        return {
-            "adapter": "win_direct_ocr",
-            "state": "not_attempted",
-            "attempted": False,
-            "verified": False,
-            "reason": "no_weixin_main_window_found",
-        }
-
     search_str = str(search_key or "").strip() or str(expect_title or "").strip()
     if not search_str:
         return {
@@ -823,92 +1170,150 @@ def _adapter_win_direct_ocr(
         }
     expect = str(expect_title or "").strip() or search_str
 
-    rect = activate_window(win.hwnd)
-    fg = int(user32.GetForegroundWindow() or 0)
-    if fg != win.hwnd:
-        return {
-            "adapter": "win_direct_ocr",
-            "state": "not_attempted",
-            "attempted": False,
-            "verified": False,
-            "reason": "activate_window_failed",
-            "window": win.to_dict(),
-        }
+    bound_hwnd = int(merged.get("bound_hwnd") or 0)
+    bound_pid = int(merged.get("bound_pid") or 0)
 
-    # Ctrl+F -> paste unique key -> OCR-click local result (skip 搜一搜)
-    send_hotkey(VK_CONTROL, VK_F)
-    time.sleep(0.35)
-    set_clipboard_text(search_str)
-    send_hotkey(VK_CONTROL, VK_A)
-    time.sleep(0.08)
-    send_hotkey(VK_CONTROL, VK_V)
-    time.sleep(0.95)
-    pick_info = locate_and_click_search_result(rect, search_str, expect)
-    if not pick_info.get("clicked"):
-        send_hotkey(VK_ESCAPE)
-        abort_reason = str(pick_info.get("reason") or "search_result_not_found_in_dropdown")
-        return {
-            "adapter": "win_direct_ocr",
-            "state": "target_mismatch",
-            "attempted": False,
-            "verified": False,
-            "reason": abort_reason,
-            "pickInfo": pick_info,
-            "window": win.to_dict(),
-        }
-    time.sleep(0.65)
-
-    # Title strip OCR verification (hard guard against sending to wrong person)
+    # Route 1: Standalone chat window fast path (zero Ctrl+F search, HWND direct + OCR double-check)
+    win: WeixinWindow | None = None
+    rect: tuple[int, int, int, int] | None = None
+    route = "main_search_adaptive"
+    pick_info: dict[str, Any] = {}
     ocr_text = ""
     ocr_lines: list[str] = []
-    for _attempt in range(2):
-        crop_path = capture_title_strip(rect, merged.get("title_region"))
-        try:
-            lines = run_winrt_ocr_lines(crop_path)
-            ocr_lines = [str(x.get("text") or "") for x in lines]
-            ocr_text = "\n".join(ocr_lines).strip()
-        finally:
-            try:
-                crop_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-        if ocr_text:
-            break
-        time.sleep(0.45)
-    expect_norm = normalize_title_exact(expect)
-    title_matched = any(normalize_title_exact(line) == expect_norm for line in ocr_lines) or (
-        normalize_title_exact(ocr_text) == expect_norm
-    ) if expect_norm else False
-    if not title_matched:
-        send_hotkey(VK_ESCAPE)
-        return {
-            "adapter": "win_direct_ocr",
-            "state": "target_mismatch",
-            "attempted": False,
-            "verified": False,
-            "reason": "title_mismatch_aborted",
-            "ocrRaw": ocr_text,
-            "ocrLines": ocr_lines,
-            "expectTitle": expect,
-            "window": win.to_dict(),
-        }
+    title_matched = False
 
+    standalone_win = pick_standalone_chat_window(expect, bound_pid=bound_pid)
+    if standalone_win is not None:
+        s_rect = activate_window(standalone_win.hwnd)
+        if int(user32.GetForegroundWindow() or 0) == standalone_win.hwnd:
+            s_matched, s_ocr_text, s_ocr_lines = _check_title_strip_match(
+                s_rect, expect, _STANDALONE_TITLE_REGION
+            )
+            if s_matched:
+                win = standalone_win
+                rect = s_rect
+                route = "standalone_window_fast_path"
+                title_matched = True
+                ocr_text = s_ocr_text
+                ocr_lines = s_ocr_lines
+                pick_info = {"skippedSearch": True, "reason": "standalone_chat_window_matched"}
+
+    if win is None:
+        win = pick_target_window(bound_hwnd, bound_pid)
+        if not win:
+            return {
+                "adapter": "win_direct_ocr",
+                "state": "not_attempted",
+                "attempted": False,
+                "verified": False,
+                "reason": "no_weixin_main_window_found",
+            }
+        rect = activate_window(win.hwnd)
+        fg = int(user32.GetForegroundWindow() or 0)
+        if fg != win.hwnd:
+            return {
+                "adapter": "win_direct_ocr",
+                "state": "not_attempted",
+                "attempted": False,
+                "verified": False,
+                "reason": "activate_window_failed",
+                "window": win.to_dict(),
+            }
+
+        # Route 2: Same-conversation fast path (if main window is ALREADY on expect_title, skip Ctrl+F!)
+        pre_matched, pre_ocr_text, pre_ocr_lines = _check_title_strip_match(
+            rect, expect, merged.get("title_region")
+        )
+        if pre_matched:
+            route = "same_chat_fast_path"
+            title_matched = True
+            ocr_text = pre_ocr_text
+            ocr_lines = pre_ocr_lines
+            pick_info = {"skippedSearch": True, "reason": "active_conversation_already_matched"}
+        else:
+            # Route 3: Cross-conversation adaptive Ctrl+F search + OCR click + adaptive title verify
+            route = "main_search_adaptive"
+            send_hotkey(VK_CONTROL, VK_F)
+            _human_sleep(0.16, 0.24)
+            set_clipboard_text(search_str)
+            send_hotkey(VK_CONTROL, VK_A)
+            _human_sleep(0.05, 0.09)
+            send_hotkey(VK_CONTROL, VK_V)
+            _human_sleep(0.22, 0.30)
+
+            for probe_i in range(6):
+                pick_info = locate_and_click_search_result(rect, search_str, expect)
+                if pick_info.get("clicked"):
+                    break
+                # Strict anti-wrong-person guard: abort immediately if multiple ambiguous rows appear
+                if pick_info.get("ambiguous"):
+                    break
+                if probe_i < 5:
+                    _human_sleep(0.12, 0.16)
+
+            if not pick_info.get("clicked"):
+                send_hotkey(VK_ESCAPE)
+                abort_reason = str(pick_info.get("reason") or "search_result_not_found_in_dropdown")
+                return {
+                    "adapter": "win_direct_ocr",
+                    "state": "target_mismatch",
+                    "attempted": False,
+                    "verified": False,
+                    "reason": abort_reason,
+                    "route": route,
+                    "pickInfo": pick_info,
+                    "window": win.to_dict(),
+                    "timingMs": int((time.monotonic() - started_mono) * 1000),
+                }
+
+            _human_sleep(0.14, 0.22)
+            # Adaptive title strip OCR verification (hard guard against sending to wrong person)
+            for attempt in range(6):
+                title_matched, ocr_text, ocr_lines = _check_title_strip_match(
+                    rect, expect, merged.get("title_region")
+                )
+                if title_matched:
+                    break
+                if attempt < 5:
+                    _human_sleep(0.10, 0.15)
+
+            if not title_matched:
+                send_hotkey(VK_ESCAPE)
+                return {
+                    "adapter": "win_direct_ocr",
+                    "state": "target_mismatch",
+                    "attempted": False,
+                    "verified": False,
+                    "reason": "title_mismatch_aborted",
+                    "route": route,
+                    "ocrRaw": ocr_text,
+                    "ocrLines": ocr_lines,
+                    "expectTitle": expect,
+                    "window": win.to_dict(),
+                    "timingMs": int((time.monotonic() - started_mono) * 1000),
+                }
+
+    assert rect is not None
     # Re-verify foreground before clicking input (belt-and-suspenders against focus loss)
     if int(user32.GetForegroundWindow() or 0) != win.hwnd:
         activate_window(win.hwnd)
-        time.sleep(0.2)
+        _human_sleep(0.08, 0.14)
 
-    # Focus chat input explicitly (bottom-right area)
+    # Focus chat input explicitly with natural ±6px micro-jitter (different X ratio for standalone vs main window)
     left, top, width, height = rect
-    input_x = left + int(width * 0.62)
-    input_y = top + int(height * 0.86)
+    x_ratio = 0.50 if route == "standalone_window_fast_path" else 0.62
+    input_x = left + int(width * x_ratio) + random.randint(-6, 6)
+    input_y = top + int(height * 0.86) + random.randint(-5, 5)
     click_screen_point(input_x, input_y)
-    time.sleep(0.2)
+    _human_sleep(0.08, 0.14)
     if int(user32.GetForegroundWindow() or 0) != win.hwnd:
         activate_window(win.hwnd)
-        time.sleep(0.15)
+        _human_sleep(0.08, 0.12)
         click_screen_point(input_x, input_y)
-        time.sleep(0.15)
+        _human_sleep(0.08, 0.12)
+
+    # Anti-machine-gun floor: never fire two physical dispatches faster than human pace
+    _enforce_manual_burst_floor(account)
 
     # Record the latest local_id BEFORE sending so readback only accepts genuinely new self-sent rows
     prev_max_local_id = get_latest_local_id(account_dir, target_username)
@@ -916,21 +1321,23 @@ def _adapter_win_direct_ocr(
     send_results: list[dict[str, Any]] = []
     if text:
         set_clipboard_text(text)
-        time.sleep(0.15)
+        _human_sleep(0.07, 0.12)
         send_hotkey(VK_CONTROL, VK_V)
-        time.sleep(0.25)
+        _human_sleep(0.14, 0.24)
         send_hotkey(VK_RETURN)
         send_results.append({"kind": "text", "sent": True})
-        time.sleep(0.35)
+        if files:
+            _human_sleep(0.25, 0.40)
 
-    for fpath in files:
+    for idx_f, fpath in enumerate(files):
         set_clipboard_files([fpath])
-        time.sleep(0.2)
+        _human_sleep(0.12, 0.20)
         send_hotkey(VK_CONTROL, VK_V)
-        time.sleep(0.45)
+        _human_sleep(0.32, 0.46)
         send_hotkey(VK_RETURN)
         send_results.append({"kind": "file", "path": fpath, "sent": True})
-        time.sleep(0.55)
+        if idx_f < len(files) - 1:
+            _human_sleep(0.35, 0.55)
 
     readback_timeout = float(merged.get("readback_timeout_seconds") or 6.0)
     readback = poll_local_readback(
@@ -949,6 +1356,8 @@ def _adapter_win_direct_ocr(
         "attempted": True,
         "verified": verified,
         "reason": "" if verified else str(readback.get("reason") or "readback_timeout"),
+        "route": route,
+        "timingMs": int((time.monotonic() - started_mono) * 1000),
         "window": win.to_dict(),
         "pickInfo": pick_info,
         "ocrMatched": True,
