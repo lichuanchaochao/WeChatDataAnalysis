@@ -230,7 +230,7 @@ def api_ocr_calibrate(req: OcrCalibrateRequest):
         return {"status": "error", "ok": False, "message": "未找到正在运行的电脑端微信主窗口"}
     try:
         rect = activate_window(win.hwnd)
-        crop = capture_title_strip(rect, cfg.get("title_region"))
+        crop = capture_title_strip(rect, cfg.get("title_region"), hwnd=win.hwnd)
         lines = run_winrt_ocr_lines(crop)
         text = "\n".join(str(x.get("text") or "") for x in lines).strip()
         try:

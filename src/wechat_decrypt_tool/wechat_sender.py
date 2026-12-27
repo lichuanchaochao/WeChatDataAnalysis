@@ -795,11 +795,66 @@ def _grab_bbox(x1: int, y1: int, x2: int, y2: int, save_path: Path, scale: float
     return save_path
 
 
-def capture_title_strip(
+def get_window_dpi_scale(hwnd: int = 0) -> float:
+    """Return Windows DPI scaling factor for hwnd (e.g. 1.0 at 96 DPI, 2.0 at 192 DPI / 4K)."""
+    if not IS_WINDOWS or user32 is None:
+        return 1.0
+    dpi = 0
+    try:
+        if hwnd and hasattr(user32, "GetDpiForWindow"):
+            dpi = int(user32.GetDpiForWindow(int(hwnd)) or 0)
+    except Exception:
+        dpi = 0
+    if dpi <= 0:
+        try:
+            if hasattr(user32, "GetDpiForSystem"):
+                dpi = int(user32.GetDpiForSystem() or 0)
+        except Exception:
+            dpi = 0
+    if dpi <= 0:
+        return 1.0
+    return max(1.0, min(4.0, dpi / 96.0))
+
+
+def _is_default_title_region(title_region: dict[str, float] | None) -> bool:
+    if not isinstance(title_region, dict) or not title_region:
+        return True
+    for k, default_v in DEFAULT_TITLE_REGION.items():
+        try:
+            v = float(title_region.get(k, default_v))
+        except (TypeError, ValueError):
+            return False
+        if abs(v - float(default_v)) > 1e-4:
+            return False
+    return True
+
+
+def _compute_title_strip_bbox(
     rect: tuple[int, int, int, int],
     title_region: dict[str, float] | None = None,
-    save_path: Path | None = None,
-) -> Path:
+    *,
+    hwnd: int = 0,
+    standalone: bool = False,
+) -> tuple[int, int, int, int]:
+    left, top, width, height = rect
+    scale = get_window_dpi_scale(hwnd)
+    if standalone:
+        x1 = left + int(width * _STANDALONE_TITLE_REGION["x_start_ratio"])
+        x2 = left + int(width * _STANDALONE_TITLE_REGION["x_end_ratio"])
+        y1 = top + min(int(height * 0.01), int(6 * scale))
+        y2 = top + min(int(height * _STANDALONE_TITLE_REGION["y_end_ratio"]), int(72 * scale))
+        return x1, y1, max(x1 + 40, x2), max(y1 + 20, y2)
+
+    if _is_default_title_region(title_region):
+        # WeChat PC 4.x left nav rail + session list stay near fixed DIP width (typically
+        # 280–460 DIP) even on 4K/ultrawide maximized windows (width=3866 at 200% DPI), and
+        # the header title sits around y=55–80 DIP (above the first session row at ~110 DIP).
+        x1 = left + min(int(width * 0.23), int(290 * scale))
+        x2 = left + min(int(width * 0.72), max(int(width * 0.55), int(1050 * scale)))
+        y1 = top + min(int(height * 0.015), int(16 * scale))
+        y2 = top + min(int(height * 0.11), int(96 * scale))
+        return x1, y1, max(x1 + 40, x2), max(y1 + 20, y2)
+
     region = dict(DEFAULT_TITLE_REGION)
     if isinstance(title_region, dict):
         for k in region:
@@ -807,13 +862,40 @@ def capture_title_strip(
                 region[k] = max(0.0, min(1.0, float(title_region.get(k, region[k]))))
             except (TypeError, ValueError):
                 pass
-    left, top, width, height = rect
     x1 = left + int(width * region["x_start_ratio"])
     y1 = top + int(height * region["y_start_ratio"])
     x2 = left + int(width * region["x_end_ratio"])
     y2 = top + int(height * region["y_end_ratio"])
+    return x1, y1, max(x1 + 40, x2), max(y1 + 20, y2)
+
+
+def _compute_dropdown_bbox(
+    rect: tuple[int, int, int, int],
+    *,
+    hwnd: int = 0,
+) -> tuple[int, int, int, int]:
+    left, top, width, height = rect
+    scale = get_window_dpi_scale(hwnd)
+    x1 = left + min(int(width * 0.06), int(60 * scale))
+    x2 = left + min(int(width * 0.38), int(480 * scale))
+    y1 = top + min(int(height * 0.08), int(76 * scale))
+    y2 = top + min(int(height * 0.74), int(720 * scale))
+    return x1, y1, max(x1 + 80, x2), max(y1 + 100, y2)
+
+
+def capture_title_strip(
+    rect: tuple[int, int, int, int],
+    title_region: dict[str, float] | None = None,
+    save_path: Path | None = None,
+    *,
+    hwnd: int = 0,
+    standalone: bool = False,
+) -> Path:
+    x1, y1, x2, y2 = _compute_title_strip_bbox(rect, title_region, hwnd=hwnd, standalone=standalone)
+    dpi_scale = get_window_dpi_scale(hwnd)
+    crop_scale = 1.0 if dpi_scale >= 1.5 else 2.0
     out = save_path or Path(tempfile.gettempdir()) / f"wda_title_{uuid.uuid4().hex[:8]}.png"
-    return _grab_bbox(x1, y1, x2, y2, out, scale=2.0)
+    return _grab_bbox(x1, y1, x2, y2, out, scale=crop_scale)
 
 
 def locate_and_click_search_result(
@@ -822,12 +904,9 @@ def locate_and_click_search_result(
     expect_title: str,
     *,
     drop_path: Path | None = None,
+    hwnd: int = 0,
 ) -> dict[str, Any]:
-    left, top, width, height = rect
-    x1 = left + int(width * 0.06)
-    y1 = top + int(height * 0.08)
-    x2 = left + int(width * 0.34)
-    y2 = top + int(height * 0.68)
+    x1, y1, x2, y2 = _compute_dropdown_bbox(rect, hwnd=hwnd)
     tmp_path = drop_path or (Path(tempfile.gettempdir()) / f"wda_dropdown_{uuid.uuid4().hex[:8]}.png")
     try:
         _grab_bbox(x1, y1, x2, y2, tmp_path, scale=1.0)
@@ -1096,12 +1175,15 @@ def _check_title_strip_match(
     rect: tuple[int, int, int, int],
     expect: str,
     title_region: dict[str, float] | None = None,
+    *,
+    hwnd: int = 0,
+    standalone: bool = False,
 ) -> tuple[bool, str, list[str]]:
     """Run one title-strip OCR pass and strictly check normalized exact title match."""
     expect_norm = normalize_title_exact(expect)
     if not expect_norm:
         return False, "", []
-    crop_path = capture_title_strip(rect, title_region)
+    crop_path = capture_title_strip(rect, title_region, hwnd=hwnd, standalone=standalone)
     try:
         lines = run_winrt_ocr_lines(crop_path)
         ocr_lines = [str(x.get("text") or "") for x in lines]
@@ -1187,7 +1269,7 @@ def _adapter_win_direct_ocr(
         s_rect = activate_window(standalone_win.hwnd)
         if int(user32.GetForegroundWindow() or 0) == standalone_win.hwnd:
             s_matched, s_ocr_text, s_ocr_lines = _check_title_strip_match(
-                s_rect, expect, _STANDALONE_TITLE_REGION
+                s_rect, expect, _STANDALONE_TITLE_REGION, hwnd=standalone_win.hwnd, standalone=True
             )
             if s_matched:
                 win = standalone_win
@@ -1222,7 +1304,7 @@ def _adapter_win_direct_ocr(
 
         # Route 2: Same-conversation fast path (if main window is ALREADY on expect_title, skip Ctrl+F!)
         pre_matched, pre_ocr_text, pre_ocr_lines = _check_title_strip_match(
-            rect, expect, merged.get("title_region")
+            rect, expect, merged.get("title_region"), hwnd=win.hwnd
         )
         if pre_matched:
             route = "same_chat_fast_path"
@@ -1242,7 +1324,7 @@ def _adapter_win_direct_ocr(
             _human_sleep(0.22, 0.30)
 
             for probe_i in range(6):
-                pick_info = locate_and_click_search_result(rect, search_str, expect)
+                pick_info = locate_and_click_search_result(rect, search_str, expect, hwnd=win.hwnd)
                 if pick_info.get("clicked"):
                     break
                 # Strict anti-wrong-person guard: abort immediately if multiple ambiguous rows appear
@@ -1270,7 +1352,7 @@ def _adapter_win_direct_ocr(
             # Adaptive title strip OCR verification (hard guard against sending to wrong person)
             for attempt in range(6):
                 title_matched, ocr_text, ocr_lines = _check_title_strip_match(
-                    rect, expect, merged.get("title_region")
+                    rect, expect, merged.get("title_region"), hwnd=win.hwnd
                 )
                 if title_matched:
                     break
@@ -1286,6 +1368,7 @@ def _adapter_win_direct_ocr(
                     "verified": False,
                     "reason": "title_mismatch_aborted",
                     "route": route,
+                    "pickInfo": pick_info,
                     "ocrRaw": ocr_text,
                     "ocrLines": ocr_lines,
                     "expectTitle": expect,

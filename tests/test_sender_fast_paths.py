@@ -48,7 +48,7 @@ def test_standalone_window_fast_path_skips_ctrl_f_and_verifies_ocr(monkeypatch: 
 
     standalone = ws.WeixinWindow(pid=99, hwnd=5555, visible=True, class_name="Qt51514QWindowIcon", title="文件传输助手", left=100, top=100, width=800, height=600)
     monkeypatch.setattr(ws, "list_weixin_standalone_chat_windows", lambda bound_pid=0: [standalone])
-    monkeypatch.setattr(ws, "_check_title_strip_match", lambda rect, expect, region=None: (True, "文件传输助手", ["文件传输助手"]))
+    monkeypatch.setattr(ws, "_check_title_strip_match", lambda rect, expect, region=None, **kw: (True, "文件传输助手", ["文件传输助手"]))
 
     def _forbid_search(*_a, **_kw):
         raise AssertionError("Ctrl+F dropdown search must NOT run on standalone window fast path")
@@ -86,7 +86,7 @@ def test_same_chat_fast_path_skips_search_in_main_window(monkeypatch: pytest.Mon
     main_win = ws.WeixinWindow(pid=99, hwnd=2222, visible=True, class_name="Qt51514QWindowIcon", title="微信", left=100, top=100, width=1000, height=700)
     monkeypatch.setattr(ws, "list_weixin_standalone_chat_windows", lambda bound_pid=0: [])
     monkeypatch.setattr(ws, "pick_target_window", lambda *_a, **_kw: main_win)
-    monkeypatch.setattr(ws, "_check_title_strip_match", lambda rect, expect, region=None: (True, "客户A", ["客户A"]))
+    monkeypatch.setattr(ws, "_check_title_strip_match", lambda rect, expect, region=None, **kw: (True, "客户A", ["客户A"]))
 
     def _forbid_search(*_a, **_kw):
         raise AssertionError("Dropdown search must NOT run when main window is already on target chat")
@@ -118,7 +118,7 @@ def test_cross_chat_adaptive_search_succeeds_and_aborts_immediately_on_ambiguous
     # First OCR check (pre-check) is on "客户A"; after click, OCR returns "客户B"
     title_calls = {"n": 0}
 
-    def _title_check(_rect, expect, _region=None):
+    def _title_check(_rect, expect, _region=None, **_kw):
         title_calls["n"] += 1
         if title_calls["n"] == 1:
             return (False, "客户A", ["客户A"])
@@ -129,7 +129,7 @@ def test_cross_chat_adaptive_search_succeeds_and_aborts_immediately_on_ambiguous
     # Dropdown appears on 2nd probe (adaptive polling)
     drop_calls = {"n": 0}
 
-    def _dropdown(_rect, _target, _expect):
+    def _dropdown(_rect, _target, _expect, **_kw):
         drop_calls["n"] += 1
         if drop_calls["n"] == 1:
             return {"clicked": False, "lines": []}
@@ -153,7 +153,7 @@ def test_cross_chat_adaptive_search_succeeds_and_aborts_immediately_on_ambiguous
     amb_calls = {"n": 0}
     title_calls["n"] = 0
 
-    def _amb_dropdown(_rect, _target, _expect):
+    def _amb_dropdown(_rect, _target, _expect, **_kw):
         amb_calls["n"] += 1
         return {"clicked": False, "ambiguous": True, "reason": "target_ambiguous", "candidates": ["张三", "张三群"]}
 
@@ -185,3 +185,29 @@ def test_run_winrt_ocr_lines_falls_back_to_oneshot_on_worker_error(monkeypatch: 
 
     out = ws.run_winrt_ocr_lines(dummy)
     assert out == [{"text": "fallback_ok", "x": 1, "y": 2, "w": 10, "h": 10}]
+
+
+def test_4k_maximized_dpi_aware_title_and_dropdown_bboxes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 4K maximized window at 200% DPI (192 DPI)
+    monkeypatch.setattr(ws, "get_window_dpi_scale", lambda _hwnd=0: 2.0)
+    rect_4k = (-13, -13, 3866, 2090)
+
+    tx1, ty1, tx2, ty2 = ws._compute_title_strip_bbox(rect_4k, None, hwnd=123)
+    # Must capture chat title at ~960px, y=116..147px (above first session row at y=223px)
+    assert 500 <= tx1 <= 620
+    assert tx2 >= 1800
+    assert 0 <= ty1 <= 35
+    assert 165 <= ty2 <= 195
+
+    dx1, dy1, dx2, dy2 = ws._compute_dropdown_bbox(rect_4k, hwnd=123)
+    # Dropdown must start right after ~60*2=120px nav rail and span the full ~480*2=960px sidebar
+    assert 90 <= dx1 <= 130
+    assert 900 <= dx2 <= 970
+    assert 130 <= dy1 <= 165
+    assert dy2 >= 1350
+
+    # Custom user-calibrated title_region is still honored verbatim
+    custom = {"x_start_ratio": 0.22, "x_end_ratio": 0.60, "y_start_ratio": 0.01, "y_end_ratio": 0.08}
+    cx1, cy1, cx2, cy2 = ws._compute_title_strip_bbox(rect_4k, custom, hwnd=123)
+    assert cx1 == -13 + int(3866 * 0.22)
+    assert cx2 == -13 + int(3866 * 0.60)
