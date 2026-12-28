@@ -25,13 +25,13 @@
           </svg>
           <span>撤回消息总览</span>
           <span
-            v-if="feedInterceptedTotal > 0"
+            v-if="feedGlobalInterceptedTotal > 0"
             class="rounded-full px-1.5 py-0.2 text-[10.5px] font-semibold tabular-nums"
             :class="activeTab === 'overview'
               ? 'bg-white/25 text-white'
               : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'"
           >
-            {{ feedInterceptedTotal }}
+            {{ feedGlobalInterceptedTotal }}
           </span>
         </button>
 
@@ -203,17 +203,49 @@
           </button>
         </div>
 
-        <!-- Active Filter Hint / Sub-bar -->
+        <!-- Active Filter Hint / Group Member Pills -->
         <div
           v-if="feedUsername || feedSender"
-          class="flex items-center justify-between gap-2 border-b border-gray-100 dark:border-gray-800/80 bg-amber-50/50 dark:bg-amber-950/20 px-4 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200"
+          class="border-b border-gray-100 dark:border-gray-800/80 bg-amber-50/50 dark:bg-amber-950/20 px-4 py-2 space-y-2"
         >
-          <span>
-            当前仅查看筛选后的 {{ feedTotal }} 条撤回记录
-          </span>
-          <button type="button" class="font-medium underline hover:opacity-80" @click="resetFeedFilters">
-            清除筛选，看全部会话
-          </button>
+          <div class="flex items-center justify-between gap-2 text-[11.5px] text-amber-800 dark:text-amber-200">
+            <span>
+              当前查看筛选后的 {{ feedTotal }} 条撤回记录（下拉框仍可直接切换到其他会话）
+            </span>
+            <button type="button" class="font-medium underline hover:opacity-80 shrink-0" @click="resetFeedFilters">
+              清除筛选，看全部会话
+            </button>
+          </div>
+          <!-- Group member quick filter pills when viewing a specific group -->
+          <div
+            v-if="feedUsername && feedSenders.length > 1"
+            class="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-custom"
+          >
+            <span class="text-[11px] text-amber-700/80 dark:text-amber-300/80 shrink-0 mr-0.5">撤回成员：</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
+              :class="!feedSender
+                ? 'bg-[#07C160] text-white'
+                : 'bg-white/80 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border border-amber-200/70 dark:border-amber-800/50 hover:border-amber-400'"
+              @click="clearFeedSender"
+            >
+              全部成员
+            </button>
+            <button
+              v-for="s in feedSenders.slice(0, 20)"
+              :key="s.senderKey"
+              type="button"
+              class="shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors max-w-[160px] truncate"
+              :class="feedSender === s.senderKey
+                ? 'bg-amber-500 text-white'
+                : 'bg-white/80 dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-amber-200/70 dark:border-amber-800/50 hover:border-amber-400'"
+              :title="`${s.displayName} (${s.count}条)`"
+              @click="filterBySender(s.senderKey)"
+            >
+              <span :class="{ 'privacy-blur': privacyMode }">{{ s.displayName }}</span> ({{ s.count }})
+            </button>
+          </div>
         </div>
 
         <!-- Feed List -->
@@ -643,8 +675,10 @@ const userSwitchedTab = ref(Boolean(route.query?.tab))
 // --- Feed (Tab 1) state ---
 const feedItems = ref([])
 const feedSessions = ref([])
+const feedSenders = ref([])
 const feedTotal = ref(0)
 const feedInterceptedTotal = ref(0)
+const feedGlobalInterceptedTotal = ref(0)
 const feedNoticeOnlyTotal = ref(0)
 const feedAllTotal = computed(() => feedInterceptedTotal.value + feedNoticeOnlyTotal.value)
 const feedTodayIntercepted = ref(0)
@@ -733,11 +767,13 @@ const loadFeed = async ({ append = false, refresh = false, manualToast = false }
     feedItems.value = []
     feedTotal.value = 0
     feedInterceptedTotal.value = 0
+    feedGlobalInterceptedTotal.value = 0
     feedNoticeOnlyTotal.value = 0
     feedTodayIntercepted.value = 0
     feedWeekIntercepted.value = 0
     feedSessionCount.value = 0
     feedSessions.value = []
+    feedSenders.value = []
     feedHasMore.value = false
     return
   }
@@ -755,23 +791,30 @@ const loadFeed = async ({ append = false, refresh = false, manualToast = false }
       q: feedKeyword.value.trim(),
       limit: 50,
       offset: append ? feedItems.value.length : 0,
-      refresh
+      refresh,
+      include_all_sessions: true
     })
     if (rid !== feedRequestSeq) return
     const list = Array.isArray(resp?.items) ? resp.items : []
     feedItems.value = append ? [...feedItems.value, ...list] : list
     feedTotal.value = Number(resp?.total || 0)
     feedInterceptedTotal.value = Number(resp?.interceptedTotal || 0)
+    feedGlobalInterceptedTotal.value = Number(
+      resp?.globalInterceptedTotal != null ? resp.globalInterceptedTotal : (resp?.interceptedTotal || 0)
+    )
     feedNoticeOnlyTotal.value = Number(resp?.noticeOnlyTotal || 0)
     feedTodayIntercepted.value = Number(resp?.todayIntercepted || 0)
     feedWeekIntercepted.value = Number(resp?.weekIntercepted || 0)
     feedSessionCount.value = Number(resp?.sessionCount || 0)
     feedHasMore.value = !!resp?.hasMore
-    if (Array.isArray(resp?.sessions)) {
+    if (Array.isArray(resp?.sessions) && (resp.sessions.length > 0 || !feedUsername.value)) {
       feedSessions.value = resp.sessions
     }
+    if (Array.isArray(resp?.senders)) {
+      feedSenders.value = resp.senders
+    }
     if (manualToast) {
-      showToast(`已刷新撤回消息总览（已拦截 ${feedInterceptedTotal.value} 条）`)
+      showToast(`已刷新撤回消息总览（共已拦截 ${feedGlobalInterceptedTotal.value} 条）`)
     }
   } catch (err) {
     if (rid === feedRequestSeq) {

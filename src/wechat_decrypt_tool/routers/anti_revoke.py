@@ -97,6 +97,7 @@ async def api_get_anti_revoke_messages(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     refresh: bool = Query(False, description="Force bypass cache and rescan"),
+    include_all_sessions: bool = Query(False, description="Keep full session list in response when filtering by username"),
 ):
     """List intercepted and historical revoked messages, ordered newest-first."""
     try:
@@ -111,6 +112,7 @@ async def api_get_anti_revoke_messages(
             limit=limit,
             offset=offset,
             refresh=refresh,
+            include_all_sessions=include_all_sessions,
             base_url=base_url,
         )
     except Exception as exc:

@@ -220,3 +220,37 @@ def test_single_session_scan_only_returns_target_chat(tmp_path: Path) -> None:
     )
     assert len(records) == 2
     assert all(r["sessionUsername"] == "wxid_alice" for r in records)
+
+
+def test_include_all_sessions_preserves_full_session_dropdown_when_filtering_one_chat(tmp_path: Path) -> None:
+    db_path = tmp_path / "message" / "message_0.db"
+    _create_sample_message_db(db_path)
+
+    records = arf._scan_message_dbs(
+        account="acc_test",
+        native_wxid="wxid_self",
+        db_files=[db_path],
+        query_fn=_sqlite_query,
+    )
+    for r in records:
+        r["sessionDisplayName"] = "核心客户群" if r["isChatroom"] else "爱丽丝"
+        r["sessionAvatarUrl"] = ""
+        r["senderDisplayName"] = {"wxid_alice": "爱丽丝", "wxid_bob": "老鲍"}.get(r["senderUsername"], "未知")
+        r["senderAvatarUrl"] = ""
+
+    # Filtering to 12345@chatroom must only return that group's items,
+    # while keeping ALL sessions (both group + single) in `sessions` and global count in `globalInterceptedTotal`
+    res = arf.filter_and_paginate_revoke_records(
+        records,
+        username="12345@chatroom",
+        mode="intercepted",
+    )
+    assert res["total"] == 2
+    assert res["interceptedTotal"] == 2
+    assert res["globalInterceptedTotal"] == 3
+    assert len(res["items"]) == 2
+    assert all(it["sessionUsername"] == "12345@chatroom" for it in res["items"])
+    session_ids = {s["username"] for s in res["sessions"]}
+    assert session_ids == {"12345@chatroom", "wxid_alice"}
+    assert res["sessionCount"] == 2
+    assert len(res["senders"]) == 2

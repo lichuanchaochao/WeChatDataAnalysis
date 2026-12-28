@@ -1049,6 +1049,7 @@ export const useApi = () => {
     if (params.limit != null) query.set('limit', String(params.limit))
     if (params.offset != null) query.set('offset', String(params.offset))
     if (params.refresh) query.set('refresh', 'true')
+    if (params.include_all_sessions) query.set('include_all_sessions', 'true')
     return await request(`/anti_revoke/messages?${query.toString()}`)
   }
 

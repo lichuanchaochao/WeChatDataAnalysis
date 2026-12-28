@@ -636,6 +636,7 @@ def _load_records_for_account(
     account: str,
     *,
     username: str = "",
+    include_all_sessions: bool = False,
     refresh: bool = False,
     base_url: str = "",
 ) -> List[Dict[str, Any]]:
@@ -644,19 +645,19 @@ def _load_records_for_account(
     if not db_files:
         return []
 
-    target_u = str(username or "").strip()
+    target_u = "" if include_all_sessions else str(username or "").strip()
     sig = _compute_db_signature(db_files)
 
-    # Check cache: if global cache is fresh, both global AND single-session requests can slice it instantly!
+    # Check cache: if global cache is fresh, return the full list so downstream
+    # filter_and_paginate_revoke_records can slice `items` by `username` while still
+    # preserving the complete `sessions` dropdown list and global badge counts.
     if not refresh:
         with _CACHE_LOCK:
             cached = _GLOBAL_FEED_CACHE.get(account)
             if cached is not None:
                 c_sig, c_at, c_items = cached
                 if c_sig == sig and (time.monotonic() - c_at) < _CACHE_MAX_AGE_SECONDS:
-                    if not target_u:
-                        return c_items
-                    return [x for x in c_items if x.get("sessionUsername") == target_u]
+                    return c_items
 
     session_db = db_storage_dir / "session" / "session.db"
     handle = open_account(
@@ -837,12 +838,14 @@ def filter_and_paginate_revoke_records(
         1 for r in scoped if r.get("status") == "intercepted" and int(r.get("revokeTime") or 0) >= seven_days_ago
     )
 
+    global_intercepted_total = sum(1 for r in records if r.get("status") == "intercepted")
     total = len(final_items)
     sliced = final_items[off : off + lim]
     return {
         "success": True,
         "total": total,
         "interceptedTotal": intercepted_total,
+        "globalInterceptedTotal": global_intercepted_total,
         "noticeOnlyTotal": notice_only_total,
         "allTotal": intercepted_total + notice_only_total,
         "todayIntercepted": today_intercepted,
@@ -866,12 +869,14 @@ def get_anti_revoke_messages(
     limit: int = 50,
     offset: int = 0,
     refresh: bool = False,
+    include_all_sessions: bool = False,
     base_url: str = "",
 ) -> Dict[str, Any]:
     """Fetch anti-revoke messages (global or per-conversation), newest first."""
     records = _load_records_for_account(
         account,
         username=username,
+        include_all_sessions=include_all_sessions,
         refresh=refresh,
         base_url=base_url,
     )
@@ -895,10 +900,11 @@ def get_anti_revoke_session_count(account: str, username: str) -> Dict[str, Any]
     if not target_u:
         return {"success": True, "username": "", "interceptedCount": 0, "totalCount": 0}
     records = _load_records_for_account(account, username=target_u, refresh=False)
-    intercepted = sum(1 for r in records if r.get("status") == "intercepted")
+    scoped = [r for r in records if r.get("sessionUsername") == target_u]
+    intercepted = sum(1 for r in scoped if r.get("status") == "intercepted")
     return {
         "success": True,
         "username": target_u,
         "interceptedCount": intercepted,
-        "totalCount": len(records),
+        "totalCount": len(scoped),
     }
