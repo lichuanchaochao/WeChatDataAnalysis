@@ -1,13 +1,298 @@
 <template>
   <div class="antirecall-page theme-scope h-screen flex flex-col overflow-hidden" style="background-color: var(--app-shell-bg)">
-    <!-- Header -->
-    <div class="flex-shrink-0 px-6 pt-5 pb-2">
-      <h1 class="text-[24px] font-bold tracking-tight text-[#111827] dark:text-[#f3f4f6]">防撤回</h1>
-      <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5">防撤回触发与已撤回消息</p>
+    <!-- Header + Primary Tabs -->
+    <div class="flex-shrink-0 px-6 pt-5 pb-3 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h1 class="text-[24px] font-bold tracking-tight text-[#111827] dark:text-[#f3f4f6]">防撤回</h1>
+        <p class="text-[12px] text-gray-500 dark:text-gray-400 mt-0.5">
+          全局撤回消息总览（单聊 / 群聊按最新排序）与触发器管理
+        </p>
+      </div>
+
+      <!-- Primary 2-Tab Switcher -->
+      <div class="flex items-center rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] p-1 shadow-xs text-[13px]">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition-colors"
+          :class="activeTab === 'overview'
+            ? 'bg-[#07C160] text-white shadow-xs'
+            : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'"
+          @click="switchTab('overview')"
+        >
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+          <span>撤回消息总览</span>
+          <span
+            v-if="feedInterceptedTotal > 0"
+            class="rounded-full px-1.5 py-0.2 text-[10.5px] font-semibold tabular-nums"
+            :class="activeTab === 'overview'
+              ? 'bg-white/25 text-white'
+              : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'"
+          >
+            {{ feedInterceptedTotal }}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium transition-colors"
+          :class="activeTab === 'triggers'
+            ? 'bg-blue-600 text-white shadow-xs'
+            : 'text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800'"
+          @click="switchTab('triggers')"
+        >
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <span>触发器管理</span>
+          <span
+            v-if="totalCount > 0"
+            class="rounded-full px-1.5 py-0.2 text-[10.5px] font-medium tabular-nums"
+            :class="activeTab === 'triggers'
+              ? 'bg-white/25 text-white'
+              : 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300'"
+          >
+            {{ installedCount }}/{{ totalCount }}
+          </span>
+        </button>
+      </div>
     </div>
 
-    <!-- Main Content Area -->
-    <div class="flex-1 min-h-0 flex flex-col px-6 pb-6 gap-3 overflow-hidden">
+    <!-- =================================================================== -->
+    <!-- TAB 1: 全局撤回消息总览                                               -->
+    <!-- =================================================================== -->
+    <div v-if="activeTab === 'overview'" class="flex-1 min-h-0 flex flex-col px-6 pb-6 gap-3 overflow-hidden">
+      <!-- Top Summary Stats -->
+      <section class="flex-shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div class="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] px-4 py-3 shadow-xs">
+          <div class="text-[11.5px] text-gray-500 dark:text-gray-400">已拦截原文</div>
+          <div class="mt-1 text-[22px] font-bold tabular-nums text-amber-600 dark:text-amber-400">
+            {{ feedInterceptedTotal }}
+          </div>
+        </div>
+        <div class="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] px-4 py-3 shadow-xs">
+          <div class="text-[11.5px] text-gray-500 dark:text-gray-400">今日拦截</div>
+          <div class="mt-1 text-[22px] font-bold tabular-nums text-gray-900 dark:text-gray-100">
+            {{ feedTodayIntercepted }}
+          </div>
+        </div>
+        <div class="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] px-4 py-3 shadow-xs">
+          <div class="text-[11.5px] text-gray-500 dark:text-gray-400">近 7 天拦截</div>
+          <div class="mt-1 text-[22px] font-bold tabular-nums text-gray-900 dark:text-gray-100">
+            {{ feedWeekIntercepted }}
+          </div>
+        </div>
+        <div class="rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] px-4 py-3 shadow-xs flex items-center justify-between gap-2">
+          <div>
+            <div class="text-[11.5px] text-gray-500 dark:text-gray-400">涉及会话</div>
+            <div class="mt-1 text-[22px] font-bold tabular-nums text-gray-900 dark:text-gray-100">
+              {{ feedSessionCount }}
+            </div>
+          </div>
+          <button
+            type="button"
+            class="flex items-center gap-1 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 px-2.5 py-1.5 text-[12px] font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700 transition disabled:opacity-50"
+            :disabled="feedLoading || !selectedAccount"
+            title="强制重新扫描全部聊天库"
+            @click="loadFeed({ refresh: true, manualToast: true })"
+          >
+            <svg class="h-3.5 w-3.5" :class="{ 'animate-spin': feedLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+              <path d="M16 21h5v-5" />
+            </svg>
+            <span>刷新</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Main Feed Container -->
+      <section class="flex-1 min-h-0 flex flex-col rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] shadow-sm overflow-hidden">
+        <!-- Filter Toolbar -->
+        <div class="flex flex-wrap items-center gap-2.5 border-b border-gray-100 dark:border-gray-800 px-4 py-3">
+          <!-- Scope filter: All / Single / Group -->
+          <div class="flex rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[12px]">
+            <button
+              v-for="tab in scopeTabs"
+              :key="tab.id"
+              type="button"
+              class="rounded-md px-2.5 py-1 font-medium transition"
+              :class="feedSessionType === tab.id
+                ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'"
+              @click="setFeedSessionType(tab.id)"
+            >
+              {{ tab.label }}
+            </button>
+          </div>
+
+          <!-- Target Session Selector -->
+          <select
+            v-model="feedUsername"
+            class="max-w-[220px] rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/60 px-2.5 py-1.5 text-[12px] text-gray-800 dark:text-gray-100 outline-none focus:border-[#07C160]"
+            :class="{ 'privacy-blur': privacyMode && feedUsername }"
+            @change="onFeedSessionChange"
+          >
+            <option value="">全部会话（按最新排列）</option>
+            <option v-for="s in feedSessions" :key="s.username" :value="s.username">
+              {{ s.isChatroom ? '[群] ' : '' }}{{ s.displayName }} ({{ s.count }}条)
+            </option>
+          </select>
+
+          <!-- Mode Filter: Intercepted vs All -->
+          <div class="flex rounded-lg bg-gray-100 dark:bg-gray-800 p-0.5 text-[12px]">
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 font-medium transition"
+              :class="feedMode === 'intercepted'
+                ? 'bg-amber-500 text-white shadow-xs'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'"
+              @click="setFeedMode('intercepted')"
+            >
+              仅已拦截原文 ({{ feedInterceptedTotal }})
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2.5 py-1 font-medium transition"
+              :class="feedMode === 'all'
+                ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white shadow-xs'
+                : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200'"
+              @click="setFeedMode('all')"
+            >
+              全部撤回 ({{ feedAllTotal }})
+            </button>
+          </div>
+
+          <!-- Keyword Search -->
+          <div class="relative flex-1 min-w-[180px]">
+            <svg class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input
+              v-model="feedKeyword"
+              type="text"
+              placeholder="搜索原消息内容、撤回人、群名或好友…"
+              class="w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/60 py-1.5 pl-8 pr-7 text-[12px] text-gray-800 dark:text-gray-100 outline-none transition placeholder:text-gray-400 focus:border-[#07C160] focus:bg-white dark:focus:bg-[#1b1e22]"
+            />
+            <button
+              v-if="feedKeyword"
+              type="button"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+              @click="feedKeyword = ''"
+            >
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Active sender filter chip -->
+          <button
+            v-if="feedSender"
+            type="button"
+            class="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/50 px-2.5 py-1 text-[11.5px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900/70"
+            @click="clearFeedSender"
+          >
+            <span>撤回人筛选中</span>
+            <span>✕</span>
+          </button>
+        </div>
+
+        <!-- Active Filter Hint / Sub-bar -->
+        <div
+          v-if="feedUsername || feedSender"
+          class="flex items-center justify-between gap-2 border-b border-gray-100 dark:border-gray-800/80 bg-amber-50/50 dark:bg-amber-950/20 px-4 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200"
+        >
+          <span>
+            当前仅查看筛选后的 {{ feedTotal }} 条撤回记录
+          </span>
+          <button type="button" class="font-medium underline hover:opacity-80" @click="resetFeedFilters">
+            清除筛选，看全部会话
+          </button>
+        </div>
+
+        <!-- Feed List -->
+        <div class="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 scrollbar-custom">
+          <div v-if="feedLoading && !feedItems.length" class="flex flex-col items-center justify-center py-16 text-gray-400">
+            <svg class="h-6 w-6 animate-spin text-[#07C160] mb-2" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="10" stroke-opacity="0.25" />
+              <path d="M12 2a10 10 0 0 1 10 10" />
+            </svg>
+            <div class="text-[13px]">正在扫描各聊天库中的撤回消息（首次扫描约 1–3 秒，随后自动缓存）…</div>
+          </div>
+
+          <ErrorNotice v-else-if="feedError" :message="feedError" />
+
+          <div v-else-if="!feedItems.length" class="flex flex-col items-center justify-center py-16 text-center space-y-2.5">
+            <div class="text-[14px] font-medium text-gray-600 dark:text-gray-300">
+              {{ feedMode === 'intercepted' ? '暂无已拦截的撤回原消息' : '暂无符合条件的撤回记录' }}
+            </div>
+            <div class="text-[12px] text-gray-400 dark:text-gray-500 max-w-md">
+              <template v-if="installedCount === 0">
+                你还没有为会话安装防撤回触发器，请先切到右上角「触发器管理」一键安装。
+              </template>
+              <template v-else-if="feedMode === 'intercepted' && feedNoticeOnlyTotal > 0">
+                你可以切换到「全部撤回」查看装防撤回前的 {{ feedNoticeOnlyTotal }} 条历史撤回提示。
+              </template>
+              <template v-else>
+                当好友或群成员撤回消息时，防撤回触发器会自动保留原文并按最新时间展示在这里。
+              </template>
+            </div>
+            <div class="flex items-center gap-2 pt-1">
+              <button
+                v-if="installedCount === 0"
+                type="button"
+                class="rounded-lg bg-blue-600 px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-blue-700"
+                @click="switchTab('triggers')"
+              >
+                去安装防撤回触发器
+              </button>
+              <button
+                v-if="feedMode === 'intercepted' && feedNoticeOnlyTotal > 0"
+                type="button"
+                class="rounded-lg border border-gray-200 dark:border-gray-700 px-3.5 py-1.5 text-[12px] font-medium text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800"
+                @click="setFeedMode('all')"
+              >
+                查看全部撤回 ({{ feedAllTotal }})
+              </button>
+            </div>
+          </div>
+
+          <template v-else>
+            <RevokeMessageCard
+              v-for="item in feedItems"
+              :key="item.id"
+              :item="item"
+              :privacy-mode="privacyMode"
+              @locate="locateInChat"
+              @filter-session="filterBySession"
+              @filter-sender="filterBySender"
+              @preview-image="previewImageUrl = $event"
+            />
+
+            <button
+              v-if="feedHasMore"
+              type="button"
+              class="w-full rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-[#1b1e22] py-2.5 text-[13px] font-medium text-gray-600 dark:text-gray-300 hover:border-[#07C160] hover:text-[#07C160] disabled:opacity-50 transition-colors"
+              :disabled="feedLoading"
+              @click="loadFeed({ append: true })"
+            >
+              {{ feedLoading ? '加载中…' : `加载更多（已显示 ${feedItems.length} / ${feedTotal} 条）` }}
+            </button>
+          </template>
+        </div>
+      </section>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: 触发器管理（完整保留原有功能）                                  -->
+    <!-- =================================================================== -->
+    <div v-else class="flex-1 min-h-0 flex flex-col px-6 pb-6 gap-3 overflow-hidden">
       <!-- Top Card: Status -->
       <section class="flex-shrink-0 rounded-xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1b1e22] p-4 shadow-sm">
         <div class="flex items-center justify-between gap-4">
@@ -292,6 +577,26 @@
       </section>
     </div>
 
+    <!-- Image Preview Lightbox -->
+    <Teleport to="body">
+      <div
+        v-if="previewImageUrl"
+        class="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-6"
+        @click.self="previewImageUrl = ''"
+      >
+        <div class="relative max-h-[90vh] max-w-[90vw]">
+          <img :src="previewImageUrl" alt="撤回图片大图" class="max-h-[86vh] max-w-[88vw] rounded-lg object-contain shadow-2xl" />
+          <button
+            type="button"
+            class="absolute -top-3 -right-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
+            @click="previewImageUrl = ''"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    </Teleport>
+
     <!-- Floating Toast Notification -->
     <Transition name="toast">
       <div
@@ -317,17 +622,53 @@
 
 <script setup>
 import { storeToRefs } from 'pinia'
+import RevokeMessageCard from '~/components/antirecall/RevokeMessageCard.vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 
 useHead({ title: '防撤回 - 微信数据分析助手' })
 
+const route = useRoute()
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
 const { selectedAccount } = storeToRefs(chatAccounts)
 const privacyStore = usePrivacyStore()
 const { privacyMode } = storeToRefs(privacyStore)
 
+const chatLocateTarget = useState('chat-locate-target', () => null)
+
+const activeTab = ref(route.query?.tab === 'triggers' ? 'triggers' : 'overview')
+const userSwitchedTab = ref(Boolean(route.query?.tab))
+
+// --- Feed (Tab 1) state ---
+const feedItems = ref([])
+const feedSessions = ref([])
+const feedTotal = ref(0)
+const feedInterceptedTotal = ref(0)
+const feedNoticeOnlyTotal = ref(0)
+const feedAllTotal = computed(() => feedInterceptedTotal.value + feedNoticeOnlyTotal.value)
+const feedTodayIntercepted = ref(0)
+const feedWeekIntercepted = ref(0)
+const feedSessionCount = ref(0)
+const feedHasMore = ref(false)
+const feedLoading = ref(false)
+const feedError = ref('')
+const feedSessionType = ref('all') // all | single | group
+const feedUsername = ref(String(route.query?.username || '').trim())
+const feedMode = ref('intercepted') // intercepted | all
+const feedSender = ref('')
+const feedKeyword = ref('')
+const previewImageUrl = ref('')
+let feedRequestSeq = 0
+let feedKeywordTimer = null
+
+const scopeTabs = [
+  { id: 'all', label: '全部会话' },
+  { id: 'single', label: '仅单聊' },
+  { id: 'group', label: '仅群聊' },
+]
+
+// --- Triggers (Tab 2) state ---
 const sessions = ref([])
 const totalCount = ref(0)
 const installedCount = ref(0)
@@ -376,13 +717,131 @@ const filteredSessions = computed(() => {
   })
 })
 
-const installedSessionIds = computed(() => {
-  return sessions.value.filter(s => s.installed).map(s => s.username)
-})
+const installedSessionIds = computed(() => sessions.value.filter(s => s.installed).map(s => s.username))
+const uninstalledSessionIds = computed(() => sessions.value.filter(s => !s.installed).map(s => s.username))
 
-const uninstalledSessionIds = computed(() => {
-  return sessions.value.filter(s => !s.installed).map(s => s.username)
-})
+const switchTab = (tab) => {
+  userSwitchedTab.value = true
+  activeTab.value = tab
+  if (tab === 'overview' && !feedItems.value.length && !feedLoading.value) {
+    void loadFeed()
+  }
+}
+
+const loadFeed = async ({ append = false, refresh = false, manualToast = false } = {}) => {
+  if (!selectedAccount.value) {
+    feedItems.value = []
+    feedTotal.value = 0
+    feedInterceptedTotal.value = 0
+    feedNoticeOnlyTotal.value = 0
+    feedTodayIntercepted.value = 0
+    feedWeekIntercepted.value = 0
+    feedSessionCount.value = 0
+    feedSessions.value = []
+    feedHasMore.value = false
+    return
+  }
+
+  const rid = ++feedRequestSeq
+  feedLoading.value = true
+  feedError.value = ''
+  try {
+    const resp = await api.getAntiRevokeMessages({
+      account: selectedAccount.value,
+      username: feedUsername.value,
+      session_type: feedSessionType.value,
+      mode: feedMode.value,
+      sender: feedSender.value,
+      q: feedKeyword.value.trim(),
+      limit: 50,
+      offset: append ? feedItems.value.length : 0,
+      refresh
+    })
+    if (rid !== feedRequestSeq) return
+    const list = Array.isArray(resp?.items) ? resp.items : []
+    feedItems.value = append ? [...feedItems.value, ...list] : list
+    feedTotal.value = Number(resp?.total || 0)
+    feedInterceptedTotal.value = Number(resp?.interceptedTotal || 0)
+    feedNoticeOnlyTotal.value = Number(resp?.noticeOnlyTotal || 0)
+    feedTodayIntercepted.value = Number(resp?.todayIntercepted || 0)
+    feedWeekIntercepted.value = Number(resp?.weekIntercepted || 0)
+    feedSessionCount.value = Number(resp?.sessionCount || 0)
+    feedHasMore.value = !!resp?.hasMore
+    if (Array.isArray(resp?.sessions)) {
+      feedSessions.value = resp.sessions
+    }
+    if (manualToast) {
+      showToast(`已刷新撤回消息总览（已拦截 ${feedInterceptedTotal.value} 条）`)
+    }
+  } catch (err) {
+    if (rid === feedRequestSeq) {
+      feedError.value = err?.message || '读取撤回消息总览失败'
+    }
+  } finally {
+    if (rid === feedRequestSeq) feedLoading.value = false
+  }
+}
+
+const setFeedSessionType = (stype) => {
+  if (feedSessionType.value === stype) return
+  feedSessionType.value = stype
+  feedUsername.value = ''
+  feedSender.value = ''
+  void loadFeed()
+}
+
+const setFeedMode = (nextMode) => {
+  if (feedMode.value === nextMode) return
+  feedMode.value = nextMode
+  void loadFeed()
+}
+
+const onFeedSessionChange = () => {
+  feedSender.value = ''
+  void loadFeed()
+}
+
+const filterBySession = (username) => {
+  const u = String(username || '').trim()
+  if (!u) return
+  feedUsername.value = u
+  feedSender.value = ''
+  void loadFeed()
+}
+
+const filterBySender = (senderKey) => {
+  const s = String(senderKey || '').trim()
+  if (!s) return
+  feedSender.value = feedSender.value === s ? '' : s
+  void loadFeed()
+}
+
+const clearFeedSender = () => {
+  feedSender.value = ''
+  void loadFeed()
+}
+
+const resetFeedFilters = () => {
+  feedSessionType.value = 'all'
+  feedUsername.value = ''
+  feedSender.value = ''
+  feedKeyword.value = ''
+  void loadFeed()
+}
+
+const locateInChat = async (item) => {
+  const uname = String(item?.sessionUsername || '').trim()
+  const anchorId = String(item?.anchorId || '').trim()
+  if (!uname) return
+  chatLocateTarget.value = {
+    account: selectedAccount.value,
+    username: uname,
+    anchorId,
+    label: '防撤回定位',
+    seq: Date.now()
+  }
+  await navigateTo(`/chat/${encodeURIComponent(uname)}`)
+}
 
 const refreshData = async (manual = false) => {
   if (!selectedAccount.value) {
@@ -408,6 +867,11 @@ const refreshData = async (manual = false) => {
       installedCount.value = Number(sessionsRes.installedCount || sessions.value.filter(s => s.installed).length)
       requiresWechatQuit.value = Boolean(sessionsRes.requiresWechatQuit)
       wechatRunning.value = Boolean(sessionsRes.wechatRunning)
+
+      // If no triggers installed yet and user didn't explicitly pick a tab, guide to triggers tab
+      if (!userSwitchedTab.value && installedCount.value === 0 && feedInterceptedTotal.value === 0) {
+        activeTab.value = 'triggers'
+      }
     }
 
     if (configRes && typeof configRes.antiRevokeAutoApplyNewGroups === 'boolean') {
@@ -535,13 +999,21 @@ const toggleAutoApply = async () => {
   }
 }
 
+watch(feedKeyword, () => {
+  if (feedKeywordTimer) clearTimeout(feedKeywordTimer)
+  feedKeywordTimer = setTimeout(() => { void loadFeed() }, 250)
+})
+
 watch(selectedAccount, () => {
-  void refreshData()
+  feedUsername.value = ''
+  feedSender.value = ''
+  void Promise.all([refreshData(), loadFeed()])
 })
 
 onMounted(async () => {
+  privacyStore.init()
   await chatAccounts.ensureLoaded()
-  await refreshData()
+  await Promise.all([refreshData(), loadFeed()])
 })
 </script>
 

@@ -1036,6 +1036,31 @@ export const useApi = () => {
     })
   }
 
+  const getAntiRevokeMessages = async (params = {}) => {
+    const account = String(params?.account || '').trim()
+    if (!account) throw new Error('Missing account')
+    const query = new URLSearchParams()
+    query.set('account', account)
+    if (params.username) query.set('username', String(params.username))
+    if (params.session_type) query.set('session_type', String(params.session_type))
+    if (params.mode) query.set('mode', String(params.mode))
+    if (params.sender) query.set('sender', String(params.sender))
+    if (params.q) query.set('q', String(params.q))
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
+    if (params.refresh) query.set('refresh', 'true')
+    return await request(`/anti_revoke/messages?${query.toString()}`)
+  }
+
+  const getAntiRevokeSessionCount = async (account, username) => {
+    if (!account || !username) return { success: true, interceptedCount: 0, totalCount: 0 }
+    const query = new URLSearchParams({
+      account: String(account),
+      username: String(username)
+    })
+    return await request(`/anti_revoke/session_count?${query.toString()}`)
+  }
+
   // 联系人
   const listChatContacts = async (params = {}) => {
     const query = new URLSearchParams()
@@ -1932,6 +1957,8 @@ export const useApi = () => {
     uninstallAntiRevokeTriggers,
     getAntiRevokeConfig,
     setAntiRevokeConfig,
+    getAntiRevokeMessages,
+    getAntiRevokeSessionCount,
     listGeneralSearchRecords,
     listFavorites,
     exportRecords,

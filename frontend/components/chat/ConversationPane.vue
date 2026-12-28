@@ -119,6 +119,28 @@
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M7 14h2m3 0h2m3 0h2M7 18h2m3 0h2" />
             </svg>
           </button>
+          <button
+            v-if="typeof toggleRevokeSidebar === 'function'"
+            type="button"
+            class="header-btn-icon relative"
+            :class="{ 'header-btn-icon-active': revokeSidebarOpen }"
+            :disabled="!selectedContact"
+            :aria-pressed="revokeSidebarOpen"
+            aria-label="本会话撤回消息"
+            :title="revokeSessionInterceptedCount > 0 ? `查看本会话撤回消息（已拦截 ${revokeSessionInterceptedCount} 条）` : '查看本会话撤回消息'"
+            @click="toggleRevokeSidebar"
+          >
+            <svg class="w-4 h-4" :class="revokeSessionInterceptedCount > 0 ? 'text-amber-600 dark:text-amber-400' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="m9 12 2 2 4-4" />
+            </svg>
+            <span
+              v-if="revokeSessionInterceptedCount > 0"
+              class="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 text-white text-[9.5px] font-semibold leading-[15px] text-center tabular-nums shadow-xs"
+            >
+              {{ revokeSessionInterceptedCount > 99 ? '99+' : revokeSessionInterceptedCount }}
+            </span>
+          </button>
           <select
             v-model="messageTypeFilter"
             class="message-filter-select"

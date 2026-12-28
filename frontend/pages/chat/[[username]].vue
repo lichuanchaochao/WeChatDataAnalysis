@@ -18,6 +18,16 @@
       :privacy-mode="privacyMode"
       :state="chatState"
     />
+    <RevokeMessagesSidebar
+      v-if="revokeSidebarOpen && selectedContact"
+      :key="`revoke:${selectedAccount}:${selectedContact.username}`"
+      :account="selectedAccount"
+      :username="selectedContact.username"
+      :is-group="!!selectedContact.isGroup"
+      :privacy-mode="privacyMode"
+      :state="chatState"
+      @close="revokeSidebarOpen = false"
+    />
     <ChatAgentPanel v-if="aiSidebarOpen" :account="selectedAccount" :contact="selectedContact" :contacts="contacts" :focus-task-id="aiFocusTaskId" :locate-source="locateAiSource" :prepare-source="prepareAiSource" :profile-state="chatState" @close="aiSidebarOpen = false" />
     <AiReplyDraftDrawer :open="replyDraftOpen" :account="selectedAccount" :contact="selectedContact" @close="replyDraftOpen = false" @insert-draft="handleInsertDraft" />
     <ChatOverlays :state="chatState" />
@@ -37,6 +47,7 @@ import { storeToRefs } from 'pinia'
 import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
+import RevokeMessagesSidebar from '~/components/chat/RevokeMessagesSidebar.vue'
 import ChatAgentPanel from '~/components/chat/ChatAgentPanel.vue'
 import AiReplyDraftDrawer from '~/components/chat/AiReplyDraftDrawer.vue'
 import UnifiedSearchDialog from '~/components/chat/UnifiedSearchDialog.vue'
@@ -1266,6 +1277,42 @@ watch(
 
 const aiSidebarOpen = ref(false)
 const groupMembersSidebarOpen = ref(false)
+const revokeSidebarOpen = ref(false)
+const revokeSessionInterceptedCount = ref(0)
+let revokeCountSeq = 0
+
+const refreshRevokeSessionCount = async () => {
+  const acc = String(selectedAccount.value || '').trim()
+  const u = String(selectedContact.value?.username || '').trim()
+  if (!acc || !u) {
+    revokeSessionInterceptedCount.value = 0
+    return
+  }
+  const seq = ++revokeCountSeq
+  try {
+    const res = await api.getAntiRevokeSessionCount(acc, u)
+    if (seq !== revokeCountSeq) return
+    revokeSessionInterceptedCount.value = Number(res?.interceptedCount || 0)
+  } catch {
+    if (seq === revokeCountSeq) revokeSessionInterceptedCount.value = 0
+  }
+}
+
+const toggleRevokeSidebar = () => {
+  if (revokeSidebarOpen.value) {
+    revokeSidebarOpen.value = false
+    return
+  }
+  if (!selectedContact.value) return
+  aiSidebarOpen.value = false
+  groupMembersSidebarOpen.value = false
+  closeVoiceSidebar()
+  messageState.closeResourceSidebar()
+  searchState.closeMessageSearch('revoke')
+  searchState.closeTimeSidebar()
+  revokeSidebarOpen.value = true
+}
+
 const toggleGroupMembersSidebar = () => {
   if (groupMembersSidebarOpen.value) {
     groupMembersSidebarOpen.value = false
@@ -1273,6 +1320,7 @@ const toggleGroupMembersSidebar = () => {
   }
   if (!selectedContact.value?.isGroup) return
   aiSidebarOpen.value = false
+  revokeSidebarOpen.value = false
   closeVoiceSidebar()
   messageState.closeResourceSidebar()
   searchState.closeMessageSearch('group-members')
@@ -1281,7 +1329,9 @@ const toggleGroupMembersSidebar = () => {
 }
 watch([selectedAccount, () => selectedContact.value?.username], () => {
   groupMembersSidebarOpen.value = false
-})
+  revokeSidebarOpen.value = false
+  void refreshRevokeSessionCount()
+}, { immediate: true })
 watch([
   aiSidebarOpen,
   voiceSidebarOpen,
@@ -1289,7 +1339,10 @@ watch([
   searchState.messageSearchOpen,
   searchState.timeSidebarOpen
 ], (opened) => {
-  if (opened.some(Boolean)) groupMembersSidebarOpen.value = false
+  if (opened.some(Boolean)) {
+    groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
+  }
 })
 const aiFocusTaskId = ref('')
 watch(selectedAccount, () => { aiFocusTaskId.value = '' })
@@ -1340,6 +1393,34 @@ const consumeAiNavigation = async () => {
 watch(aiNavigation, () => { void consumeAiNavigation() })
 onMounted(() => { void consumeAiNavigation() })
 
+const chatLocateTarget = useState('chat-locate-target', () => null)
+const consumeChatLocateNavigation = async () => {
+  const target = chatLocateTarget.value
+  if (!target || !target.username || !target.anchorId) return
+  try {
+    await chatAccounts.ensureLoaded()
+    if (target.account && target.account !== selectedAccount.value) {
+      chatAccounts.setSelectedAccount(target.account)
+    }
+    await nextTick()
+    for (let i = 0; i < 100 && (accountBootstrapInProgress || accountChangeInProgress || isLoadingContacts.value); i++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    if (chatLocateTarget.value !== target) return
+    await searchState.locateByAnchorId({
+      targetUsername: target.username,
+      anchorId: target.anchorId,
+      kind: 'revoke',
+      label: target.label || '防撤回定位'
+    })
+  } catch {}
+  finally {
+    if (chatLocateTarget.value === target) chatLocateTarget.value = null
+  }
+}
+watch(chatLocateTarget, () => { void consumeChatLocateNavigation() })
+onMounted(() => { void consumeChatLocateNavigation() })
+
 const composerInsertSignal = ref(null)
 const handleInsertDraft = (text) => {
   composerInsertSignal.value = { text: String(text || ''), seq: Date.now() }
@@ -1348,6 +1429,9 @@ const handleInsertDraft = (text) => {
 const chatState = {
   groupMembersSidebarOpen,
   toggleGroupMembersSidebar,
+  revokeSidebarOpen,
+  toggleRevokeSidebar,
+  revokeSessionInterceptedCount,
   aiSidebarOpen,
   toggleAiSidebar,
   replyDraftOpen,

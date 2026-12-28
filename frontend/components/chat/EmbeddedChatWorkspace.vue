@@ -16,6 +16,16 @@
       :privacy-mode="privacyMode"
       :state="chatState"
     />
+    <RevokeMessagesSidebar
+      v-if="revokeSidebarOpen && selectedContact"
+      :key="`revoke:${selectedAccount}:${selectedContact.username}`"
+      :account="selectedAccount"
+      :username="selectedContact.username"
+      :is-group="!!selectedContact.isGroup"
+      :privacy-mode="privacyMode"
+      :state="chatState"
+      @close="revokeSidebarOpen = false"
+    />
     <ChatAgentPanel
       v-if="aiSidebarOpen"
       :account="selectedAccount"
@@ -46,6 +56,7 @@ import ConversationPane from '~/components/chat/ConversationPane.vue'
 import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
+import RevokeMessagesSidebar from '~/components/chat/RevokeMessagesSidebar.vue'
 import ChatAgentPanel from '~/components/chat/ChatAgentPanel.vue'
 import AiReplyDraftDrawer from '~/components/chat/AiReplyDraftDrawer.vue'
 import ChatOverlays from '~/components/chat/ChatOverlays.vue'
@@ -377,6 +388,7 @@ const toggleAiSidebar = () => {
   if (aiSidebarOpen.value) {
     replyDraftOpen.value = false
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
     closeVoiceSidebar()
     messageState.closeResourceSidebar()
     searchState.closeMessageSearch('ai')
@@ -389,11 +401,47 @@ const toggleReplyDraft = () => {
   if (replyDraftOpen.value) {
     aiSidebarOpen.value = false
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
     closeVoiceSidebar()
     messageState.closeResourceSidebar()
     searchState.closeMessageSearch('draft')
     searchState.closeTimeSidebar()
   }
+}
+
+const revokeSidebarOpen = ref(false)
+const revokeSessionInterceptedCount = ref(0)
+let revokeCountSeq = 0
+
+const refreshRevokeSessionCount = async (acc, uname) => {
+  if (!acc || !uname) {
+    revokeSessionInterceptedCount.value = 0
+    return
+  }
+  const seq = ++revokeCountSeq
+  try {
+    const res = await api.getAntiRevokeSessionCount(acc, uname)
+    if (seq !== revokeCountSeq) return
+    revokeSessionInterceptedCount.value = Number(res?.interceptedCount || 0)
+  } catch {
+    if (seq === revokeCountSeq) revokeSessionInterceptedCount.value = 0
+  }
+}
+
+const toggleRevokeSidebar = () => {
+  if (revokeSidebarOpen.value) {
+    revokeSidebarOpen.value = false
+    return
+  }
+  if (!selectedContact.value) return
+  aiSidebarOpen.value = false
+  replyDraftOpen.value = false
+  groupMembersSidebarOpen.value = false
+  closeVoiceSidebar()
+  messageState.closeResourceSidebar()
+  searchState.closeMessageSearch('revoke')
+  searchState.closeTimeSidebar()
+  revokeSidebarOpen.value = true
 }
 
 const toggleGroupMembersSidebar = () => {
@@ -404,6 +452,7 @@ const toggleGroupMembersSidebar = () => {
   if (!selectedContact.value?.isGroup) return
   aiSidebarOpen.value = false
   replyDraftOpen.value = false
+  revokeSidebarOpen.value = false
   closeVoiceSidebar()
   messageState.closeResourceSidebar()
   searchState.closeMessageSearch('group-members')
@@ -416,6 +465,7 @@ const toggleChatResourceSidebar = () => {
     aiSidebarOpen.value = false
     replyDraftOpen.value = false
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
     closeVoiceSidebar()
     searchState.closeMessageSearch('resource')
     searchState.closeTimeSidebar()
@@ -428,6 +478,7 @@ const toggleChatMessageSearch = () => {
     aiSidebarOpen.value = false
     replyDraftOpen.value = false
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
     closeVoiceSidebar()
     messageState.closeResourceSidebar()
     searchState.closeTimeSidebar()
@@ -439,6 +490,7 @@ const openChatMessageSearch = () => {
   aiSidebarOpen.value = false
   replyDraftOpen.value = false
   groupMembersSidebarOpen.value = false
+  revokeSidebarOpen.value = false
   closeVoiceSidebar()
   messageState.closeResourceSidebar()
   searchState.closeTimeSidebar()
@@ -450,6 +502,7 @@ const toggleChatTimeSidebar = () => {
     aiSidebarOpen.value = false
     replyDraftOpen.value = false
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
     closeVoiceSidebar()
     messageState.closeResourceSidebar()
     searchState.closeMessageSearch('time')
@@ -471,6 +524,9 @@ const chatState = {
   hidePersonaButton,
   groupMembersSidebarOpen,
   toggleGroupMembersSidebar,
+  revokeSidebarOpen,
+  toggleRevokeSidebar,
+  revokeSessionInterceptedCount,
   aiSidebarOpen,
   toggleAiSidebar,
   replyDraftOpen,
@@ -546,6 +602,8 @@ watch(
     if (!contact) return
     // Reset sidebars when switching target conversation
     groupMembersSidebarOpen.value = false
+    revokeSidebarOpen.value = false
+    void refreshRevokeSessionCount(cleanAcc, cleanUname)
     const isSame = selectedContact.value?.username === cleanUname && (allMessages.value?.[cleanUname]?.length > 0)
     selectedContact.value = contact
     contacts.value = [contact]

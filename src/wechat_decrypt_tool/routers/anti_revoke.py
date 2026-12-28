@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from ..anti_revoke_feed import (
+    get_anti_revoke_messages,
+    get_anti_revoke_session_count,
+)
 from ..anti_revoke_service import (
     get_anti_revoke_config,
     get_anti_revoke_sessions,
@@ -78,4 +82,50 @@ async def api_set_anti_revoke_config(req: AntiRevokeConfigRequest):
         return set_anti_revoke_config(req.account, req.auto_apply)
     except Exception as exc:
         logger.exception(f"Failed to set anti-revoke config for {req.account}: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/messages")
+async def api_get_anti_revoke_messages(
+    request: Request,
+    account: str = Query(..., description="Account identifier"),
+    username: str = Query("", description="Optional single conversation username"),
+    session_type: str = Query("all", description="all | single | group"),
+    mode: str = Query("intercepted", description="intercepted | all | notice_only"),
+    sender: str = Query("", description="Optional sender filter (username or display name)"),
+    q: str = Query("", description="Optional keyword filter"),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    refresh: bool = Query(False, description="Force bypass cache and rescan"),
+):
+    """List intercepted and historical revoked messages, ordered newest-first."""
+    try:
+        base_url = str(request.base_url).rstrip("/")
+        return get_anti_revoke_messages(
+            account,
+            username=username,
+            session_type=session_type,
+            mode=mode,
+            sender=sender,
+            q=q,
+            limit=limit,
+            offset=offset,
+            refresh=refresh,
+            base_url=base_url,
+        )
+    except Exception as exc:
+        logger.exception(f"Failed to get anti-revoke messages for {account}: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.get("/session_count")
+async def api_get_anti_revoke_session_count(
+    account: str = Query(..., description="Account identifier"),
+    username: str = Query(..., description="Conversation username"),
+):
+    """Return lightweight intercepted/total revoke counts for a single conversation."""
+    try:
+        return get_anti_revoke_session_count(account, username)
+    except Exception as exc:
+        logger.exception(f"Failed to get anti-revoke session count for {account}/{username}: {exc}")
         raise HTTPException(status_code=500, detail=str(exc))
