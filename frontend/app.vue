@@ -6,9 +6,14 @@
       <DesktopTitleBar v-if="showDesktopTitleBar" />
       <DataSourceFallbackBanner v-if="route.path !== '/agreement'" :status="selectedDataSourceStatus" />
       <div :class="contentClass">
-        <NuxtPage />
+        <NuxtPage :keepalive="{ include: KEEP_ALIVE_PAGES, max: 6 }" />
       </div>
     </div>
+
+    <GlobalQuickJumpModal
+      :open="quickJumpOpen"
+      @close="quickJumpOpen = false"
+    />
 
     <SettingsDialog
       :open="settingsDialogOpen"
@@ -75,6 +80,31 @@ import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 
 const route = useRoute()
+const KEEP_ALIVE_PAGES = [
+  'ChatPage',
+  'CrmPage',
+  'AutomationPage',
+  'ContactsPage',
+  'AntiRecallPage',
+  'SnsPage',
+  'FavoritesPage',
+  'FilesPage',
+]
+const quickJumpOpen = ref(false)
+const onGlobalQuickJumpKeydown = (e) => {
+  if (!e) return
+  const key = String(e.key || '').toLowerCase()
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'k') {
+    e.preventDefault()
+    quickJumpOpen.value = !quickJumpOpen.value
+  }
+}
+onMounted(() => {
+  if (process.client) window.addEventListener('keydown', onGlobalQuickJumpKeydown)
+})
+onBeforeUnmount(() => {
+  if (process.client) window.removeEventListener('keydown', onGlobalQuickJumpKeydown)
+})
 const desktopUpdate = useDesktopUpdate()
 const {
   open: settingsDialogOpen,

@@ -72,16 +72,24 @@
           'sidebar-rail-action--drop-after': dragOverNavId === item.id && dragOverPosition === 'after',
         }"
         :title="item.title"
-        @click="item.onClick"
+        @click="handleNavClick(item)"
+        @pointerenter="prefetchNavRoute(item.id)"
         @dragstart="onNavDragStart(item.id, $event)"
         @dragover.prevent="onNavDragOver(item.id, $event)"
         @drop.prevent="onNavDrop(item.id)"
         @dragend="onNavDragEnd"
       >
-        <div class="sidebar-rail-plate w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
+        <div class="sidebar-rail-plate relative w-[var(--sidebar-rail-btn)] h-[var(--sidebar-rail-btn)] rounded-md flex items-center justify-center transition-colors bg-transparent">
+          <span
+            v-if="item.id === 'antirecall' && antiRecallUnreadCount > 0"
+            class="pointer-events-none absolute -top-0.5 -right-0.5 z-10 min-w-[16px] h-[16px] px-1 rounded-full bg-amber-500 text-white text-[9.5px] font-bold leading-[16px] text-center tabular-nums shadow-xs"
+            :title="`新拦截 ${antiRecallUnreadCount} 条撤回消息`"
+          >
+            {{ antiRecallUnreadCount > 99 ? '99+' : antiRecallUnreadCount }}
+          </span>
           <div
             class="sidebar-rail-icon"
-            :class="[item.iconClass || 'w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]', { 'sidebar-rail-icon-active': item.isActive() }]"
+            :class="[item.iconClass || 'w-[var(--sidebar-rail-icon)] h-[var(--sidebar-rail-icon)]', { 'sidebar-rail-icon-active': isNavItemActive(item) }]"
           >
             <svg v-if="item.id === 'chat'" class="w-full h-full" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 19.8C17.52 19.8 22 15.99 22 11.3C22 6.6 17.52 2.8 12 2.8C6.48 2.8 2 6.6 2 11.3C2 13.29 2.8 15.12 4.15 16.57C4.6 17.05 4.82 17.29 4.92 17.44C5.14 17.79 5.21 17.99 5.23 18.4C5.24 18.59 5.22 18.81 5.16 19.26C5.1 19.75 5.07 19.99 5.13 20.16C5.23 20.49 5.53 20.71 5.87 20.72C6.04 20.72 6.27 20.63 6.72 20.43L8.07 19.86C8.43 19.71 8.61 19.63 8.77 19.59C8.95 19.55 9.04 19.54 9.22 19.54C9.39 19.53 9.64 19.57 10.14 19.65C10.74 19.75 11.37 19.8 12 19.8Z" />
@@ -488,7 +496,7 @@ const themeToggleTitle = computed(() => {
 })
 
 const { open: settingsDialogOpen, openDialog: openSettingsDialog } = useSettingsDialog()
-const { getChatAccountInfo, deleteChatAccount } = useApi()
+const { getChatAccountInfo, deleteChatAccount, getAntiRevokeUnreadBadge } = useApi()
 
 const showGlobalExportEntry = true
 const accountDialogOpen = ref(false)
@@ -1115,6 +1123,112 @@ const onNavDragEnd = () => {
   dragOverNavId.value = ''
   moreDragOver.value = false
 }
+
+const optimisticNavId = ref('')
+const isNavItemActive = (item) => {
+  if (!item) return false
+  if (optimisticNavId.value) return optimisticNavId.value === item.id
+  return Boolean(item.isActive?.())
+}
+const NAV_PREFETCH_ROUTES = {
+  chat: '/chat',
+  sns: '/sns',
+  favorites: '/favorites',
+  files: '/files',
+  contacts: '/contacts',
+  biz: '/biz',
+  'mini-programs': '/mini-programs',
+  finder: '/finder',
+  payments: '/payments',
+  wrapped: '/wrapped',
+  antirecall: '/antirecall',
+  crm: '/crm',
+  automation: '/automation',
+  trash: '/trash',
+}
+const prefetchedRoutes = new Set()
+const prefetchNavRoute = (id) => {
+  const path = NAV_PREFETCH_ROUTES[id]
+  if (!path || prefetchedRoutes.has(path)) return
+  prefetchedRoutes.add(path)
+  try {
+    void preloadRouteComponents(path)
+  } catch {}
+}
+const handleNavClick = async (item) => {
+  if (!item) return
+  if (item.id && item.id !== 'export') {
+    optimisticNavId.value = item.id
+  }
+  try {
+    await item.onClick?.()
+  } finally {
+    if (optimisticNavId.value === item.id) {
+      setTimeout(() => {
+        if (optimisticNavId.value === item.id) optimisticNavId.value = ''
+      }, 120)
+    }
+  }
+}
+watch(() => route.path, () => {
+  optimisticNavId.value = ''
+})
+
+// 防撤回新拦截未读角标 + 后台预热
+const antiRecallUnreadCount = useState('antirecall-unread-count', () => 0)
+const ANTIRECALL_SEEN_PREFIX = 'wda_antirecall_seen_ts:'
+let antiRecallBadgeTimer = null
+let antiRecallWarmupTimer = null
+
+const pollAntiRecallUnreadBadge = async () => {
+  if (!process.client) return
+  if (document.visibilityState === 'hidden') return
+  const acc = String(selectedAccount.value || '').trim()
+  if (!acc) {
+    antiRecallUnreadCount.value = 0
+    return
+  }
+  if (route.path?.startsWith('/antirecall')) {
+    antiRecallUnreadCount.value = 0
+    return
+  }
+  let seenTs = 0
+  try {
+    seenTs = Number(window.localStorage.getItem(`${ANTIRECALL_SEEN_PREFIX}${acc}`) || 0)
+  } catch {}
+  try {
+    const res = await getAntiRevokeUnreadBadge(acc, seenTs, true)
+    if (!res?.warmed) {
+      // Backend started non-blocking background warmup; re-check once in 6s
+      if (antiRecallWarmupTimer) clearTimeout(antiRecallWarmupTimer)
+      antiRecallWarmupTimer = setTimeout(() => { void pollAntiRecallUnreadBadge() }, 6000)
+      return
+    }
+    const latestTs = Number(res?.latestRevokeTime || 0)
+    if (!seenTs && latestTs > 0) {
+      // First visit baseline: establish seen_ts at current latest so historical revokes don't spam unread badge
+      try { window.localStorage.setItem(`${ANTIRECALL_SEEN_PREFIX}${acc}`, String(latestTs)) } catch {}
+      antiRecallUnreadCount.value = 0
+      return
+    }
+    antiRecallUnreadCount.value = Number(res?.unreadCount || 0)
+  } catch {}
+}
+
+watch(selectedAccount, () => {
+  antiRecallUnreadCount.value = 0
+  if (antiRecallWarmupTimer) clearTimeout(antiRecallWarmupTimer)
+  antiRecallWarmupTimer = setTimeout(() => { void pollAntiRecallUnreadBadge() }, 3000)
+})
+onMounted(() => {
+  if (!process.client) return
+  antiRecallWarmupTimer = setTimeout(() => { void pollAntiRecallUnreadBadge() }, 3500)
+  antiRecallBadgeTimer = setInterval(() => { void pollAntiRecallUnreadBadge() }, 45000)
+})
+onUnmounted(() => {
+  if (antiRecallWarmupTimer) clearTimeout(antiRecallWarmupTimer)
+  if (antiRecallBadgeTimer) clearInterval(antiRecallBadgeTimer)
+})
 
 const moreMenuOpen = ref(false)
 const primaryNavItems = computed(() => orderedNavItems.value.filter((item) => !moreNavIds.value.includes(item.id)))

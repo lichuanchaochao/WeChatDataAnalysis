@@ -312,3 +312,47 @@ def test_dropdown_aborts_if_foreground_lost_to_other_process(monkeypatch: pytest
     assert res["clicked"] is False
     assert res["reason"] == "foreground_lost_during_search"
     assert clicked == []
+
+
+def test_cross_chat_auto_recovers_by_clicking_chat_tab_when_search_initially_missed(monkeypatch: pytest.MonkeyPatch) -> None:
+    box = {"hwnd": 0}
+    events = _install_common_mocks(monkeypatch, box)
+    main_win = ws.WeixinWindow(pid=99, hwnd=2222, visible=True, class_name="Qt51514QWindowIcon", title="微信", left=0, top=0, width=3840, height=2160)
+    monkeypatch.setattr(ws, "list_weixin_standalone_chat_windows", lambda bound_pid=0: [])
+    monkeypatch.setattr(ws, "pick_target_window", lambda *_a, **_kw: main_win)
+    monkeypatch.setattr(ws, "get_window_dpi_scale", lambda _hwnd=0: 2.0)
+
+    # First pre-check (same_chat_fast_path) fails (e.g. WeChat was on Video Channels),
+    # then after Chat tab click + dropdown click, title check succeeds!
+    title_calls = {"n": 0}
+
+    def _title_check(_rect, expect, _region=None, **_kw):
+        title_calls["n"] += 1
+        if title_calls["n"] == 1:
+            return (False, "直播\n关注\n推荐", ["直播", "关注", "推荐"])
+        return (True, expect, [expect])
+
+    monkeypatch.setattr(ws, "_check_title_strip_match", _title_check)
+
+    probe_calls = {"n": 0}
+
+    def _fake_locate(_rect, _target, _expect, **_kw):
+        probe_calls["n"] += 1
+        if probe_calls["n"] <= 2:
+            return {"clicked": False, "lines": ["发现", "朋友圈"]}
+        return {"clicked": True, "picked": {"text": "文件传输助手"}}
+
+    monkeypatch.setattr(ws, "locate_and_click_search_result", _fake_locate)
+
+    res = ws._adapter_win_direct_ocr(
+        account="acc1",
+        target_username="filehelper",
+        search_key="文件传输助手",
+        expect_title="文件传输助手",
+        text="归位测试",
+        wait_idle=False,
+    )
+    assert res["state"] == "accepted"
+    # Verify the left-rail Chat tab icon (rect.left=100 + 34*2=168, rect.top=100 + 118*2=336) was clicked
+    clicks = [pt for kind, pt in events if kind == "click"]
+    assert (168, 336) in clicks

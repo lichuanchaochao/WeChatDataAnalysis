@@ -1494,7 +1494,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+defineOptions({ name: 'CrmPage' })
 import { storeToRefs } from 'pinia'
 import AttachmentDropField from '~/components/automation/AttachmentDropField.vue'
 import EmbeddedChatWorkspace from '~/components/chat/EmbeddedChatWorkspace.vue'
@@ -3120,6 +3121,14 @@ onMounted(async () => {
   } else {
     await refreshAll()
     await applyRouteQuery()
+  }
+})
+
+onActivated(() => {
+  void applyRouteQuery()
+  const cached = crmCache.get(selectedAccount.value)
+  if (!cached?.updatedAt || Date.now() - cached.updatedAt > 25000) {
+    void refreshAll()
   }
 })
 </script>

@@ -908,3 +908,249 @@ def get_anti_revoke_session_count(account: str, username: str) -> Dict[str, Any]
         "interceptedCount": intercepted,
         "totalCount": len(scoped),
     }
+
+
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_IN_FLIGHT: set[str] = set()
+
+
+def schedule_anti_revoke_warmup(account: str) -> bool:
+    """Kick off a non-blocking background warmup of the account's global revoke cache."""
+    acc = str(account or "").strip()
+    if not acc:
+        return False
+    with _WARMUP_LOCK:
+        if acc in _WARMUP_IN_FLIGHT:
+            return False
+        _WARMUP_IN_FLIGHT.add(acc)
+
+    def _run() -> None:
+        try:
+            _load_records_for_account(acc, include_all_sessions=True, refresh=False)
+        except Exception as exc:
+            logger.debug(f"anti_revoke_feed: background warmup skipped for {acc}: {exc}")
+        finally:
+            with _WARMUP_LOCK:
+                _WARMUP_IN_FLIGHT.discard(acc)
+
+    t = threading.Thread(target=_run, name=f"wda-revoke-warmup-{acc[:12]}", daemon=True)
+    t.start()
+    return True
+
+
+def get_anti_revoke_unread_badge(
+    account: str,
+    *,
+    since_ts: int = 0,
+    warmup: bool = True,
+) -> Dict[str, Any]:
+    """Return unread intercepted revoke count since `since_ts` without blocking cold UI loads.
+
+    If the global cache is already warm and fresh, responds in <5ms.
+    If cold and `warmup=True`, kicks off an async background scan and returns immediately
+    with `warming=True` so the next poll (or page open) is instant.
+    """
+    acc = str(account or "").strip()
+    if not acc:
+        return {"success": True, "unreadCount": 0, "latestRevokeTime": 0, "interceptedTotal": 0, "warmed": False}
+    try:
+        db_storage_dir, _native_wxid, _hex_key = _resolve_account_info(acc)
+        db_files = _iter_target_message_dbs(db_storage_dir)
+    except Exception:
+        return {"success": True, "unreadCount": 0, "latestRevokeTime": 0, "interceptedTotal": 0, "warmed": False}
+    if not db_files:
+        return {"success": True, "unreadCount": 0, "latestRevokeTime": 0, "interceptedTotal": 0, "warmed": True}
+
+    sig = _compute_db_signature(db_files)
+    cached_items: Optional[List[Dict[str, Any]]] = None
+    with _CACHE_LOCK:
+        cached = _GLOBAL_FEED_CACHE.get(acc)
+        if cached is not None:
+            c_sig, c_at, c_items = cached
+            if c_sig == sig and (time.monotonic() - c_at) < _CACHE_MAX_AGE_SECONDS:
+                cached_items = c_items
+
+    if cached_items is None:
+        if warmup:
+            schedule_anti_revoke_warmup(acc)
+        return {
+            "success": True,
+            "unreadCount": 0,
+            "latestRevokeTime": 0,
+            "interceptedTotal": 0,
+            "warmed": False,
+            "warming": True,
+        }
+
+    intercepted = [r for r in cached_items if r.get("status") == "intercepted"]
+    latest_ts = max((int(r.get("revokeTime") or 0) for r in intercepted), default=0)
+    since = int(since_ts or 0)
+    unread = sum(1 for r in intercepted if int(r.get("revokeTime") or 0) > since) if since > 0 else 0
+    return {
+        "success": True,
+        "unreadCount": unread,
+        "latestRevokeTime": latest_ts,
+        "interceptedTotal": len(intercepted),
+        "warmed": True,
+        "warming": False,
+    }
+
+
+_XML_LINK_TAG_RE = re.compile(r"<_wc_custom_link_[^>]*>(.*?)</_wc_custom_link_>", re.DOTALL | re.IGNORECASE)
+_ANY_XML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _clean_group_system_text(raw_text: str) -> str:
+    t = str(raw_text or "").strip()
+    if not t:
+        return ""
+    if "<sysmsg" in t.lower() or "<template" in t.lower():
+        # Extract pat / system template text if XML-wrapped
+        tpl = _strip_cdata(_extract_xml_tag_text(t, "template")).strip()
+        if tpl:
+            t = tpl
+    # Replace WeChat custom links with their inner display text
+    t = _XML_LINK_TAG_RE.sub(r"\1", t)
+    t = _strip_cdata(t)
+    if "<" in t and ">" in t:
+        t = _ANY_XML_TAG_RE.sub("", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def _classify_group_system_event(text: str) -> Tuple[str, str]:
+    t = str(text or "")
+    if not t:
+        return "other", "动态"
+    if any(k in t for k in ("邀请", "加入了群聊", "通过扫描", "加入群聊", "二维码加入")):
+        return "join", "进群"
+    if any(k in t for k in ("修改群名为", "修改了群名", "修改群名称")):
+        return "rename", "改群名"
+    if any(k in t for k in ("移出了群聊", "移出群聊", "退出了群聊", "退出群聊")):
+        return "remove", "移出/退群"
+    if any(k in t for k in ("群公告", "置顶了一条消息", "移除了置顶")):
+        return "announce", "公告/置顶"
+    if "拍了拍" in t:
+        return "pat", "拍一拍"
+    return "other", "群动态"
+
+
+def _scan_group_system_events_from_dbs(
+    *,
+    username: str,
+    db_files: List[Path],
+    query_fn: Callable[[Path, str], List[Dict[str, Any]]],
+    category: str = "all",
+    limit: int = 100,
+) -> Dict[str, Any]:
+    target_u = str(username or "").strip()
+    if not target_u:
+        return {"success": True, "username": "", "total": 0, "counts": {}, "items": []}
+
+    target_tbl = f"Msg_{hashlib.md5(target_u.encode('utf-8')).hexdigest()}"
+    events: List[Dict[str, Any]] = []
+
+    for db_path in db_files:
+        try:
+            tbls = query_fn(
+                db_path,
+                f"SELECT name FROM sqlite_master WHERE type='table' AND LOWER(name) = LOWER('{target_tbl}') LIMIT 1",
+            )
+        except Exception:
+            continue
+        if not tbls:
+            continue
+        actual_tbl = str(tbls[0].get("name") or target_tbl)
+        safe_t = actual_tbl.replace('"', '""')
+        try:
+            rows = query_fn(
+                db_path,
+                f"SELECT local_id, server_id, create_time, message_content, compress_content "
+                f'FROM "{safe_t}" '
+                f"WHERE local_type = 10000 "
+                f"ORDER BY create_time DESC, local_id DESC LIMIT 500",
+            )
+        except Exception:
+            continue
+
+        db_stem = db_path.stem
+        for r in rows or []:
+            decoded = _decode_message_content(r.get("compress_content"), r.get("message_content"))
+            is_rev, _kind = _is_revoke_notice_text(decoded)
+            if is_rev:
+                continue
+            clean = _clean_group_system_text(decoded)
+            if not clean or len(clean) < 2:
+                continue
+            # Filter out bare template placeholders or noise
+            if clean.startswith("$") and clean.endswith("$"):
+                continue
+            cat, cat_label = _classify_group_system_event(clean)
+            lid = int(r.get("local_id") or 0)
+            ctime = int(r.get("create_time") or 0)
+            events.append({
+                "id": f"{db_stem}:{actual_tbl}:{lid}",
+                "anchorId": f"{db_stem}:{actual_tbl}:{lid}",
+                "category": cat,
+                "categoryLabel": cat_label,
+                "text": clean,
+                "createTime": ctime,
+                "createTimeText": _format_time_text(ctime),
+            })
+
+    events.sort(key=lambda x: (int(x.get("createTime") or 0), str(x.get("id") or "")), reverse=True)
+    counts = {
+        "all": len(events),
+        "join": sum(1 for e in events if e["category"] == "join"),
+        "rename": sum(1 for e in events if e["category"] == "rename"),
+        "remove": sum(1 for e in events if e["category"] == "remove"),
+        "announce": sum(1 for e in events if e["category"] == "announce"),
+        "pat": sum(1 for e in events if e["category"] == "pat"),
+        "other": sum(1 for e in events if e["category"] == "other"),
+    }
+    cat_norm = str(category or "all").strip().lower()
+    filtered = events if cat_norm in ("", "all") else [e for e in events if e["category"] == cat_norm]
+    lim = max(1, min(300, int(limit or 100)))
+    return {
+        "success": True,
+        "username": target_u,
+        "total": len(filtered),
+        "counts": counts,
+        "items": filtered[:lim],
+    }
+
+
+def list_group_system_events(
+    account: str,
+    username: str,
+    *,
+    category: str = "all",
+    limit: int = 100,
+) -> Dict[str, Any]:
+    """List group system events (join/rename/remove/announce/pat) for one chatroom (<20ms)."""
+    db_storage_dir, native_wxid, hex_key = _resolve_account_info(account)
+    db_files = _iter_target_message_dbs(db_storage_dir)
+    if not db_files:
+        return {"success": True, "username": username, "total": 0, "counts": {}, "items": []}
+
+    session_db = db_storage_dir / "session" / "session.db"
+    handle = open_account(
+        account=account,
+        native_wxid=native_wxid,
+        db_storage_dir=db_storage_dir,
+        session_db_path=session_db,
+        key_hex=hex_key,
+    )
+    try:
+        def _query(db_path: Path, sql: str) -> List[Dict[str, Any]]:
+            return exec_query(handle, kind="message", path=str(db_path), sql=sql)
+
+        return _scan_group_system_events_from_dbs(
+            username=username,
+            db_files=db_files,
+            query_fn=_query,
+            category=category,
+            limit=limit,
+        )
+    finally:
+        close_account(handle)

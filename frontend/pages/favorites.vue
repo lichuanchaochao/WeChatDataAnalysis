@@ -198,6 +198,7 @@
 </template>
 
 <script setup>
+defineOptions({ name: 'FavoritesPage' })
 import { storeToRefs } from 'pinia'
 import ChatHistoryFloatingWindows from '~/components/chat/ChatHistoryFloatingWindows.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'

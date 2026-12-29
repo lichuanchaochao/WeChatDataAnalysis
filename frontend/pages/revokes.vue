@@ -3,6 +3,16 @@
     <div class="flex-1 min-h-0 overflow-auto p-4">
       <div class="mx-auto flex h-full min-h-0 max-w-7xl flex-col gap-4">
         <header class="rounded-lg border border-[#e5e7eb] bg-white px-5 py-4">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-2 text-[12px] text-emerald-900">
+            <span>提示：此页仅展示微信底层可撤回候选索引（高级诊断）。查看所有人与群聊的防撤回拦截原文，请使用全新的「防撤回 → 撤回消息总览」。</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-md bg-[#07C160] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#06ad56]"
+              @click="navigateTo('/antirecall?tab=overview')"
+            >
+              前往防撤回总览 →
+            </button>
+          </div>
           <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
               <h1 class="text-[26px] font-semibold tracking-[-0.03em] text-[#111827]">撤回 / 可撤回缓存</h1>

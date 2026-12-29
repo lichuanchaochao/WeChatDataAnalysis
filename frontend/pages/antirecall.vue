@@ -606,6 +606,23 @@
             />
           </button>
         </div>
+
+        <!-- 收口原 /revokes 诊断入口 -->
+        <details class="mt-3 pt-2.5 border-t border-gray-100 dark:border-gray-800/80 text-[11.5px] text-gray-500 dark:text-gray-400">
+          <summary class="cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-200">
+            高级诊断：微信底层可撤回候选索引
+          </summary>
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-gray-50 dark:bg-gray-900/40 px-3 py-2">
+            <span>查看 `general.db` 中的微信原厂可批量撤回候选缓存与底层撤回索引（原独立页面已收口至此）。</span>
+            <button
+              type="button"
+              class="shrink-0 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-2.5 py-1 text-[11px] font-medium text-gray-700 dark:text-gray-200 hover:border-[#07C160] hover:text-[#07C160]"
+              @click="navigateTo('/revokes')"
+            >
+              打开底层索引 →
+            </button>
+          </div>
+        </details>
       </section>
     </div>
 
@@ -653,12 +670,28 @@
 </template>
 
 <script setup>
+import { onActivated } from 'vue'
 import { storeToRefs } from 'pinia'
 import RevokeMessageCard from '~/components/antirecall/RevokeMessageCard.vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 
+defineOptions({ name: 'AntiRecallPage' })
 useHead({ title: '防撤回 - 微信数据分析助手' })
+
+const antiRecallUnreadCount = useState('antirecall-unread-count', () => 0)
+const ANTIRECALL_SEEN_PREFIX = 'wda_antirecall_seen_ts:'
+const markAntiRecallSeen = (latestTs = 0) => {
+  antiRecallUnreadCount.value = 0
+  if (!process.client) return
+  const acc = String(selectedAccount.value || '').trim()
+  if (!acc) return
+  try {
+    const prev = Number(window.localStorage.getItem(`${ANTIRECALL_SEEN_PREFIX}${acc}`) || 0)
+    const nextTs = Math.max(prev, Number(latestTs || 0), Math.floor(Date.now() / 1000))
+    window.localStorage.setItem(`${ANTIRECALL_SEEN_PREFIX}${acc}`, String(nextTs))
+  } catch {}
+}
 
 const route = useRoute()
 const api = useApi()
@@ -813,6 +846,8 @@ const loadFeed = async ({ append = false, refresh = false, manualToast = false }
     if (Array.isArray(resp?.senders)) {
       feedSenders.value = resp.senders
     }
+    const newestTs = list.reduce((mx, it) => Math.max(mx, Number(it?.revokeTime || 0)), 0)
+    markAntiRecallSeen(newestTs)
     if (manualToast) {
       showToast(`已刷新撤回消息总览（共已拦截 ${feedGlobalInterceptedTotal.value} 条）`)
     }
@@ -900,7 +935,7 @@ const refreshData = async (manual = false) => {
   if (manual) busy.value = true
   try {
     const [sessionsRes, configRes] = await Promise.all([
-      api.getAntiRevokeSessions(selectedAccount.value),
+      api.getAntiRevokeSessions(selectedAccount.value, Boolean(manual)),
       api.getAntiRevokeConfig(selectedAccount.value).catch(() => ({ antiRevokeAutoApplyNewGroups: false }))
     ])
 
@@ -1053,10 +1088,34 @@ watch(selectedAccount, () => {
   void Promise.all([refreshData(), loadFeed()])
 })
 
+let lastAntiRecallActivateAt = 0
+
 onMounted(async () => {
   privacyStore.init()
   await chatAccounts.ensureLoaded()
   await Promise.all([refreshData(), loadFeed()])
+  lastAntiRecallActivateAt = Date.now()
+})
+
+onActivated(() => {
+  const qTab = String(route.query?.tab || '').trim()
+  if (qTab === 'overview' || qTab === 'triggers') {
+    activeTab.value = qTab
+  }
+  const qUser = String(route.query?.username || '').trim()
+  if (qUser && qUser !== feedUsername.value) {
+    activeTab.value = 'overview'
+    feedUsername.value = qUser
+    feedSender.value = ''
+    void loadFeed()
+    lastAntiRecallActivateAt = Date.now()
+    return
+  }
+  markAntiRecallSeen()
+  if (Date.now() - lastAntiRecallActivateAt > 20000) {
+    lastAntiRecallActivateAt = Date.now()
+    void Promise.all([refreshData(), loadFeed()])
+  }
 })
 </script>
 

@@ -254,3 +254,43 @@ def test_include_all_sessions_preserves_full_session_dropdown_when_filtering_one
     assert session_ids == {"12345@chatroom", "wxid_alice"}
     assert res["sessionCount"] == 2
     assert len(res["senders"]) == 2
+
+
+def test_group_system_events_classification_and_excludes_revokes(tmp_path: Path) -> None:
+    db_path = tmp_path / "message" / "message_0.db"
+    _create_sample_message_db(db_path)
+    t_grp = _tbl_name("12345@chatroom")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (40, 3001, 10000, 1700001000000, 1, 1700001000, ?, NULL, NULL)',
+            ('"<_wc_custom_link_ href=\\"x\\">张三</_wc_custom_link_>"邀请"<_wc_custom_link_ href=\\"y\\">李四</_wc_custom_link_>"加入了群聊',),
+        )
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (41, 3002, 10000, 1700002000000, 1, 1700002000, ?, NULL, NULL)',
+            ('"张三"修改群名为“VIP核心客户群”',),
+        )
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (42, 3003, 10000, 1700003000000, 1, 1700003000, ?, NULL, NULL)',
+            ('"王五" 拍了拍 "张三" 的肩膀',),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res = arf._scan_group_system_events_from_dbs(
+        username="12345@chatroom",
+        db_files=[db_path],
+        query_fn=_sqlite_query,
+    )
+    assert res["success"] is True
+    assert res["total"] == 3
+    assert res["counts"]["join"] == 1
+    assert res["counts"]["rename"] == 1
+    assert res["counts"]["pat"] == 1
+    # Must be newest first and have XML tags cleanly stripped
+    assert res["items"][0]["category"] == "pat"
+    assert res["items"][1]["category"] == "rename"
+    assert res["items"][2]["category"] == "join"
+    assert res["items"][2]["text"] == '"张三"邀请"李四"加入了群聊'
+    assert res["items"][2]["anchorId"] == f"message_0:{t_grp}:40"

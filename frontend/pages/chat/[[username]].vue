@@ -41,8 +41,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+
+defineOptions({ name: 'ChatPage' })
 
 import ResourceSidebar from '~/components/chat/ResourceSidebar.vue'
 import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSidebar.vue'
@@ -1134,8 +1136,10 @@ onMounted(async () => {
   accountBootstrapInProgress = true
   try {
     await chatAccounts.ensureLoaded()
-    await realtimeStore.enable({ silent: true, scope: 'chat' })
+    // Fire realtime activation in parallel with initial contact list fetch to eliminate serial waterfall
+    const realtimePromise = realtimeStore.enable({ silent: true, scope: 'chat' }).catch(() => {})
     await loadContacts()
+    void realtimePromise
   } finally {
     accountBootstrapInProgress = false
   }
@@ -1259,10 +1263,36 @@ watch(
   }
 )
 
+const isChatPageActive = ref(true)
+
+onActivated(() => {
+  if (!process.client) return
+  if (isChatPageActive.value) return
+  isChatPageActive.value = true
+  document.addEventListener('click', onGlobalClick)
+  document.addEventListener('keydown', onGlobalKeyDown)
+  window.addEventListener('focus', onWindowFocus)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  void consumeAiNavigation()
+  void consumeChatLocateNavigation()
+  if (routeUsername.value && routeUsername.value !== selectedContact.value?.username && contacts.value.length) {
+    void applyRouteSelection({ reason: 'keepalive-activate' })
+  }
+})
+
+onDeactivated(() => {
+  if (!process.client) return
+  isChatPageActive.value = false
+  document.removeEventListener('click', onGlobalClick)
+  document.removeEventListener('keydown', onGlobalKeyDown)
+  window.removeEventListener('focus', onWindowFocus)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
+
 watch(
   routeUsername,
   async (next, prev) => {
-    if (!process.client) return
+    if (!process.client || !isChatPageActive.value) return
     if (isLoadingContacts.value) return
     if (!contacts.value.length) return
     logChatBootstrap('routeUsername:change', {

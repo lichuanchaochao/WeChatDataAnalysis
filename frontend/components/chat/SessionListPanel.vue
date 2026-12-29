@@ -175,6 +175,7 @@
 
             <div v-for="contact in displayedSessionContacts" :key="contact.id"
               class="session-list-item flex h-[56px] cursor-pointer items-center px-3 transition-colors duration-150"
+              style="content-visibility: auto; contain-intrinsic-size: 0 56px;"
               :class="{
                 'session-list-item--top': contact.isTop,
                 'session-list-item--selected': selectedContact?.id === contact.id

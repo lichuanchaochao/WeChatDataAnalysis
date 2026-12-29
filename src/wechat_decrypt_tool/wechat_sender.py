@@ -1528,6 +1528,7 @@ def _adapter_win_direct_ocr(
             send_hotkey(VK_CONTROL, VK_V)
             _human_sleep(0.22, 0.30)
 
+            switched_to_chat_tab = False
             for probe_i in range(6):
                 pick_info = locate_and_click_search_result(rect, search_str, expect, hwnd=win.hwnd)
                 if pick_info.get("clicked"):
@@ -1535,6 +1536,26 @@ def _adapter_win_direct_ocr(
                 # Strict anti-wrong-person guard: abort immediately on ambiguous rows or self-app UI
                 if pick_info.get("ambiguous") or pick_info.get("selfUiDetected"):
                     break
+                # Recovery for non-Chat tabs (e.g. Discover / Channels / Contacts where Ctrl+F may
+                # be swallowed by the embedded subpage): click WeChat's left nav Chat icon once
+                # and re-issue Ctrl+F + paste, still strictly verified by PrintWindow title checks.
+                if probe_i == 1 and not switched_to_chat_tab:
+                    switched_to_chat_tab = True
+                    dpi_scale = get_window_dpi_scale(win.hwnd)
+                    chat_tab_x = rect[0] + int(34 * dpi_scale)
+                    chat_tab_y = rect[1] + int(118 * dpi_scale)
+                    send_hotkey(VK_ESCAPE)
+                    _human_sleep(0.06, 0.10)
+                    click_screen_point(chat_tab_x, chat_tab_y)
+                    _human_sleep(0.18, 0.26)
+                    send_hotkey(VK_CONTROL, VK_F)
+                    _human_sleep(0.14, 0.22)
+                    set_clipboard_text(search_str)
+                    send_hotkey(VK_CONTROL, VK_A)
+                    _human_sleep(0.05, 0.09)
+                    send_hotkey(VK_CONTROL, VK_V)
+                    _human_sleep(0.22, 0.30)
+                    continue
                 if probe_i < 5:
                     _human_sleep(0.12, 0.16)
 

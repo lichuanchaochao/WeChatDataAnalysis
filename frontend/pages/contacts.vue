@@ -60,6 +60,7 @@
                     v-for="contact in group.items"
                     :key="contact.username"
                     class="px-3 py-2 border-b border-gray-100 flex items-center gap-3 cursor-pointer transition-colors"
+                    style="content-visibility: auto; contain-intrinsic-size: 0 60px;"
                     :class="selectedContact?.username === contact.username ? 'bg-[#ecfdf3]' : 'hover:bg-gray-50'"
                     @click="selectContactDetail(contact)"
                     @contextmenu.prevent="openContactContextMenu($event, contact)"
@@ -423,6 +424,7 @@
 </template>
 
 <script setup>
+defineOptions({ name: 'ContactsPage' })
 import { storeToRefs } from 'pinia'
 import { createXlsxBlob } from '~/lib/xlsx-export'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
@@ -1461,8 +1463,7 @@ const startExport = async () => {
 onMounted(async () => {
   privacyStore.init()
   await loadAccounts()
-  await loadContacts()
-  await loadFriendVerifications()
+  await Promise.all([loadContacts(), loadFriendVerifications()])
 })
 </script>
 

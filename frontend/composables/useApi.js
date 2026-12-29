@@ -1002,9 +1002,11 @@ export const useApi = () => {
   }
 
   // 防撤回 (Anti-Revoke)
-  const getAntiRevokeSessions = async (account) => {
+  const getAntiRevokeSessions = async (account, refresh = false) => {
     if (!account) throw new Error('Missing account')
-    return await request(`/anti_revoke/sessions?account=${encodeURIComponent(String(account))}`)
+    const q = new URLSearchParams({ account: String(account) })
+    if (refresh) q.set('refresh', 'true')
+    return await request(`/anti_revoke/sessions?${q.toString()}`)
   }
 
   const installAntiRevokeTriggers = async (account, sessionIds = []) => {
@@ -1060,6 +1062,27 @@ export const useApi = () => {
       username: String(username)
     })
     return await request(`/anti_revoke/session_count?${query.toString()}`)
+  }
+
+  const getAntiRevokeUnreadBadge = async (account, sinceTs = 0, warmup = true) => {
+    if (!account) return { success: true, unreadCount: 0, latestRevokeTime: 0, interceptedTotal: 0, warmed: false }
+    const query = new URLSearchParams({
+      account: String(account),
+      since_ts: String(Math.max(0, Number(sinceTs || 0))),
+      warmup: warmup ? 'true' : 'false'
+    })
+    return await request(`/anti_revoke/unread_badge?${query.toString()}`)
+  }
+
+  const getGroupSystemEvents = async (account, username, category = 'all', limit = 100) => {
+    if (!account || !username) return { success: true, total: 0, counts: {}, items: [] }
+    const query = new URLSearchParams({
+      account: String(account),
+      username: String(username),
+      category: String(category || 'all'),
+      limit: String(limit || 100)
+    })
+    return await request(`/anti_revoke/group_events?${query.toString()}`)
   }
 
   // 联系人
@@ -1960,6 +1983,8 @@ export const useApi = () => {
     setAntiRevokeConfig,
     getAntiRevokeMessages,
     getAntiRevokeSessionCount,
+    getAntiRevokeUnreadBadge,
+    getGroupSystemEvents,
     listGeneralSearchRecords,
     listFavorites,
     exportRecords,

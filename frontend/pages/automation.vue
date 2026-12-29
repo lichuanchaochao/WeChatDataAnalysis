@@ -617,7 +617,7 @@
             <div class="col-span-3">内容预览</div>
             <div class="col-span-2">时间 / 回读</div>
           </div>
-          <div v-for="it in outboxItems" :key="it.operationId" class="grid grid-cols-1 md:grid-cols-12 gap-2 px-3 py-2.5 border-b border-[var(--app-border,#f1f5f9)] last:border-b-0 text-xs items-start">
+          <div v-for="it in outboxItems" :key="it.operationId" style="content-visibility: auto; contain-intrinsic-size: 0 64px;" class="grid grid-cols-1 md:grid-cols-12 gap-2 px-3 py-2.5 border-b border-[var(--app-border,#f1f5f9)] last:border-b-0 text-xs items-start">
             <div class="md:col-span-2">
               <span class="px-1.5 py-0.5 rounded text-[10.5px] font-medium" :class="outboxBadge(it.state)">{{ outboxStateLabel(it.state) }}</span>
             </div>
@@ -1468,7 +1468,8 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+defineOptions({ name: 'AutomationPage' })
 import { storeToRefs } from 'pinia'
 import AttachmentDropField from '~/components/automation/AttachmentDropField.vue'
 import { useApi } from '~/composables/useApi'
@@ -3142,6 +3143,8 @@ onBeforeUnmount(() => {
   sendTargetSearchTimer = null
 })
 
+let lastAutomationRefreshAt = 0
+
 onMounted(async () => {
   await chatAccounts.ensureLoaded()
   fillFileHelper()
@@ -3150,6 +3153,18 @@ onMounted(async () => {
     switchTab(qTab)
   } else {
     await loadInbox()
+  }
+  lastAutomationRefreshAt = Date.now()
+})
+
+onActivated(() => {
+  const qTab = String(route.query?.tab || '').trim()
+  if (qTab && (['inbox', 'ai', 'broadcast', 'settings'].includes(qTab) || SETTINGS_SUB_IDS.has(qTab))) {
+    switchTab(qTab)
+  }
+  if (Date.now() - lastAutomationRefreshAt > 20000) {
+    lastAutomationRefreshAt = Date.now()
+    if (activeTab.value === 'inbox') void loadInbox()
   }
 })
 </script>

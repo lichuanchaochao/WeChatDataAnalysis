@@ -573,6 +573,7 @@
 </template>
 
 <script setup>
+defineOptions({ name: 'FilesPage' })
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 

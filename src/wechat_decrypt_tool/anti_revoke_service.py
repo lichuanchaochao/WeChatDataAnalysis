@@ -7,8 +7,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .app_paths import get_data_dir
 from .key_store import (
@@ -28,6 +30,38 @@ from .native_core_realtime import (
 )
 
 logger = get_logger(__name__)
+
+_SESSIONS_CACHE_LOCK = threading.RLock()
+_SESSIONS_CACHE: Dict[str, Tuple[Tuple[Tuple[str, int, int], ...], float, Dict[str, Any]]] = {}
+_SESSIONS_CACHE_TTL_SECONDS = 90.0
+
+
+def _compute_sessions_cache_sig(db_storage_dir: Path) -> Tuple[Tuple[str, int, int], ...]:
+    sig: List[Tuple[str, int, int]] = []
+    targets: List[Path] = [db_storage_dir / "session" / "session.db"]
+    msg_dir = db_storage_dir / "message"
+    if msg_dir.is_dir():
+        for p in sorted(msg_dir.glob("*.db"), key=lambda x: x.name.lower()):
+            lower = p.name.lower()
+            if lower in {"message_fts.db", "message_resource.db"} or lower.startswith(("media_", "weclaw")):
+                continue
+            targets.append(p)
+    for p in targets:
+        for cand in (p, Path(f"{p}-wal")):
+            try:
+                st = cand.stat()
+                sig.append((cand.name, int(st.st_mtime_ns), int(st.st_size)))
+            except OSError:
+                continue
+    return tuple(sig)
+
+
+def clear_anti_revoke_sessions_cache(account: Optional[str] = None) -> None:
+    with _SESSIONS_CACHE_LOCK:
+        if account:
+            _SESSIONS_CACHE.pop(account, None)
+        else:
+            _SESSIONS_CACHE.clear()
 
 # Excluded system usernames and service folders (similar to Weport's filter)
 _EXCLUDED_USERNAMES = {
@@ -181,9 +215,22 @@ def _get_installed_trigger_info(handle: int, db_storage_dir: Path) -> tuple[Set[
     return installed_tables, pending_sessions
 
 
-def get_anti_revoke_sessions(account: str) -> Dict[str, Any]:
-    """Retrieve all chat sessions and their anti-revoke status."""
+def get_anti_revoke_sessions(account: str, *, refresh: bool = False) -> Dict[str, Any]:
+    """Retrieve all chat sessions and their anti-revoke status (cached by DB/WAL signature)."""
     db_storage_dir, native_wxid, hex_key = _resolve_account_info(account)
+    sig = _compute_sessions_cache_sig(db_storage_dir)
+    if not refresh:
+        with _SESSIONS_CACHE_LOCK:
+            cached = _SESSIONS_CACHE.get(account)
+            if cached is not None:
+                c_sig, c_at, c_data = cached
+                if c_sig == sig and (time.monotonic() - c_at) < _SESSIONS_CACHE_TTL_SECONDS:
+                    if sys.platform == "darwin":
+                        from .macos_anti_revoke import is_wechat_running_macos
+
+                        return {**c_data, "wechatRunning": bool(is_wechat_running_macos())}
+                    return c_data
+
     session_db = db_storage_dir / "session" / "session.db"
 
     handle = open_account(
@@ -250,7 +297,7 @@ def get_anti_revoke_sessions(account: str) -> Dict[str, Any]:
 
             wechat_running = bool(is_wechat_running_macos())
 
-        return {
+        result_payload = {
             "success": True,
             "installedCount": installed_count,
             "totalCount": len(sessions),
@@ -259,6 +306,9 @@ def get_anti_revoke_sessions(account: str) -> Dict[str, Any]:
             "wechatRunning": wechat_running,
             "sessions": sessions,
         }
+        with _SESSIONS_CACHE_LOCK:
+            _SESSIONS_CACHE[account] = (sig, time.monotonic(), result_payload)
+        return result_payload
     finally:
         close_account(handle)
 
@@ -349,12 +399,16 @@ def _execute_worker_action(action: str, account: str, session_ids: List[str]) ->
 
 def install_anti_revoke_triggers(account: str, session_ids: List[str]) -> Dict[str, Any]:
     """Install anti-revoke triggers for the given sessions."""
-    return _execute_worker_action("install", account, session_ids)
+    res = _execute_worker_action("install", account, session_ids)
+    clear_anti_revoke_sessions_cache(account)
+    return res
 
 
 def uninstall_anti_revoke_triggers(account: str, session_ids: List[str]) -> Dict[str, Any]:
     """Uninstall anti-revoke triggers for the given sessions."""
-    return _execute_worker_action("uninstall", account, session_ids)
+    res = _execute_worker_action("uninstall", account, session_ids)
+    clear_anti_revoke_sessions_cache(account)
+    return res
 
 
 def get_anti_revoke_config(account: str) -> Dict[str, Any]:

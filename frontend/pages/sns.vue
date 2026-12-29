@@ -1177,6 +1177,7 @@
 </template>
 
 <script setup>
+defineOptions({ name: 'SnsPage' })
 import { storeToRefs } from 'pinia'
 import { DEVELOPER_CONTACT_LABEL, DEVELOPER_CONTACT_TITLE, FEATURE_UNAVAILABLE_MESSAGE, openDeveloperContact } from '~/lib/developer-support'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
@@ -4627,6 +4628,22 @@ onMounted(() => {
   window.addEventListener('focus', onSnsPassiveRefresh)
   document.addEventListener('visibilitychange', onSnsPassiveRefresh)
   connectSnsEventStream()
+})
+
+onActivated(() => {
+  if (!process.client) return
+  document.addEventListener('click', onGlobalClick)
+  document.addEventListener('keydown', onGlobalKeyDown)
+  window.addEventListener('focus', onSnsPassiveRefresh)
+  document.addEventListener('visibilitychange', onSnsPassiveRefresh)
+})
+
+onDeactivated(() => {
+  if (!process.client) return
+  document.removeEventListener('click', onGlobalClick)
+  document.removeEventListener('keydown', onGlobalKeyDown)
+  window.removeEventListener('focus', onSnsPassiveRefresh)
+  document.removeEventListener('visibilitychange', onSnsPassiveRefresh)
 })
 
 onUnmounted(() => {

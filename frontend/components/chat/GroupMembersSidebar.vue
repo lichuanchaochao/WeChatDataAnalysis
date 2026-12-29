@@ -15,34 +15,93 @@
       @lostpointercapture="finishResize"
       @keydown="resizeKeyboard"
     />
-    <div class="resource-sidebar-header border-b px-4 py-3.5 flex items-center justify-between gap-2">
-      <div class="min-w-0 flex items-center gap-1.5 flex-wrap">
-        <h3 class="resource-sidebar-title text-sm font-medium">
-          群成员<span v-if="totalActiveCount != null" class="ml-1 text-xs font-normal text-[var(--app-text-muted,#909090)]">({{ totalActiveCount }})</span>
-        </h3>
-        <span
-          v-if="removedCount > 0"
-          class="text-[11px] text-[var(--app-text-muted,#909090)]"
-          title="本地已记录的移出或历史退群成员数"
+    <div class="resource-sidebar-header border-b px-3.5 py-2.5 flex items-center justify-between gap-2">
+      <!-- 成员 / 群动态 双视图切换 -->
+      <div class="flex items-center rounded-lg bg-black/[0.04] dark:bg-white/[0.06] p-0.5 text-[11.5px] min-w-0">
+        <button
+          type="button"
+          class="rounded-md px-2.5 py-1 font-medium transition-colors truncate"
+          :class="activeSubTab === 'members'
+            ? 'bg-white dark:bg-[#2a2e33] text-[var(--app-text-primary,#191919)] shadow-xs'
+            : 'text-[var(--app-text-muted,#777)] hover:text-[var(--app-text-primary,#191919)]'"
+          @click="activeSubTab = 'members'"
         >
-          · {{ removedCount }}人已移出
-        </span>
+          群成员<span v-if="totalActiveCount != null" class="ml-0.5 text-[10.5px] opacity-75">({{ totalActiveCount }})</span>
+        </button>
+        <button
+          type="button"
+          class="rounded-md px-2.5 py-1 font-medium transition-colors truncate"
+          :class="activeSubTab === 'events'
+            ? 'bg-white dark:bg-[#2a2e33] text-[var(--app-text-primary,#191919)] shadow-xs'
+            : 'text-[var(--app-text-muted,#777)] hover:text-[var(--app-text-primary,#191919)]'"
+          @click="openEventsTab"
+        >
+          群动态<span v-if="groupEventsCounts.all > 0" class="ml-0.5 text-[10.5px] opacity-75">({{ groupEventsCounts.all }})</span>
+        </button>
       </div>
+
       <button
         type="button"
         class="shrink-0 p-1 rounded-md text-[var(--app-text-muted,#909090)] hover:text-[var(--app-text-primary,#191919)] hover:bg-[var(--app-list-hover,rgba(128,128,128,0.1))] disabled:opacity-45 transition-colors"
-        :disabled="loading || rescanning"
-        title="重新同步当前群成员并回溯历史退群成员"
-        @click="handleRescan"
+        :disabled="activeSubTab === 'members' ? (loading || rescanning) : groupEventsLoading"
+        :title="activeSubTab === 'members' ? '重新同步当前群成员并回溯历史退群成员' : '刷新群动态时间线'"
+        @click="activeSubTab === 'members' ? handleRescan() : loadGroupEvents(true)"
       >
-        <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': rescanning }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg class="w-3.5 h-3.5" :class="{ 'animate-spin': activeSubTab === 'members' ? rescanning : groupEventsLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           <polyline points="21 3 21 9 15 9" />
         </svg>
       </button>
     </div>
 
-    <div ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-custom" @scroll.passive="onScroll">
+    <!-- 视图 B：群动态时间线（进群 / 改群名 / 移出 / 公告 / 拍一拍） -->
+    <div v-if="activeSubTab === 'events'" class="min-h-0 flex-1 flex flex-col overflow-hidden">
+      <div class="flex items-center gap-1 overflow-x-auto border-b border-[var(--app-border,#e5e7eb)] px-3 py-2 scrollbar-custom">
+        <button
+          v-for="cat in eventCategoryTabs"
+          :key="cat.id"
+          type="button"
+          class="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+          :class="groupEventCategory === cat.id
+            ? 'bg-[#07C160] text-white'
+            : 'bg-black/[0.04] dark:bg-white/[0.07] text-[var(--app-text-muted,#666)] hover:text-[var(--app-text-primary,#191919)]'"
+          @click="setGroupEventCategory(cat.id)"
+        >
+          {{ cat.label }}<span v-if="groupEventsCounts[cat.id] > 0" class="ml-0.5 opacity-80">{{ groupEventsCounts[cat.id] }}</span>
+        </button>
+      </div>
+
+      <div class="min-h-0 flex-1 overflow-y-auto p-3 space-y-2 scrollbar-custom">
+        <div v-if="groupEventsLoading && !groupEvents.length" class="py-10 text-center text-xs text-[var(--app-text-muted,#909090)]">
+          正在加载群动态…
+        </div>
+        <ErrorNotice v-else-if="groupEventsError" :message="groupEventsError" compact class="text-xs" />
+        <div v-else-if="!groupEvents.length" class="py-10 text-center text-xs text-[var(--app-text-muted,#909090)]">
+          暂无此类群动态记录
+        </div>
+        <button
+          v-for="ev in groupEvents"
+          :key="ev.id"
+          type="button"
+          class="w-full text-left rounded-lg border border-[var(--app-border,#e5e7eb)] bg-[var(--app-surface,#ffffff)] px-3 py-2 hover:border-[#07C160] transition-colors space-y-1"
+          style="content-visibility: auto; contain-intrinsic-size: 0 58px;"
+          title="点击定位到聊天记录中的对应位置"
+          @click="locateGroupEvent(ev)"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="rounded px-1.5 py-0.5 text-[10px] font-medium" :class="eventCategoryClass(ev.category)">
+              {{ ev.categoryLabel }}
+            </span>
+            <span class="text-[10.5px] text-[var(--app-text-muted,#909090)] tabular-nums">{{ ev.createTimeText }}</span>
+          </div>
+          <p class="text-[12px] leading-relaxed text-[var(--app-text-primary,#191919)] break-words" :class="{ 'privacy-blur': privacyMode }">
+            {{ ev.text }}
+          </p>
+        </button>
+      </div>
+    </div>
+
+    <div v-show="activeSubTab === 'members'" ref="scrollRef" class="min-h-0 flex-1 overflow-y-auto p-4 scrollbar-custom" @scroll.passive="onScroll">
       <!-- 现存群成员（与电脑端微信实时同步） -->
       <div class="grid grid-cols-[repeat(auto-fill,minmax(42px,1fr))] gap-x-2 gap-y-3">
         <div
@@ -209,6 +268,72 @@ const { width: panelWidth, minimum: minWidth, maximum: maxWidth, resizing, start
   storageKey: 'chat-group-members-width', defaultWidth: 280, minWidth: 220
 })
 const scrollRef = ref(null)
+const activeSubTab = ref('members') // 'members' | 'events'
+const groupEvents = ref([])
+const groupEventsCounts = ref({ all: 0, join: 0, rename: 0, remove: 0, announce: 0, pat: 0, other: 0 })
+const groupEventCategory = ref('all')
+const groupEventsLoading = ref(false)
+const groupEventsError = ref('')
+let groupEventsLoadedOnce = false
+
+const eventCategoryTabs = [
+  { id: 'all', label: '全部' },
+  { id: 'join', label: '进群' },
+  { id: 'rename', label: '改群名' },
+  { id: 'remove', label: '移出/退群' },
+  { id: 'announce', label: '公告' },
+  { id: 'pat', label: '拍一拍' },
+]
+
+const eventCategoryClass = (cat) => ({
+  join: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+  rename: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300',
+  remove: 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300',
+  announce: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
+  pat: 'bg-purple-50 text-purple-700 dark:bg-purple-950/50 dark:text-purple-300',
+}[cat] || 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300')
+
+const loadGroupEvents = async (force = false) => {
+  if (groupEventsLoading.value) return
+  if (groupEventsLoadedOnce && !force) return
+  groupEventsLoading.value = true
+  groupEventsError.value = ''
+  try {
+    const res = await api.getGroupSystemEvents(props.account, props.username, groupEventCategory.value, 120)
+    groupEvents.value = Array.isArray(res?.items) ? res.items : []
+    if (res?.counts && typeof res.counts === 'object') {
+      groupEventsCounts.value = { all: 0, join: 0, rename: 0, remove: 0, announce: 0, pat: 0, other: 0, ...res.counts }
+    }
+    groupEventsLoadedOnce = true
+  } catch (err) {
+    groupEventsError.value = err?.message || '加载群动态失败'
+  } finally {
+    groupEventsLoading.value = false
+  }
+}
+
+const openEventsTab = () => {
+  activeSubTab.value = 'events'
+  void loadGroupEvents(false)
+}
+
+const setGroupEventCategory = (cat) => {
+  if (groupEventCategory.value === cat) return
+  groupEventCategory.value = cat
+  void loadGroupEvents(true)
+}
+
+const locateGroupEvent = async (ev) => {
+  const anchorId = String(ev?.anchorId || '').trim()
+  if (!anchorId || typeof props.state?.locateByAnchorId !== 'function') return
+  await props.state.locateByAnchorId({
+    targetUsername: props.username,
+    anchorId,
+    kind: 'group-event',
+    label: ev.categoryLabel || '群动态定位'
+  })
+}
+
 const members = ref([])
 const totalActiveCount = ref(null)
 const removedMembers = ref([])
