@@ -2204,6 +2204,10 @@ async def proxy_image(url: str):
                 headers["If-Modified-Since"] = if_modified_since
             r = requests.get(u, headers=headers, timeout=20, stream=True)
             try:
+                final_url = str(getattr(r, "url", "") or u).strip()
+                final_host = (urlparse(final_url).hostname or "").strip().lower()
+                if (not _is_safe_http_url(final_url)) or (not _is_allowed_proxy_image_host(final_host)):
+                    raise HTTPException(status_code=400, detail="Unsupported redirect host for proxy_image.")
                 if r.status_code == 304:
                     etag0 = str(r.headers.get("ETag") or "").strip()
                     lm0 = str(r.headers.get("Last-Modified") or "").strip()

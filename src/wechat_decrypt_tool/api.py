@@ -101,6 +101,28 @@ _USAGE_EVENT_PATHS = {
 }
 
 
+_FOREGROUND_PRIORITY_PREFIXES = (
+    "/api/chat/",
+    "/api/anti_revoke/",
+    "/api/crm/",
+    "/api/contacts/",
+    "/api/favorites",
+    "/api/files/",
+    "/api/sns/",
+    "/api/automation/",
+)
+
+
+@app.middleware("http")
+async def _prioritize_foreground_ui_requests(request: Request, call_next):
+    path = request.url.path or ""
+    if path.startswith(_FOREGROUND_PRIORITY_PREFIXES):
+        from .local_search.service import prioritize_foreground
+        with prioritize_foreground():
+            return await call_next(request)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def _record_content_free_product_events(request: Request, call_next):
     path = request.url.path

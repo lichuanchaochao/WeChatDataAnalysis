@@ -677,7 +677,7 @@ def _load_records_for_account(
             db_files=db_files,
             query_fn=_query,
             target_username=target_u,
-            base_url=base_url,
+            base_url="",
         )
         _enrich_records_with_profiles(items, handle=handle)
     finally:
@@ -890,6 +890,15 @@ def get_anti_revoke_messages(
         limit=limit,
         offset=offset,
     )
+    prefix = str(base_url or "").strip().rstrip("/")
+    if prefix and isinstance(res.get("items"), list):
+        hydrated: List[Dict[str, Any]] = []
+        for item in res["items"]:
+            img_u = str(item.get("imageUrl") or "").strip()
+            if img_u.startswith("/"):
+                item = {**item, "imageUrl": f"{prefix}{img_u}"}
+            hydrated.append(item)
+        res["items"] = hydrated
     res["account"] = account
     return res
 

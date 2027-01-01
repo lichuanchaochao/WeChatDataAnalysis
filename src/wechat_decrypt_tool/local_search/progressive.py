@@ -84,7 +84,7 @@ class ProgressiveIndex:
         current_job = jobs[0] if jobs and jobs[0]['config'].get('revision') == cfg.get('revision') else None
         if current_job and current_job['status'] in ('paused', 'error', 'running', 'queued'):
             return current_job
-        if cfg.get('active') and cfg['active'].get('revision') == cfg.get('revision') and time.time() - cfg['active'].get('updated', 0) < 60:
+        if cfg.get('active') and cfg['active'].get('revision') == cfg.get('revision') and time.time() - cfg['active'].get('updated', 0) < 300:
             return None
         return await self.build(account)
 

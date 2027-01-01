@@ -711,25 +711,58 @@ watch(tagFilter, () => { void loadItems() })
 watch(timeRangeFilter, () => { void loadItems() })
 watch(() => selectedAccount.value, () => { void loadItems() })
 
-onMounted(async () => {
+const attachFavoriteGlobalListeners = () => {
   document.addEventListener('mousemove', historyState.onFloatingWindowMouseMove)
   document.addEventListener('mouseup', historyState.onFloatingWindowMouseUp)
   document.addEventListener('touchmove', historyState.onFloatingWindowMouseMove)
   document.addEventListener('touchend', historyState.onFloatingWindowMouseUp)
   document.addEventListener('touchcancel', historyState.onFloatingWindowMouseUp)
-  privacyStore.init()
-  await chatAccounts.ensureLoaded()
-  await loadItems()
-})
+}
 
-onBeforeUnmount(() => {
-  if (keywordTimer) clearTimeout(keywordTimer)
+const detachFavoriteGlobalListeners = () => {
   document.removeEventListener('mousemove', historyState.onFloatingWindowMouseMove)
   document.removeEventListener('mouseup', historyState.onFloatingWindowMouseUp)
   document.removeEventListener('touchmove', historyState.onFloatingWindowMouseMove)
   document.removeEventListener('touchend', historyState.onFloatingWindowMouseUp)
   document.removeEventListener('touchcancel', historyState.onFloatingWindowMouseUp)
-  for (const audio of voiceRefs.values()) audio.pause()
+}
+
+const pauseAllFavoriteVoices = () => {
+  for (const audio of voiceRefs.values()) {
+    try { audio.pause() } catch {}
+  }
+}
+
+let favoritesListenersActive = false
+
+onMounted(async () => {
+  attachFavoriteGlobalListeners()
+  favoritesListenersActive = true
+  privacyStore.init()
+  await chatAccounts.ensureLoaded()
+  await loadItems()
+})
+
+onActivated(() => {
+  if (!favoritesListenersActive) {
+    attachFavoriteGlobalListeners()
+    favoritesListenersActive = true
+  }
+})
+
+onDeactivated(() => {
+  if (favoritesListenersActive) {
+    detachFavoriteGlobalListeners()
+    favoritesListenersActive = false
+  }
+  pauseAllFavoriteVoices()
+})
+
+onBeforeUnmount(() => {
+  if (keywordTimer) clearTimeout(keywordTimer)
+  detachFavoriteGlobalListeners()
+  favoritesListenersActive = false
+  pauseAllFavoriteVoices()
   voiceRefs.clear()
 })
 </script>

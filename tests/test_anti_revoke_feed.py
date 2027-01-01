@@ -294,3 +294,30 @@ def test_group_system_events_classification_and_excludes_revokes(tmp_path: Path)
     assert res["items"][2]["category"] == "join"
     assert res["items"][2]["text"] == '"张三"邀请"李四"加入了群聊'
     assert res["items"][2]["anchorId"] == f"message_0:{t_grp}:40"
+
+
+def test_anti_revoke_cached_relative_image_url_hydrated_with_base_url(monkeypatch) -> None:
+    sample_records = [
+        {
+            "id": "message_0:Msg_abc:10",
+            "anchorId": "message_0:Msg_abc:9",
+            "status": "intercepted",
+            "hasOriginal": True,
+            "sessionUsername": "wxid_alice",
+            "sessionDisplayName": "爱丽丝",
+            "sessionAvatarUrl": "",
+            "isChatroom": False,
+            "revokeTime": 1700000100,
+            "senderUsername": "wxid_alice",
+            "senderDisplayName": "爱丽丝",
+            "senderAvatarUrl": "",
+            "contentText": "[图片]",
+            "noticeText": "对方尝试撤回此消息",
+            "imageUrl": "/api/chat/media/image?account=acc&username=wxid_alice&md5=deadbeef",
+        }
+    ]
+    monkeypatch.setattr(arf, "_load_records_for_account", lambda *a, **kw: sample_records)
+    res = arf.get_anti_revoke_messages("acc", base_url="http://127.0.0.1:10392/")
+    assert res["items"][0]["imageUrl"] == "http://127.0.0.1:10392/api/chat/media/image?account=acc&username=wxid_alice&md5=deadbeef"
+    # Original cached dict must remain relative and unmutated
+    assert sample_records[0]["imageUrl"].startswith("/api/chat/media/image?")

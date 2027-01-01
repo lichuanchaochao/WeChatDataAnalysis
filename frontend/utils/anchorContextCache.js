@@ -1,5 +1,6 @@
 // 仅保留少量短期上下文；预读和点击定位共用同一个请求，不持久化聊天内容。
-export const createAnchorContextCache = (fetchContext, { ttl = 30000, limit = 8 } = {}) => {
+export function createAnchorContextCache(fetchContext, options = {}) {
+  const { ttl = 30000, limit = 8 } = options || {}
   const entries = new Map()
   const read = params => {
     const key = JSON.stringify([params.account, params.username, params.anchor_id])

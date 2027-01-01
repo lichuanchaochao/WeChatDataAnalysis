@@ -218,3 +218,71 @@ def test_browse_removed_group_member_all_messages_without_keyword(
     assert by_u["wxid_removed"]["displayName"] == "已退群小李"
     assert by_u["wxid_silent_removed"]["memberStatus"] == "removed"
     assert by_u["wxid_silent_removed"]["count"] == 0
+
+
+def test_browse_sender_extracts_image_and_video_md5_from_xml_and_packed_info(tmp_path: Path, monkeypatch) -> None:
+    room = "88888@chatroom"
+    account_dir = tmp_path / "wxid_md5"
+    account_dir.mkdir(parents=True)
+    _create_contact_db(
+        account_dir / "contact.db",
+        {room: [("wxid_pic", "发图成员", "发图")]},
+    )
+
+    md5_hex = hashlib.md5(room.encode("utf-8")).hexdigest()
+    table = f"Msg_{md5_hex}"
+    conn = sqlite3.connect(str(account_dir / "message_0.db"))
+    try:
+        conn.executescript(
+            f"""
+            CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY AUTOINCREMENT, user_name TEXT NOT NULL);
+            CREATE TABLE "{table}" (
+                local_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                server_id INTEGER DEFAULT 0,
+                local_type INTEGER NOT NULL,
+                sort_seq INTEGER NOT NULL,
+                real_sender_id INTEGER NOT NULL,
+                create_time INTEGER NOT NULL,
+                message_content TEXT DEFAULT '',
+                compress_content BLOB,
+                packed_info_data BLOB
+            );
+            """
+        )
+        cur = conn.execute("INSERT INTO Name2Id (user_name) VALUES (?)", ("wxid_pic",))
+        sid = int(cur.lastrowid)
+        # Image with md5 in XML
+        conn.execute(
+            f'INSERT INTO "{table}" (server_id, local_type, sort_seq, real_sender_id, create_time, message_content, packed_info_data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (1001, 3, 1001, sid, 1_700_001_000, '<msg><img md5="a1b2c3d4e5f60718293a4b5c6d7e8f90" /></msg>', None),
+        )
+        # Image with md5 only in packed_info_data
+        conn.execute(
+            f'INSERT INTO "{table}" (server_id, local_type, sort_seq, real_sender_id, create_time, message_content, packed_info_data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (1002, 3, 1002, sid, 1_700_002_000, '<msg><img length="123" /></msg>', b"\x0a\x2011223344556677889900aabbccddeeff"),
+        )
+        # Video with cdnthumbmd5 in XML
+        conn.execute(
+            f'INSERT INTO "{table}" (server_id, local_type, sort_seq, real_sender_id, create_time, message_content, packed_info_data) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (1003, 43, 1003, sid, 1_700_003_000, '<msg><videomsg cdnthumbmd5="ffeeddccbbaa00998877665544332211" /></msg>', None),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(chat_router, "_resolve_account_dir", lambda _acc=None: account_dir)
+    monkeypatch.setattr(chat_router, "account_prefers_decrypted_snapshot", lambda _dir: True)
+    monkeypatch.setattr(gmh, "get_output_databases_dir", lambda: tmp_path)
+
+    client = TestClient(api_mod.app)
+    resp = client.get(
+        "/api/chat/search",
+        params={"account": account_dir.name, "username": room, "sender": "wxid_pic", "source": "decrypted"},
+    )
+    assert resp.status_code == 200
+    hits = resp.json()["hits"]
+    assert len(hits) == 3
+    # Reverse chronological: video (1003), packed image (1002), xml image (1001)
+    assert "md5=ffeeddccbbaa00998877665544332211" in hits[0]["thumbUrl"]
+    assert "md5=11223344556677889900aabbccddeeff" in hits[1]["imageUrl"]
+    assert "md5=a1b2c3d4e5f60718293a4b5c6d7e8f90" in hits[2]["imageUrl"]

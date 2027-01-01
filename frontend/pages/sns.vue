@@ -4620,6 +4620,9 @@ const onSnsPassiveRefresh = () => {
   )
 }
 
+let snsListenersActive = false
+let snsMountedOnce = false
+
 onMounted(() => {
   if (!process.client) return
   snsPageUnmounted = false
@@ -4627,23 +4630,39 @@ onMounted(() => {
   document.addEventListener('keydown', onGlobalKeyDown)
   window.addEventListener('focus', onSnsPassiveRefresh)
   document.addEventListener('visibilitychange', onSnsPassiveRefresh)
+  snsListenersActive = true
+  snsMountedOnce = true
   connectSnsEventStream()
 })
 
 onActivated(() => {
   if (!process.client) return
-  document.addEventListener('click', onGlobalClick)
-  document.addEventListener('keydown', onGlobalKeyDown)
-  window.addEventListener('focus', onSnsPassiveRefresh)
-  document.addEventListener('visibilitychange', onSnsPassiveRefresh)
+  if (!snsListenersActive) {
+    document.addEventListener('click', onGlobalClick)
+    document.addEventListener('keydown', onGlobalKeyDown)
+    window.addEventListener('focus', onSnsPassiveRefresh)
+    document.addEventListener('visibilitychange', onSnsPassiveRefresh)
+    snsListenersActive = true
+  }
+  if (snsMountedOnce && String(selectedAccount.value || '').trim()) {
+    connectSnsEventStream()
+  }
 })
 
 onDeactivated(() => {
   if (!process.client) return
-  document.removeEventListener('click', onGlobalClick)
-  document.removeEventListener('keydown', onGlobalKeyDown)
-  window.removeEventListener('focus', onSnsPassiveRefresh)
-  document.removeEventListener('visibilitychange', onSnsPassiveRefresh)
+  if (passiveRefreshTimer !== null) {
+    window.clearTimeout(passiveRefreshTimer)
+    passiveRefreshTimer = null
+  }
+  closeSnsEventStream({ resetAttempt: true })
+  if (snsListenersActive) {
+    document.removeEventListener('click', onGlobalClick)
+    document.removeEventListener('keydown', onGlobalKeyDown)
+    window.removeEventListener('focus', onSnsPassiveRefresh)
+    document.removeEventListener('visibilitychange', onSnsPassiveRefresh)
+    snsListenersActive = false
+  }
 })
 
 onUnmounted(() => {

@@ -81,7 +81,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import EmojiHoloCards from '~/components/wrapped/visualizations/EmojiHoloCards.vue'
 import { useReducedMotion } from '~/composables/useReducedMotion'
-import { formatInt, useEmojiUniverse } from '~/composables/useEmojiUniverse'
+import { formatEmojiInt as formatInt, useEmojiUniverse } from '~/composables/useEmojiUniverse'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
 
 const props = defineProps({

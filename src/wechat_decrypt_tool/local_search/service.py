@@ -47,6 +47,9 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
         self.queue_lock = asyncio.Lock()
         self.model_lock = asyncio.Lock()
         self.loop_task = None
+        self.startup_resume_task = None
+        self.startup_resume_delay_seconds = 20.0
+        self.schedule_interval_seconds = 300.0
 
     def config(self, account):
         return {**DEFAULTS, **(self.store.get('config', account) or {}), 'account': account}
@@ -174,6 +177,59 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
                 if row:
                     m['local_attachment_text'] = json.loads(row[0])['text']
 
+    def _filter_recently_active_usernames(self, account, usernames, read_starts):
+        """增量更新时先查 session.db / 实时会话时间戳，仅扫真正有新消息的活跃会话，避免每轮空扫数百张表。"""
+        if self.reader is not None or not usernames:
+            return list(usernames)
+        try:
+            from ..chat_helpers import _resolve_account_dir
+            from ..account_source_policy import account_prefers_decrypted_snapshot
+            directory = _resolve_account_dir(account)
+        except Exception:
+            return list(usernames)
+
+        latest_ts = {}
+        if not account_prefers_decrypted_snapshot(directory):
+            try:
+                from ..wcdb_realtime import WCDB_REALTIME, get_sessions
+                from ..chat_export_service import _normalize_realtime_session_rows
+                conn = WCDB_REALTIME.ensure_connected(directory)
+                with conn.lock:
+                    rows = _normalize_realtime_session_rows(get_sessions(conn.handle))
+                for row in rows or []:
+                    u = str(row.get('username') or '').strip()
+                    ts = int(row.get('sort_timestamp') or 0)
+                    if u and ts > 0:
+                        latest_ts[u] = max(latest_ts.get(u, 0), ts)
+            except Exception:
+                latest_ts = {}
+
+        if not latest_ts:
+            try:
+                import sqlite3
+                session_db = directory / 'session.db'
+                if session_db.exists():
+                    with sqlite3.connect(f'file:{session_db.as_posix()}?mode=ro', uri=True) as db:
+                        for row in db.execute('SELECT username, sort_timestamp FROM SessionTable').fetchall():
+                            u = str(row[0] or '').strip()
+                            ts = int(row[1] or 0)
+                            if u and ts > 0:
+                                latest_ts[u] = max(latest_ts.get(u, 0), ts)
+            except Exception:
+                latest_ts = {}
+
+        if not latest_ts:
+            return list(usernames)
+
+        # 仅保留最近有更新（或会话表里尚无时间戳的新会话）的对象；允许 60s 时钟抖动余量
+        active_list = []
+        for u in usernames:
+            cutoff = int(read_starts.get(u, 0) or 0)
+            ts = latest_ts.get(u)
+            if ts is None or ts >= max(0, cutoff - 60):
+                active_list.append(u)
+        return active_list
+
     @observed('search.build', id_field='task_id')
     async def build(self, account, rebuild=False, incremental=True):
         # 后台调度和前台提问可能同时触发；创建任务与配置更新共用锁。
@@ -207,6 +263,11 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
         reason = ('rebuild' if rebuild else 'initial' if new_generation else
                   'manual_check' if not incremental else 'enrichment' if enrichment != active.get('enrichment') else
                   'reconcile' if not recent_only else 'incremental')
+        scan_usernames = (
+            await asyncio.to_thread(self._filter_recently_active_usernames, account, cfg['usernames'], read_starts)
+            if reason == 'incremental' and recent_only
+            else list(cfg['usernames'])
+        )
         read_start = min(read_starts.values())
         job = {'id': uuid.uuid4().hex, 'account': account, 'config': cfg, 'generation': generation,
                'trace_id': diagnostic_context.get().get('trace_id') or new_id(),
@@ -215,8 +276,13 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
                'start': start, 'end': end, 'chat_index': 0, 'offset': 0, 'processed': 0,
                'embedded': 0, 'unchanged': 0, 'status': 'queued', 'stage': 'queued', 'started': time.time(), 'warning': '', 'error': ''}
         if cfg.get('agent_global'):
-            job['segments'] = reading_segments(cfg['usernames'], read_starts, end)
+            job['segments'] = reading_segments(scan_usernames, read_starts, end)
             job['coverage'] = {}
+        elif reason == 'incremental' and recent_only and len(scan_usernames) < len(cfg['usernames']):
+            job['segments'] = [
+                {'username': u, 'start': read_starts.get(u, read_start), 'end': end, 'phase': 'recent'}
+                for u in scan_usernames
+            ]
         self.update(job)
         self.jobs[job['id']] = asyncio.create_task(self.run(job))
         return job
@@ -660,23 +726,39 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
 
     @observed('search.start', id_field='task_id')
     async def start(self):
+        pending_resumes = []
         for job in self.store.list('index_job'):
             if job['status'] in {'queued','running'} or job.get('resume_on_start'):
-                try:
-                    job.pop('resume_on_start',None)
-                    self.update(job,status='paused')
-                    await self.resume(job['account'],job['id'])
-                except ValueError:
-                    self.update(job, status='paused', error='配置已改变，请按当前范围重新建立索引')
+                job.pop('resume_on_start',None)
+                self.update(job,status='paused')
+                pending_resumes.append((job['account'], job['id']))
         for job in self.store.list('download'):
             if job['status'] in {'queued','running'} or job.get('resume_on_start'): await self.downloads.start(job['id'])
         gpu_job = self.store.get('gpu_component','global') or {}
         if gpu_job.get('status') in {'queued','running'} or gpu_job.get('resume_on_start'): await self.gpu.start()
+        if pending_resumes:
+            delay = max(0.0, float(getattr(self, 'startup_resume_delay_seconds', 20.0) or 0.0))
+            async def _deferred_resume():
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                for acc, jid in pending_resumes:
+                    if acc in self.revoked:
+                        continue
+                    try:
+                        await self.resume(acc, jid)
+                    except ValueError:
+                        saved_job = self.store.get('index_job', jid)
+                        if saved_job:
+                            self.update(saved_job, status='paused', error='配置已改变，请按当前范围重新建立索引')
+                    except Exception:
+                        pass
+            self.startup_resume_task = asyncio.create_task(_deferred_resume())
         self.loop_task = asyncio.create_task(self.schedule())
 
     async def schedule(self):
         while True:
-            await asyncio.sleep(60)
+            interval = max(30.0, float(getattr(self, 'schedule_interval_seconds', 300.0) or 300.0))
+            await asyncio.sleep(interval)
             try:
                 if time.monotonic()-self.engine.last_used>300 and self.engine.lock.acquire(blocking=False):
                     try: self.engine.close()
@@ -694,6 +776,10 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
 
     @observed('search.stop', id_field='task_id')
     async def stop(self):
+        if self.startup_resume_task:
+            self.startup_resume_task.cancel()
+            await asyncio.gather(self.startup_resume_task, return_exceptions=True)
+            self.startup_resume_task = None
         if self.loop_task:
             self.loop_task.cancel()
             await asyncio.gather(self.loop_task, return_exceptions=True)

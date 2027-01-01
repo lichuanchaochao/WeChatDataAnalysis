@@ -106,3 +106,22 @@ def test_untrusted_hops_and_invalid_content_are_never_forwarded(upstream, url, a
         asyncio.run(fetch(url, article))
     assert rejected.value.status_code == status
     assert requests == [url] * visits
+
+
+def test_chat_media_proxy_image_rejects_untrusted_redirect_host(monkeypatch):
+    from wechat_decrypt_tool.routers import chat_media as cm
+
+    class _FakeResp:
+        url = "http://127.0.0.1/secret"
+        status_code = 200
+        headers = {"Content-Type": "image/png"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cm, "is_avatar_cache_enabled", lambda: False)
+    monkeypatch.setattr(cm.requests, "get", lambda *a, **kw: _FakeResp())
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(cm.proxy_image("https://mmbiz.qpic.cn/mmbiz_png/test/0"))
+    assert exc.value.status_code == 400
+    assert "redirect host" in str(exc.value.detail).lower()

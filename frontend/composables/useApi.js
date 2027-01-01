@@ -860,7 +860,7 @@ export const useApi = () => {
   const getVoiceTranscriptionBatchFailuresCsvUrl = (jobId, category = 'all') => {
     const query = new URLSearchParams({ format: 'csv' })
     if (category && category !== 'all') query.set('category', String(category))
-    return `${apiBase}/chat/media/voice/transcription/batch/${encodeURIComponent(String(jobId || '').trim())}/failures?${query.toString()}`
+    return `${baseURL}/chat/media/voice/transcription/batch/${encodeURIComponent(String(jobId || '').trim())}/failures?${query.toString()}`
   }
 
   const cancelVoiceTranscriptionBatch = async (jobId) => {
@@ -1401,7 +1401,7 @@ export const useApi = () => {
   }
 
   const getPaymentRecordsCsvUrl = (params = {}) => {
-    return `${apiBase}${buildGeneralUrl('payments/export.csv', params)}`
+    return `${baseURL}${buildGeneralUrl('payments/export.csv', params)}`
   }
 
   const listRevokeRecords = async (params = {}) => {

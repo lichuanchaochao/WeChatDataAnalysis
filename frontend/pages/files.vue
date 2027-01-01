@@ -574,7 +574,7 @@
 
 <script setup>
 defineOptions({ name: 'FilesPage' })
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 
 const api = useApi()
@@ -942,14 +942,33 @@ const handleDocumentClick = (e) => {
   }
 }
 
+let filesClickListenerActive = false
+
 onMounted(async () => {
   document.addEventListener('click', handleDocumentClick)
+  filesClickListenerActive = true
   loadHiddenSourcesFromStorage()
   await loadItems()
 })
 
+onActivated(() => {
+  if (!filesClickListenerActive) {
+    document.addEventListener('click', handleDocumentClick)
+    filesClickListenerActive = true
+  }
+})
+
+onDeactivated(() => {
+  sourceDropdownOpen.value = false
+  if (filesClickListenerActive) {
+    document.removeEventListener('click', handleDocumentClick)
+    filesClickListenerActive = false
+  }
+})
+
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleDocumentClick)
+  filesClickListenerActive = false
   if (searchTimer) clearTimeout(searchTimer)
   if (toastTimer) clearTimeout(toastTimer)
 })

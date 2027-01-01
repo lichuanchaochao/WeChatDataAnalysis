@@ -1265,17 +1265,33 @@ watch(
 
 const isChatPageActive = ref(true)
 
-onActivated(() => {
+onActivated(async () => {
   if (!process.client) return
   if (isChatPageActive.value) return
   isChatPageActive.value = true
   document.addEventListener('click', onGlobalClick)
   document.addEventListener('keydown', onGlobalKeyDown)
+  document.addEventListener('mousemove', onFloatingWindowMouseMove)
+  document.addEventListener('mouseup', onFloatingWindowMouseUp)
+  document.addEventListener('touchmove', onFloatingWindowMouseMove)
+  document.addEventListener('touchend', onFloatingWindowMouseUp)
+  document.addEventListener('touchcancel', onFloatingWindowMouseUp)
   window.addEventListener('focus', onWindowFocus)
   document.addEventListener('visibilitychange', onVisibilityChange)
-  void consumeAiNavigation()
-  void consumeChatLocateNavigation()
-  if (routeUsername.value && routeUsername.value !== selectedContact.value?.username && contacts.value.length) {
+  // Wait for DOM re-attachment before scrolling/locating anchors so container measurements are valid.
+  await nextTick()
+  if (!isChatPageActive.value) return
+  const hasPendingLocate = Boolean(chatLocateTarget.value?.username && chatLocateTarget.value?.anchorId)
+  const hasPendingAiNav = Boolean(aiNavigation.value)
+  if (hasPendingAiNav) {
+    void consumeAiNavigation()
+  }
+  if (hasPendingLocate) {
+    void consumeChatLocateNavigation()
+  }
+  // Skip default route-based latest-page reload when an explicit anchor jump is pending,
+  // otherwise selectContact() overwrites the located historical anchor context.
+  if (!hasPendingLocate && !hasPendingAiNav && routeUsername.value && routeUsername.value !== selectedContact.value?.username && contacts.value.length) {
     void applyRouteSelection({ reason: 'keepalive-activate' })
   }
 })
@@ -1285,6 +1301,11 @@ onDeactivated(() => {
   isChatPageActive.value = false
   document.removeEventListener('click', onGlobalClick)
   document.removeEventListener('keydown', onGlobalKeyDown)
+  document.removeEventListener('mousemove', onFloatingWindowMouseMove)
+  document.removeEventListener('mouseup', onFloatingWindowMouseUp)
+  document.removeEventListener('touchmove', onFloatingWindowMouseMove)
+  document.removeEventListener('touchend', onFloatingWindowMouseUp)
+  document.removeEventListener('touchcancel', onFloatingWindowMouseUp)
   window.removeEventListener('focus', onWindowFocus)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
@@ -1420,7 +1441,10 @@ const consumeAiNavigation = async () => {
     aiDiagnosticApi.diagnostic('navigation.failed', { task_id: target.task_id, component: 'notification' })
   }
 }
-watch(aiNavigation, () => { void consumeAiNavigation() })
+watch(aiNavigation, () => {
+  if (!isChatPageActive.value) return
+  void consumeAiNavigation()
+})
 onMounted(() => { void consumeAiNavigation() })
 
 const chatLocateTarget = useState('chat-locate-target', () => null)
@@ -1448,7 +1472,10 @@ const consumeChatLocateNavigation = async () => {
     if (chatLocateTarget.value === target) chatLocateTarget.value = null
   }
 }
-watch(chatLocateTarget, () => { void consumeChatLocateNavigation() })
+watch(chatLocateTarget, () => {
+  if (!isChatPageActive.value) return
+  void consumeChatLocateNavigation()
+})
 onMounted(() => { void consumeChatLocateNavigation() })
 
 const composerInsertSignal = ref(null)

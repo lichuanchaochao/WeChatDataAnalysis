@@ -150,14 +150,17 @@ class SensitiveHttpClientLogFilter(logging.Filter):
         logger_name = str(record.name or "").lower()
         diagnostics = sys.modules.get('wechat_decrypt_tool.ai.diagnostics')
         if diagnostics and diagnostics.context.get().get('trace_id') and logger_name != diagnostics.logger.name and logger_name != 'uvicorn.access':
-            # AI 调用链内旧模块/依赖的自由文本不能越过统一白名单。
+            # AI 调用链内旧模块/依赖的常规 INFO/DEBUG 自由文本直接丢弃，避免后台索引每分钟刷写数万行日志；
+            # 仅保留 WARNING 及以上异常诊断并按白名单字段脱敏。
+            if record.levelno < logging.WARNING:
+                return False
             fields = diagnostics.safe_fields(diagnostics.context.get())
             if record.exc_info and record.exc_info[1]:
                 fields.update(diagnostics.exception_fields(record.exc_info[1]))
             record.msg = '[ai.dependency] 依赖诊断 ' + json.dumps(fields, ensure_ascii=False, separators=(',', ':'))
             record.args, record.exc_info, record.exc_text, record.stack_info = (), None, None, None
-            record.levelno = logging.DEBUG
-            record.levelname = 'DEBUG'
+            record.levelno = logging.WARNING
+            record.levelname = 'WARNING'
         return not (
             logger_name.split('.')[0] in {'anthropic', 'openai', 'langchain', 'langchain_core', 'langchain_openai', 'langchain_anthropic', 'huggingface_hub'}
             or

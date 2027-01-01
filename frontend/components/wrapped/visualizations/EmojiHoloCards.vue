@@ -446,7 +446,7 @@ const { privacyMode } = usePrivacyText()
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { gsap } from 'gsap'
 import EmojiPack3D from '~/components/wrapped/visualizations/EmojiPack3D.vue'
-import { formatInt, padNo, rarityForRank, useEmojiUniverse } from '~/composables/useEmojiUniverse'
+import { formatEmojiInt as formatInt, padNo, rarityForRank, useEmojiUniverse } from '~/composables/useEmojiUniverse'
 import { useWrappedStage } from '~/composables/useWrappedStage'
 
 const stage = useWrappedStage()

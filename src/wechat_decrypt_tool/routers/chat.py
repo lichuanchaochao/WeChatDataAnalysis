@@ -8601,25 +8601,143 @@ class _CompatRow(dict):
         return None
 
 
-def _attach_hit_media_preview(hit: dict[str, Any], *, account_name: str, username: str, base_url: str) -> None:
+def _attach_hit_media_preview(
+    hit: dict[str, Any],
+    *,
+    raw_row: Any = None,
+    resource_conn: Optional[sqlite3.Connection] = None,
+    resource_chat_id: Optional[int] = None,
+    account_name: str,
+    username: str,
+    base_url: str,
+) -> None:
     rt = str(hit.get("renderType") or "")
+    if rt not in {"image", "video"}:
+        return
     lid = int(hit.get("localId") or 0)
     ct = int(hit.get("createTime") or 0)
-    if lid <= 0 or ct <= 0:
-        return
-    file_id = f"{lid}_{ct}"
+    sid = int(hit.get("serverId") or 0)
+    ltype = int(hit.get("type") or (3 if rt == "image" else 43))
+
+    raw_text = ""
+    packed_val = None
+    if raw_row is not None:
+        try:
+            raw_text = _decode_message_content(raw_row["compress_content"], raw_row["message_content"]).strip()
+        except Exception:
+            raw_text = ""
+        try:
+            packed_val = raw_row["packed_info_data"]
+        except Exception:
+            packed_val = None
+
+    fallback_file_id = f"{lid}_{ct}" if (lid > 0 and ct > 0) else ""
+
     if rt == "image":
-        if not hit.get("imageUrl"):
-            hit["imageUrl"] = (
-                base_url
-                + f"/api/chat/media/image?account={quote(account_name)}&file_id={quote(file_id)}&username={quote(username)}"
+        if hit.get("imageUrl"):
+            return
+        image_md5 = ""
+        if raw_text:
+            image_md5 = _extract_xml_attr(raw_text, "md5") or _extract_xml_tag_text(raw_text, "md5")
+            if not image_md5:
+                for k in (
+                    "cdnthumbmd5",
+                    "cdnthumd5",
+                    "cdnmidimgmd5",
+                    "cdnbigimgmd5",
+                    "hdmd5",
+                    "hevc_mid_md5",
+                    "hevc_md5",
+                    "imgmd5",
+                    "filemd5",
+                ):
+                    image_md5 = _extract_xml_attr(raw_text, k) or _extract_xml_tag_text(raw_text, k)
+                    if image_md5:
+                        break
+        if resource_conn is not None and resource_chat_id is not None:
+            try:
+                res_md5 = str(
+                    _lookup_resource_md5(
+                        resource_conn,
+                        resource_chat_id,
+                        message_local_type=ltype,
+                        server_id=sid,
+                        local_id=lid,
+                        create_time=ct,
+                    )
+                    or ""
+                ).strip().lower()
+                if len(res_md5) == 32 and all(c in "0123456789abcdef" for c in res_md5):
+                    image_md5 = res_md5
+            except Exception:
+                pass
+        packed_md5 = _extract_md5_from_packed_info(packed_val) if packed_val is not None else ""
+        if packed_md5:
+            image_md5 = packed_md5
+
+        cdn_val = ""
+        if raw_text:
+            cdn_val = _normalize_xml_url(
+                _extract_xml_attr(raw_text, "cdnthumburl")
+                or _extract_xml_attr(raw_text, "cdnthumurl")
+                or _extract_xml_attr(raw_text, "cdnmidimgurl")
+                or _extract_xml_attr(raw_text, "cdnbigimgurl")
+                or _extract_xml_tag_text(raw_text, "cdnthumburl")
+                or _extract_xml_tag_text(raw_text, "cdnthumurl")
+                or _extract_xml_tag_text(raw_text, "cdnmidimgurl")
+                or _extract_xml_tag_text(raw_text, "cdnbigimgurl")
             )
+        if cdn_val and str(cdn_val).lower().startswith(("http://", "https://")):
+            hit["imageUrl"] = cdn_val
+            return
+
+        file_id = str(cdn_val or "").strip() or fallback_file_id
+        params = [f"account={quote(account_name)}", f"username={quote(username)}"]
+        if image_md5:
+            hit["imageMd5"] = image_md5
+            params.append(f"md5={quote(image_md5)}")
+        if file_id:
+            hit["imageFileId"] = file_id
+            params.append(f"file_id={quote(file_id)}")
+        if image_md5 or file_id:
+            hit["imageUrl"] = base_url + "/api/chat/media/image?" + "&".join(params)
     elif rt == "video":
-        if not hit.get("thumbUrl"):
-            hit["thumbUrl"] = (
-                base_url
-                + f"/api/chat/media/image?account={quote(account_name)}&file_id={quote(file_id)}&username={quote(username)}"
+        if hit.get("thumbUrl"):
+            return
+        thumb_md5 = _extract_xml_attr(raw_text, "cdnthumbmd5") if raw_text else ""
+        if not thumb_md5 and resource_conn is not None and resource_chat_id is not None:
+            try:
+                res_md5 = str(
+                    _lookup_resource_md5(
+                        resource_conn,
+                        resource_chat_id,
+                        message_local_type=ltype,
+                        server_id=sid,
+                        local_id=lid,
+                        create_time=ct,
+                    )
+                    or ""
+                ).strip().lower()
+                if len(res_md5) == 32 and all(c in "0123456789abcdef" for c in res_md5):
+                    thumb_md5 = res_md5
+            except Exception:
+                pass
+        cdn_thumb = ""
+        if raw_text:
+            cdn_thumb = _normalize_xml_url(
+                _extract_xml_attr(raw_text, "cdnthumburl") or _extract_xml_tag_text(raw_text, "cdnthumburl")
             )
+        if cdn_thumb and str(cdn_thumb).lower().startswith(("http://", "https://")):
+            hit["thumbUrl"] = cdn_thumb
+            return
+        file_id = str(cdn_thumb or "").strip() or fallback_file_id
+        params = [f"account={quote(account_name)}", f"username={quote(username)}"]
+        if thumb_md5:
+            params.append(f"md5={quote(thumb_md5)}")
+        if file_id:
+            params.append(f"file_id={quote(file_id)}")
+        if thumb_md5 or file_id:
+            hit["thumbUrl"] = base_url + "/api/chat/media/image?" + "&".join(params)
 
 
 def _browse_sender_messages_in_conversation(
@@ -8660,7 +8778,7 @@ def _browse_sender_messages_in_conversation(
     is_group = bool(conv_username.endswith("@chatroom"))
     self_username = str(resolve_account_self_username(account_dir) or account_dir.name or "").strip()
 
-    all_hits: list[dict[str, Any]] = []
+    all_hit_pairs: list[tuple[dict[str, Any], Any]] = []
     source_used = "decrypted"
     rt_conn = None
 
@@ -8702,7 +8820,16 @@ def _browse_sender_messages_in_conversation(
                         except Exception:
                             my_rowid = None
 
-                    sql = (
+                    sql_with_packed = (
+                        "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
+                        "m.create_time, m.message_content, m.compress_content, m.packed_info_data, "
+                        "n.user_name AS sender_username "
+                        f"FROM {safe_table} m "
+                        "JOIN Name2Id n ON m.real_sender_id = n.rowid "
+                        f"WHERE {where_sql} "
+                        "ORDER BY m.sort_seq DESC, m.local_id DESC"
+                    )
+                    sql_basic = (
                         "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
                         "m.create_time, m.message_content, m.compress_content, n.user_name AS sender_username "
                         f"FROM {safe_table} m "
@@ -8712,13 +8839,17 @@ def _browse_sender_messages_in_conversation(
                     )
                     try:
                         with rt_conn.lock:
-                            rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql) or []
+                            try:
+                                rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql_with_packed) or []
+                            except Exception:
+                                rows = _wcdb_exec_query(rt_conn.handle, kind="message", path=str(db_path), sql=sql_basic) or []
                     except Exception:
                         continue
                     for r in rows:
+                        compat_row = _CompatRow(r)
                         try:
                             hit = _row_to_search_hit(
-                                _CompatRow(r),
+                                compat_row,
                                 db_path=db_path,
                                 table_name=table_name,
                                 username=conv_username,
@@ -8731,12 +8862,11 @@ def _browse_sender_messages_in_conversation(
                             continue
                         if want_types is not None and str(hit.get("renderType") or "") not in want_types:
                             continue
-                        _attach_hit_media_preview(hit, account_name=account_dir.name, username=conv_username, base_url=base_url)
                         hit["snippet"] = str(hit.get("content") or hit.get("title") or "").strip()
-                        all_hits.append(hit)
+                        all_hit_pairs.append((hit, compat_row))
         except Exception:
             rt_conn = None
-            all_hits = []
+            all_hit_pairs = []
 
     if source_used != "realtime":
         for db_path in _iter_decrypted_message_dbs(account_dir):
@@ -8765,7 +8895,16 @@ def _browse_sender_messages_in_conversation(
                 if end_ts is not None:
                     where_parts.append("m.create_time <= ?")
                     qparams.append(int(end_ts))
-                sql = (
+                sql_with_packed = (
+                    "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
+                    "m.create_time, m.message_content, m.compress_content, m.packed_info_data, "
+                    "n.user_name AS sender_username "
+                    f"FROM {quoted_table} m "
+                    "JOIN Name2Id n ON m.real_sender_id = n.rowid "
+                    f"WHERE {' AND '.join(where_parts)} "
+                    "ORDER BY m.sort_seq DESC, m.local_id DESC"
+                )
+                sql_basic = (
                     "SELECT m.local_id, m.server_id, m.local_type, m.sort_seq, m.real_sender_id, "
                     "m.create_time, m.message_content, m.compress_content, n.user_name AS sender_username "
                     f"FROM {quoted_table} m "
@@ -8774,13 +8913,17 @@ def _browse_sender_messages_in_conversation(
                     "ORDER BY m.sort_seq DESC, m.local_id DESC"
                 )
                 try:
-                    msg_rows = msg_conn.execute(sql, qparams).fetchall()
+                    try:
+                        msg_rows = msg_conn.execute(sql_with_packed, qparams).fetchall()
+                    except Exception:
+                        msg_rows = msg_conn.execute(sql_basic, qparams).fetchall()
                 except Exception:
                     continue
                 for rr in msg_rows:
+                    compat_row = _CompatRow(dict(rr))
                     try:
                         hit = _row_to_search_hit(
-                            rr,
+                            compat_row,
                             db_path=db_path,
                             table_name=table_name,
                             username=conv_username,
@@ -8793,23 +8936,54 @@ def _browse_sender_messages_in_conversation(
                         continue
                     if want_types is not None and str(hit.get("renderType") or "") not in want_types:
                         continue
-                    _attach_hit_media_preview(hit, account_name=account_dir.name, username=conv_username, base_url=base_url)
                     hit["snippet"] = str(hit.get("content") or hit.get("title") or "").strip()
-                    all_hits.append(hit)
+                    all_hit_pairs.append((hit, compat_row))
             finally:
                 msg_conn.close()
 
-    all_hits.sort(
-        key=lambda x: (
-            int(x.get("createTime") or 0),
-            int(x.get("sortSeq") or 0),
-            int(x.get("localId") or 0),
+    all_hit_pairs.sort(
+        key=lambda pair: (
+            int(pair[0].get("createTime") or 0),
+            int(pair[0].get("sortSeq") or 0),
+            int(pair[0].get("localId") or 0),
         ),
         reverse=True,
     )
-    total = len(all_hits)
-    hits = all_hits[offset : offset + limit]
+    total = len(all_hit_pairs)
+    page_pairs = all_hit_pairs[offset : offset + limit]
+    hits = [pair[0] for pair in page_pairs]
     has_more = (offset + len(hits)) < total
+
+    # Enrich media previews ONLY for the paged hits (<=200 rows) using XML + packed_info_data + message_resource.db
+    resource_conn: Optional[sqlite3.Connection] = None
+    resource_chat_id: Optional[int] = None
+    if any(str(h.get("renderType") or "") in {"image", "video"} for h in hits):
+        res_db_path = account_dir / "message_resource.db"
+        if res_db_path.exists():
+            try:
+                resource_conn = sqlite3.connect(str(res_db_path))
+                resource_conn.row_factory = sqlite3.Row
+                resource_chat_id = _lookup_resource_chat_id(resource_conn, conv_username)
+            except Exception:
+                resource_conn = None
+                resource_chat_id = None
+    try:
+        for h, raw_row in page_pairs:
+            _attach_hit_media_preview(
+                h,
+                raw_row=raw_row,
+                resource_conn=resource_conn,
+                resource_chat_id=resource_chat_id,
+                account_name=account_dir.name,
+                username=conv_username,
+                base_url=base_url,
+            )
+    finally:
+        if resource_conn is not None:
+            try:
+                resource_conn.close()
+            except Exception:
+                pass
 
     contact_db_path = account_dir / "contact.db"
     head_image_db_path = account_dir / "head_image.db"

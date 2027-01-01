@@ -143,15 +143,15 @@
       </div>
 
       <!-- Image thumbnail preview -->
-      <div v-if="item.imageUrl && !imgFailed" class="mt-2">
+      <div v-if="resolvedImageUrl && !imgFailed" class="mt-2">
         <button
           type="button"
           class="group relative inline-block overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800"
           title="点击查看大图"
-          @click="$emit('preview-image', item.imageUrl)"
+          @click="$emit('preview-image', resolvedImageUrl)"
         >
           <img
-            :src="item.imageUrl"
+            :src="resolvedImageUrl"
             alt="已拦截图片"
             class="max-h-40 max-w-[220px] object-contain transition-transform group-hover:scale-[1.02]"
             loading="lazy"
@@ -204,15 +204,30 @@ const props = defineProps({
 
 defineEmits(['locate', 'filter-session', 'filter-sender', 'preview-image'])
 
+const apiBase = String(useApiBase() || '/api').replace(/\/$/, '')
 const avatarBroken = ref(false)
 const imgFailed = ref(false)
 const copied = ref(false)
 
-const primaryAvatar = computed(() => {
-  if (props.compact) {
-    return props.item?.senderAvatarUrl || props.item?.sessionAvatarUrl || ''
+const normalizeMediaUrl = (raw) => {
+  const u = String(raw || '').trim()
+  if (!u) return ''
+  if (/^(?:https?:|data:|blob:)/i.test(u)) return u
+  if (u.startsWith('/api/')) return `${apiBase}${u.slice(4)}`
+  if (u.startsWith('/')) {
+    const origin = apiBase.endsWith('/api') ? apiBase.slice(0, -4) : apiBase
+    return `${origin}${u}`
   }
-  return props.item?.sessionAvatarUrl || props.item?.senderAvatarUrl || ''
+  return u
+}
+
+const resolvedImageUrl = computed(() => normalizeMediaUrl(props.item?.imageUrl))
+
+const primaryAvatar = computed(() => {
+  const raw = props.compact
+    ? (props.item?.senderAvatarUrl || props.item?.sessionAvatarUrl || '')
+    : (props.item?.sessionAvatarUrl || props.item?.senderAvatarUrl || '')
+  return normalizeMediaUrl(raw)
 })
 
 const primaryName = computed(() => {

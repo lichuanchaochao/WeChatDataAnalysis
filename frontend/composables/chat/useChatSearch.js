@@ -1912,6 +1912,8 @@ messageSearchSelectedIndex.value = prev
 await locateSearchHit(messageSearchResults.value[prev])
 }
 
+let suppressSearchWatchers = false
+
 const openSenderMessages = async (member) => {
 const uname = String(member?.username || '').trim()
 if (!uname) return
@@ -1924,16 +1926,22 @@ messageSearchPinnedSenderInfo.value = {
   memberStatus: member?.memberStatus || '',
   count: typeof member?.count === 'number' ? member.count : null
 }
-messageSearchQuery.value = ''
-messageSearchRenderType.value = ''
-messageSearchRangeDays.value = ''
-messageSearchStartDate.value = ''
-messageSearchEndDate.value = ''
-messageSearchSenderStatusFilter.value = 'all'
-messageSearchScope.value = selectedContact.value?.username ? 'conversation' : 'global'
-messageSearchOpen.value = true
-messageSearchSender.value = uname
-await nextTick()
+suppressSearchWatchers = true
+try {
+  messageSearchQuery.value = ''
+  messageSearchRenderType.value = ''
+  messageSearchRangeDays.value = ''
+  messageSearchStartDate.value = ''
+  messageSearchEndDate.value = ''
+  messageSearchSenderStatusFilter.value = 'all'
+  messageSearchScope.value = selectedContact.value?.username ? 'conversation' : 'global'
+  messageSearchSenderOptionsKey.value = ''
+  messageSearchOpen.value = true
+  messageSearchSender.value = uname
+  await nextTick()
+} finally {
+  suppressSearchWatchers = false
+}
 void ensureMessageSearchSendersLoaded()
 await runMessageSearch({ reset: true, source: 'group-member-view' })
 }
@@ -1956,6 +1964,7 @@ logSearchPhase('message-search:open:end', {
 })
 }
 watch(messageSearchScope, async (next, prev) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-scope:change', {
   previous: String(prev || '').trim(),
   next: String(next || '').trim(),
@@ -1978,6 +1987,7 @@ if (String(messageSearchQuery.value || '').trim()) {
 })
 
 watch(messageSearchRenderType, async () => {
+if (suppressSearchWatchers) return
 if (!messageSearchOpen.value) return
 closeMessageSearchSenderDropdown()
 messageSearchOffset.value = 0
@@ -1989,6 +1999,7 @@ if (hasActiveSearchCriteria.value) {
 })
 
 watch(messageSearchRangeDays, async (next, prev) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-range:change', {
   previous: String(prev || '').trim(),
   next: String(next || '').trim(),
@@ -2006,6 +2017,7 @@ if (hasActiveSearchCriteria.value) {
 })
 
 watch(messageSearchSessionType, async (next, prev) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-session-type:change', {
   previous: String(prev || '').trim(),
   next: String(next || '').trim(),
@@ -2029,6 +2041,7 @@ if (hasActiveSearchCriteria.value) {
 })
 
 watch([messageSearchStartDate, messageSearchEndDate], async ([nextStart, nextEnd], [prevStart, prevEnd]) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-custom-range:change', {
   previousStart: String(prevStart || '').trim(),
   previousEnd: String(prevEnd || '').trim(),
@@ -2048,6 +2061,7 @@ if (hasActiveSearchCriteria.value) {
 })
 
 watch(messageSearchSender, async (next, prev) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-sender:change', {
   previous: String(prev || '').trim(),
   next: String(next || '').trim(),
@@ -2069,6 +2083,7 @@ if (hasActiveSearchCriteria.value) {
 })
 
 watch(messageSearchQuery, (next, prev) => {
+if (suppressSearchWatchers) return
 logSearchPhase('message-search-query:change', {
   previousLength: String(prev || '').trim().length,
   nextLength: String(next || '').trim().length,

@@ -174,6 +174,37 @@ class TestRequestLogRedaction(unittest.TestCase):
         self.assertFalse(log_filter.filter(dependency_record))
         self.assertTrue(log_filter.filter(application_record))
 
+    def test_ai_dependency_info_debug_spam_dropped_but_warning_kept(self):
+        from wechat_decrypt_tool.ai import diagnostics
+        from wechat_decrypt_tool.request_logging import SensitiveHttpClientLogFilter
+
+        log_filter = SensitiveHttpClientLogFilter()
+        token = diagnostics.context.set({"trace_id": "t-123", "account": "acc1"})
+        try:
+            debug_rec = logging.LogRecord(
+                "wechat_decrypt_tool.chat_export_service",
+                logging.DEBUG,
+                __file__,
+                1,
+                "noisy chat_export debug",
+                (),
+                None,
+            )
+            warn_rec = logging.LogRecord(
+                "wechat_decrypt_tool.chat_export_service",
+                logging.WARNING,
+                __file__,
+                1,
+                "real warning inside ai context",
+                (),
+                None,
+            )
+            self.assertFalse(log_filter.filter(debug_rec))
+            self.assertTrue(log_filter.filter(warn_rec))
+            self.assertIn("[ai.dependency]", str(warn_rec.msg))
+        finally:
+            diagnostics.context.reset(token)
+
 
 if __name__ == "__main__":
     unittest.main()
