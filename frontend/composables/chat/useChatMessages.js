@@ -2131,7 +2131,9 @@ export const useChatMessages = ({
   }
 
   const onFileClick = async (message) => {
-    if (!message?.fileMd5) return
+    const md5 = String(message?.fileMd5 || '').trim()
+    const fileName = String(message?.title || message?.content || '').trim()
+    if (!md5 && !fileName) return
     try {
       if (!selectedAccount.value) return
       if (!selectedContact.value?.username) return
@@ -2139,11 +2141,17 @@ export const useChatMessages = ({
         account: selectedAccount.value,
         username: selectedContact.value.username,
         kind: 'file',
-        md5: message.fileMd5
+        ...(md5 ? { md5 } : {}),
+        ...(fileName ? { file_name: fileName } : {})
       })
     } catch (error) {
       console.error('打开文件夹失败:', error)
-      showErrorAlert(error?.message || '打开文件夹失败')
+      const msg = error?.message || '打开文件夹失败'
+      if (process.client && Number(error?.status || error?.statusCode || 0) === 404) {
+        window.alert(msg)
+      } else {
+        showErrorAlert(msg)
+      }
     }
   }
 

@@ -61,6 +61,7 @@ from ..media_helpers import (
     _resolve_account_wxid_dir,
     _resolve_media_path_for_kind,
     _resolve_media_path_from_hardlink,
+    _resolve_media_path_from_realtime_hardlink,
     _try_fetch_emoticon_from_remote,
     _try_find_decrypted_resource,
     _try_strip_media_prefix,
@@ -2925,6 +2926,24 @@ async def get_chat_image(
             elapsedMsLocal=round((time.perf_counter() - hardlink_started_at) * 1000.0, 1),
         )
 
+        if not p:
+            rt_hl_started_at = time.perf_counter()
+            p = await asyncio.to_thread(
+                _resolve_media_path_from_realtime_hardlink,
+                account_dir,
+                roots[0],
+                md5=str(md5),
+                kind="image",
+                username=username,
+                extra_roots=roots[1:],
+            )
+            trace(
+                "source:realtime-hardlink-lookup",
+                found=bool(p),
+                path=str(p or ""),
+                elapsedMsLocal=round((time.perf_counter() - rt_hl_started_at) * 1000.0, 1),
+            )
+
         # Fast fallback for thumbnails not indexed by hardlink.db: scan only this chat's attach directory.
         # Keep this before the file_id fallback: file_id search can be very expensive on large WeChat folders,
         # while md5 + conversation-scoped attach probing usually resolves current chat images in milliseconds.
@@ -4470,6 +4489,7 @@ async def open_chat_media_folder(
     kind: str,
     md5: Optional[str] = None,
     file_id: Optional[str] = None,
+    file_name: Optional[str] = None,
     server_id: Optional[int] = None,
     account: Optional[str] = None,
     username: Optional[str] = None,
@@ -4485,28 +4505,13 @@ async def open_chat_media_folder(
         if not server_id:
             raise HTTPException(status_code=400, detail="Missing server_id.")
 
-        media_db_path = account_dir / "media_0.db"
-        if not media_db_path.exists():
-            raise HTTPException(status_code=404, detail="media_0.db not found.")
-
-        conn = sqlite3.connect(str(media_db_path))
-        conn.row_factory = sqlite3.Row
-        try:
-            row = conn.execute(
-                "SELECT voice_data FROM VoiceInfo WHERE svr_id = ? ORDER BY create_time DESC LIMIT 1",
-                (int(server_id),),
-            ).fetchone()
-        except Exception:
-            row = None
-        finally:
-            conn.close()
-
-        if not row or row[0] is None:
-            raise HTTPException(status_code=404, detail="Voice not found.")
-
-        data = bytes(row[0]) if isinstance(row[0], (memoryview, bytearray)) else row[0]
-        if not isinstance(data, (bytes, bytearray)):
-            data = bytes(data)
+        # 复用统一语音加载器（同时支持 WCDB_REALTIME 实时库与解密 media_*.db）
+        data = await asyncio.to_thread(load_voice_data, account_dir, int(server_id))
+        if not data:
+            raise HTTPException(
+                status_code=404,
+                detail="本机尚未缓存该语音数据，请先在电脑端微信播放一次后再试。",
+            )
 
         payload, ext, _media_type = _convert_silk_to_browser_audio(data, preferred_format="mp3")
         if not payload:
@@ -4521,22 +4526,46 @@ async def open_chat_media_folder(
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to export voice: {e}")
     else:
-        if not md5 and not file_id:
+        clean_file_name = str(file_name or "").strip()
+        if not md5 and not file_id and not (kind_key == "file" and clean_file_name):
             raise HTTPException(status_code=400, detail="Missing md5/file_id.")
 
         if md5 and (not file_id) and (not _is_valid_md5(str(md5))):
             file_id = str(md5)
             md5 = None
 
-        if md5:
-            p = _resolve_media_path_for_kind(account_dir, kind=kind_key, md5=str(md5), username=username)
+        if md5 or (kind_key == "file" and clean_file_name):
+            p = await asyncio.to_thread(
+                _resolve_media_path_for_kind,
+                account_dir,
+                kind_key,
+                str(md5 or ""),
+                username,
+                True,
+                prefer_cache=True,
+                file_name=clean_file_name or None,
+            )
+        if (not p) and kind_key in {"video", "video_thumb"} and md5:
+            wxid_dir = _resolve_account_wxid_dir(account_dir)
+            db_storage_dir = _resolve_account_db_storage_dir(account_dir)
+            vid_path, _tok = await asyncio.to_thread(
+                _resolve_video_path_from_realtime_hardlink,
+                account_dir=account_dir,
+                md5=str(md5),
+                wxid_dir=wxid_dir,
+                db_storage_dir=db_storage_dir,
+                want_thumb=(kind_key == "video_thumb"),
+            )
+            if vid_path:
+                p = vid_path
         if (not p) and file_id:
             wxid_dir = _resolve_account_wxid_dir(account_dir)
             db_storage_dir = _resolve_account_db_storage_dir(account_dir)
             for r in [wxid_dir, db_storage_dir]:
                 if not r:
                     continue
-                hit = _fallback_search_media_by_file_id(
+                hit = await asyncio.to_thread(
+                    _fallback_search_media_by_file_id,
                     str(r),
                     str(file_id),
                     kind=str(kind_key),
@@ -4700,7 +4729,16 @@ async def open_chat_media_folder(
             candidates.append(account_dir)
             p = candidates[0]
         else:
-            raise HTTPException(status_code=404, detail="File not found.")
+            not_found_hints = {
+                "file": "该文件尚未下载到本机：请先在电脑端微信点击接收一次（或在微信「设置 → 文件管理」中开启「文件自动下载」），落盘后即可直接在此打开。",
+                "video": "该视频尚未下载到本机：请先在电脑端微信点击播放下载一次，落盘后即可直接打开。",
+                "video_thumb": "本机未找到该视频封面缓存，请先在电脑端微信查看该视频后再试。",
+                "image": "本机未找到该图片原文件：请先在电脑端微信点开查看原图后再试。",
+            }
+            raise HTTPException(
+                status_code=404,
+                detail=not_found_hints.get(kind_key, "本机未找到该媒体文件，请先在电脑端微信点击加载后再试。"),
+            )
 
     try:
         target = str(p.resolve())

@@ -170,6 +170,15 @@
 
       <div class="flex items-center gap-1.5 shrink-0">
         <button
+          v-if="canOpenMediaFolder"
+          type="button"
+          class="rounded-md border border-gray-200 dark:border-gray-700 px-2 py-1 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:border-[#07C160] hover:text-[#07C160] disabled:opacity-50 transition-colors"
+          :disabled="openingMedia"
+          @click="openRevokedMedia"
+        >
+          {{ openingMedia ? '定位中…' : '打开位置' }}
+        </button>
+        <button
           v-if="item.hasOriginal && item.contentText && item.messageType !== 'image'"
           type="button"
           class="rounded-md border border-gray-200 dark:border-gray-700 px-2 py-1 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
@@ -190,11 +199,15 @@
         </button>
       </div>
     </div>
+    <div v-if="openMediaNotice" class="mt-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+      {{ openMediaNotice }}
+    </div>
   </article>
 </template>
 
 <script setup>
 import { computed, ref } from 'vue'
+import { useChatAccountsStore } from '~/stores/chatAccounts'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -204,10 +217,56 @@ const props = defineProps({
 
 defineEmits(['locate', 'filter-session', 'filter-sender', 'preview-image'])
 
+const api = useApi()
+const chatAccounts = useChatAccountsStore()
 const apiBase = String(useApiBase() || '/api').replace(/\/$/, '')
 const avatarBroken = ref(false)
 const imgFailed = ref(false)
 const copied = ref(false)
+const openingMedia = ref(false)
+const openMediaNotice = ref('')
+
+const canOpenMediaFolder = computed(() => {
+  if (!props.item?.hasOriginal) return false
+  const t = String(props.item?.messageType || '')
+  if (t === 'file') return Boolean(props.item?.meta?.fileMd5 || props.item?.meta?.fileName)
+  if (t === 'video') return Boolean(props.item?.meta?.videoMd5 || props.item?.meta?.fileId)
+  if (t === 'voice') return Boolean(props.item?.serverId && props.item.serverId !== '0')
+  if (t === 'image') return Boolean(props.item?.meta?.md5)
+  return false
+})
+
+const openRevokedMedia = async () => {
+  if (openingMedia.value || !canOpenMediaFolder.value) return
+  const account = String(chatAccounts.selectedAccount || '').trim()
+  if (!account) return
+  const t = String(props.item?.messageType || '')
+  const params = {
+    account,
+    username: String(props.item?.sessionUsername || '').trim(),
+    kind: t,
+  }
+  if (t === 'file') {
+    if (props.item?.meta?.fileMd5) params.md5 = props.item.meta.fileMd5
+    if (props.item?.meta?.fileName) params.file_name = props.item.meta.fileName
+  } else if (t === 'video') {
+    if (props.item?.meta?.videoMd5) params.md5 = props.item.meta.videoMd5
+    if (props.item?.meta?.fileId) params.file_id = props.item.meta.fileId
+  } else if (t === 'voice') {
+    params.server_id = props.item.serverId
+  } else if (t === 'image') {
+    if (props.item?.meta?.md5) params.md5 = props.item.meta.md5
+  }
+  openingMedia.value = true
+  openMediaNotice.value = ''
+  try {
+    await api.openChatMediaFolder(params)
+  } catch (err) {
+    openMediaNotice.value = err?.message || '打开位置失败'
+  } finally {
+    openingMedia.value = false
+  }
+}
 
 const normalizeMediaUrl = (raw) => {
   const u = String(raw || '').trim()

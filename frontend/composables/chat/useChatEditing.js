@@ -199,21 +199,30 @@ export const useChatEditing = ({
       if (kind === 'voice') {
         params.server_id = message.serverIdStr || message.serverId
       } else if (kind === 'file') {
-        params.md5 = message.fileMd5
+        if (message.fileMd5) params.md5 = message.fileMd5
+        const fileName = String(message.title || message.content || '').trim()
+        if (fileName) params.file_name = fileName
       } else if (kind === 'image') {
         if (message.imageMd5) params.md5 = message.imageMd5
         else if (message.imageFileId) params.file_id = message.imageFileId
       } else if (kind === 'emoji') {
         params.md5 = message.emojiMd5
       } else if (kind === 'video') {
-        params.md5 = message.videoMd5
+        if (message.videoMd5) params.md5 = message.videoMd5
         if (message.videoFileId) params.file_id = message.videoFileId
       } else if (kind === 'video_thumb') {
-        params.md5 = message.videoThumbMd5
+        if (message.videoThumbMd5) params.md5 = message.videoThumbMd5
         if (message.videoThumbFileId) params.file_id = message.videoThumbFileId
       }
 
       await api.openChatMediaFolder(params)
+    } catch (error) {
+      const msg = error?.message || '打开文件夹失败'
+      if (process.client && Number(error?.status || error?.statusCode || 0) === 404) {
+        window.alert(msg)
+      } else {
+        showErrorAlert(msg)
+      }
     } finally {
       closeContextMenu()
     }

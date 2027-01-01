@@ -4257,6 +4257,225 @@ def _convert_silk_to_browser_audio(
     return data, "silk", "audio/silk"
 
 
+def _resolve_media_path_from_realtime_hardlink(
+    account_dir: Path,
+    wxid_dir: Path,
+    *,
+    md5: str,
+    kind: str,
+    username: Optional[str],
+    extra_roots: Optional[list[Path]] = None,
+) -> Optional[Path]:
+    """Query live encrypted db_storage/hardlink/hardlink.db via WCDB_REALTIME for newly received media."""
+    md5_clean = str(md5 or "").strip().lower()
+    if not md5_clean:
+        return None
+    kind_key = str(kind or "").lower().strip()
+    if kind_key == "image":
+        prefixes = ["image_hardlink_info"]
+    elif kind_key == "emoji":
+        prefixes = ["emoji_hardlink_info", "emotion_hardlink_info", "image_hardlink_info"]
+    elif kind_key in {"video", "video_thumb"}:
+        prefixes = ["video_hardlink_info"]
+    elif kind_key == "file":
+        prefixes = ["file_hardlink_info"]
+    else:
+        return None
+
+    try:
+        from .account_source_policy import account_prefers_decrypted_snapshot
+        if account_prefers_decrypted_snapshot(account_dir):
+            return None
+        from .wcdb_realtime import WCDB_REALTIME, exec_query as _rt_exec_query
+        conn = WCDB_REALTIME.ensure_connected(account_dir, timeout=5.0)
+        hardlink_db_path = Path(conn.db_storage_dir) / "hardlink" / "hardlink.db"
+        if not hardlink_db_path.exists():
+            return None
+
+        with conn.lock:
+            tbl_rows = _rt_exec_query(
+                conn.handle,
+                kind="hardlink",
+                path=str(hardlink_db_path),
+                sql="SELECT name FROM sqlite_master WHERE type='table'",
+            ) or []
+            table_names = [str(r.get("name") or "").strip() for r in tbl_rows if r and r.get("name")]
+
+            dir2id_map: dict[int, str] = {}
+            dir2id_tbl = next((t for t in table_names if t.lower() == "dir2id"), "")
+            if dir2id_tbl:
+                try:
+                    d_rows = _rt_exec_query(
+                        conn.handle,
+                        kind="hardlink",
+                        path=str(hardlink_db_path),
+                        sql=f'SELECT rowid, username FROM "{dir2id_tbl}"',
+                    ) or []
+                    for dr in d_rows:
+                        try:
+                            rid = int(dr.get("rowid") or 0)
+                            val = str(dr.get("username") or "").strip()
+                            if rid > 0 and val:
+                                dir2id_map[rid] = val
+                        except Exception:
+                            continue
+                except Exception:
+                    dir2id_map = {}
+
+            md5_lit = "'" + md5_clean.replace("'", "''") + "'"
+            for prefix in prefixes:
+                # Prefer highest versioned table (e.g. file_hardlink_info_v4 > v3)
+                matched_tables = sorted(
+                    [t for t in table_names if t.lower().startswith(prefix.lower())],
+                    reverse=True,
+                )
+                for tname in matched_tables:
+                    safe_t = '"' + tname.replace('"', '""') + '"'
+                    try:
+                        rows = _rt_exec_query(
+                            conn.handle,
+                            kind="hardlink",
+                            path=str(hardlink_db_path),
+                            sql=(
+                                f"SELECT dir1, dir2, file_name, file_size, modify_time FROM {safe_t} "
+                                f"WHERE LOWER(md5) = {md5_lit} "
+                                "ORDER BY modify_time DESC, dir1 DESC, rowid DESC LIMIT 5"
+                            ),
+                        ) or []
+                    except Exception:
+                        continue
+                    for row in rows:
+                        entry = _HardlinkEntry(
+                            file_name=str(row.get("file_name") or "").strip(),
+                            file_size=int(row.get("file_size") or 0),
+                            modify_time=int(row.get("modify_time") or 0),
+                            dir1=int(row.get("dir1") or 0),
+                            dir2=int(row.get("dir2") or 0),
+                            dir_name=str(dir2id_map.get(int(row.get("dir2") or 0)) or str(row.get("dir2") or "")).strip(),
+                        )
+                        resolved = _resolve_hardlink_entry_path(
+                            kind=kind_key,
+                            entry=entry,
+                            wxid_dir=wxid_dir,
+                            username=username,
+                            extra_roots=extra_roots,
+                        )
+                        if resolved is not None:
+                            return resolved
+    except Exception:
+        return None
+    return None
+
+
+def _file_content_md5_matches(path: Path, expected_md5: str, *, max_bytes: int = 80 * 1024 * 1024) -> bool:
+    target = str(expected_md5 or "").strip().lower()
+    if not target or len(target) != 32:
+        return False
+    try:
+        st = path.stat()
+        if st.st_size <= 0 or st.st_size > max_bytes:
+            return False
+        h = hashlib.md5()
+        with path.open("rb") as f:
+            while True:
+                chunk = f.read(256 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest().lower() == target
+    except Exception:
+        return False
+
+
+def _fallback_search_file_by_name_or_md5(
+    wxid_dir: Optional[Path],
+    *,
+    file_name: Optional[str] = None,
+    md5: Optional[str] = None,
+) -> Optional[Path]:
+    """Locate downloaded WeChat files in msg/file/ by original filename and/or file content MD5.
+
+    WeChat 4.x stores downloaded documents under msg/file/YYYY-MM/<original_name> rather than
+    naming them by MD5, so filename + content-MD5 fallback reliably finds recently received
+    (and anti-revoke preserved) files even before decrypted hardlink.db is refreshed.
+    """
+    if not wxid_dir:
+        return None
+    file_root = Path(wxid_dir) / "msg" / "file"
+    if not file_root.is_dir():
+        return None
+
+    clean_name = Path(str(file_name or "").strip()).name if str(file_name or "").strip() else ""
+    md5_clean = str(md5 or "").strip().lower()
+    has_valid_md5 = len(md5_clean) == 32 and all(c in "0123456789abcdef" for c in md5_clean)
+
+    # Collect subdirectories newest-first (e.g. 2027-01, 2026-12, ...) plus root itself
+    try:
+        subdirs = sorted(
+            [d for d in file_root.iterdir() if d.is_dir()],
+            key=lambda p: p.name,
+            reverse=True,
+        )
+    except Exception:
+        subdirs = []
+    search_dirs = subdirs + [file_root]
+
+    # Pass 1: fast match by exact filename (or WeChat duplicate suffix like "name(1).pdf")
+    if clean_name:
+        name_lower = clean_name.lower()
+        stem_lower = Path(clean_name).stem.lower()
+        suffix_lower = Path(clean_name).suffix.lower()
+        name_candidates: list[Path] = []
+        for d in search_dirs:
+            direct = d / clean_name
+            try:
+                if direct.is_file():
+                    name_candidates.append(direct)
+            except Exception:
+                pass
+            try:
+                for entry in d.iterdir():
+                    if not entry.is_file():
+                        continue
+                    en_low = entry.name.lower()
+                    if en_low == name_lower:
+                        if entry not in name_candidates:
+                            name_candidates.append(entry)
+                    elif suffix_lower and en_low.endswith(suffix_lower) and en_low.startswith(stem_lower + "("):
+                        name_candidates.append(entry)
+            except Exception:
+                continue
+
+        if name_candidates:
+            # Sort newest first so duplicate downloads pick latest unless MD5 disambiguates
+            name_candidates.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+            if has_valid_md5:
+                for cand in name_candidates:
+                    if _file_content_md5_matches(cand, md5_clean):
+                        return cand
+            return name_candidates[0]
+
+    # Pass 2: MD5 content match across recent files in msg/file/ (handles requests that only pass md5)
+    if has_valid_md5:
+        recent_files: list[tuple[float, Path]] = []
+        for d in search_dirs[:12]:
+            try:
+                for entry in d.iterdir():
+                    try:
+                        if entry.is_file():
+                            recent_files.append((entry.stat().st_mtime, entry))
+                    except Exception:
+                        continue
+            except Exception:
+                continue
+        recent_files.sort(key=lambda pair: pair[0], reverse=True)
+        for _mtime, cand in recent_files[:200]:
+            if _file_content_md5_matches(cand, md5_clean):
+                return cand
+
+    return None
+
+
 def _resolve_media_path_for_kind(
     account_dir: Path,
     kind: str,
@@ -4265,14 +4484,14 @@ def _resolve_media_path_for_kind(
     allow_fallback_scan: bool = True,
     *,
     prefer_cache: bool = True,
+    file_name: Optional[str] = None,
 ) -> Optional[Path]:
-    if not md5:
+    kind_key = str(kind or "").strip().lower()
+    if not md5 and not (kind_key == "file" and str(file_name or "").strip()):
         return None
 
-    kind_key = str(kind or "").strip().lower()
-
     # 优先查找解密后的资源目录（图片、表情、视频缩略图）
-    if prefer_cache and kind_key in {"image", "emoji", "video_thumb"}:
+    if prefer_cache and md5 and kind_key in {"image", "emoji", "video_thumb"}:
         decrypted_path = _try_find_decrypted_resource(account_dir, md5.lower())
         if decrypted_path:
             logger.debug(f"找到解密资源: {decrypted_path}")
@@ -4295,15 +4514,35 @@ def _resolve_media_path_for_kind(
     if not roots:
         return None
 
-    p = _resolve_media_path_from_hardlink(
-        hardlink_db_path,
-        roots[0],
-        md5=str(md5),
-        kind=str(kind),
-        username=username,
-        extra_roots=roots[1:],
-    )
-    if (not p) and wxid_dir and allow_fallback_scan:
+    p: Optional[Path] = None
+    if md5:
+        p = _resolve_media_path_from_hardlink(
+            hardlink_db_path,
+            roots[0],
+            md5=str(md5),
+            kind=str(kind),
+            username=username,
+            extra_roots=roots[1:],
+        )
+        # 实时库 hardlink.db 兜底：解决上次全量解密后新收到的文件/视频/图片无法定位的问题
+        if not p:
+            p = _resolve_media_path_from_realtime_hardlink(
+                account_dir,
+                roots[0],
+                md5=str(md5),
+                kind=str(kind),
+                username=username,
+                extra_roots=roots[1:],
+            )
+
+    if (not p) and kind_key == "file" and wxid_dir and allow_fallback_scan:
+        p = _fallback_search_file_by_name_or_md5(
+            wxid_dir,
+            file_name=file_name,
+            md5=md5,
+        )
+
+    if (not p) and md5 and wxid_dir and allow_fallback_scan:
         hit = _fallback_search_media_by_md5(str(wxid_dir), str(md5), kind=kind_key)
         if hit:
             p = Path(hit)

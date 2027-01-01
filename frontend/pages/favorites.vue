@@ -510,16 +510,21 @@ const openVideoPreview = (url, poster = '') => {
 const closePreview = () => Object.assign(preview, { kind: '', url: '', poster: '' })
 
 const onFileClick = async (message) => {
-  if (!message?.fileMd5) return
+  const md5 = String(message?.fileMd5 || '').trim()
+  const fileName = String(message?.title || message?.content || '').trim()
+  if (!md5 && !fileName) return
   try {
     await api.openChatMediaFolder({
       account: selectedAccount.value,
       username: message?.sourceUsername || '',
       kind: 'file',
-      md5: message.fileMd5,
+      ...(md5 ? { md5 } : {}),
+      ...(fileName ? { file_name: fileName } : {}),
     })
-  } catch {
-    // The file card remains useful even when the original attachment is not cached locally.
+  } catch (error) {
+    if (process.client && error?.message) {
+      window.alert(error.message)
+    }
   }
 }
 

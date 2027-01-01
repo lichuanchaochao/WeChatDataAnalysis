@@ -229,6 +229,11 @@ def _parse_original_message(
         msg_type = "video"
         type_label = "视频"
         content_text = "[视频]"
+        vid_md5 = _extract_xml_attr(body, "md5") or _extract_md5_from_packed_info(row.get("packed_info_data"))
+        if vid_md5:
+            extra_meta["videoMd5"] = vid_md5
+        if local_id > 0 and create_time > 0:
+            extra_meta["fileId"] = f"{local_id}_{create_time}"
     elif local_type == 47:
         msg_type = "emoji"
         type_label = "表情"
@@ -260,6 +265,19 @@ def _parse_original_message(
             msg_type = "file"
             type_label = "文件"
             content_text = f"[文件] {title}" if title else "[文件]"
+            if title:
+                extra_meta["fileName"] = title
+            f_md5 = str(
+                app_info.get("fileMd5")
+                or _extract_xml_tag_text(body, "md5")
+                or _extract_xml_attr(body, "md5")
+                or _extract_md5_from_packed_info(row.get("packed_info_data"))
+                or ""
+            ).strip()
+            if f_md5:
+                extra_meta["fileMd5"] = f_md5
+            if app_info.get("fileSize"):
+                extra_meta["fileSize"] = app_info["fileSize"]
         elif render_type == "link":
             msg_type = "link"
             type_label = "链接"
