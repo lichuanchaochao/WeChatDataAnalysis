@@ -634,16 +634,41 @@
                 </div>
               </div>
 
-              <!-- 加载更多 -->
+              <!-- 加载更多 / 加载全部 -->
               <div v-if="messageSearchHasMore" class="sidebar-load-more">
                 <button
                   type="button"
                   class="sidebar-load-more-btn"
-                  :disabled="messageSearchLoading"
+                  :disabled="messageSearchLoading || messageSearchLoadingAll"
                   @click="loadMoreSearchResults"
                 >
-                  {{ messageSearchLoading ? '加载中...' : '加载更多' }}
+                  {{ messageSearchLoading && !messageSearchLoadingAll ? '加载中...' : '加载更多' }}
                 </button>
+                <button
+                  v-if="messageSearchLoadingAll"
+                  type="button"
+                  class="sidebar-load-all-btn sidebar-load-all-btn--stop"
+                  title="点击停止继续加载"
+                  @click="stopLoadAllSearchResults"
+                >
+                  停止 ({{ messageSearchResults.length }}/{{ messageSearchTotal || '?' }})
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="sidebar-load-all-btn"
+                  :disabled="messageSearchLoading"
+                  title="连续加载当前筛选下的全部发言"
+                  @click="loadAllSearchResults"
+                >
+                  加载全部{{ messageSearchTotal > messageSearchResults.length ? ` (剩 ${messageSearchTotal - messageSearchResults.length})` : '' }}
+                </button>
+              </div>
+              <div
+                v-else-if="messageSearchResults.length > 0 && !messageSearchLoading"
+                class="py-3 text-center text-[11px] text-[var(--app-text-muted,#9ca3af)]"
+              >
+                已加载全部（共 {{ messageSearchResults.length }} 条）
               </div>
             </div>
 

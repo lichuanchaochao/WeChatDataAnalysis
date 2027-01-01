@@ -1359,6 +1359,8 @@
   .sidebar-result-card {
     @apply px-4 py-3 cursor-pointer transition-all duration-150 hover:bg-gray-50;
     border-left: 3px solid transparent;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 72px;
   }
 
   .sidebar-result-row {
@@ -1415,11 +1417,19 @@
   }
 
   .sidebar-load-more {
-    @apply px-4 py-3;
+    @apply px-4 py-3 flex items-center gap-2;
   }
 
   .sidebar-load-more-btn {
-    @apply w-full text-xs px-3 py-2 rounded-md border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 transition-colors disabled:opacity-50;
+    @apply flex-1 min-w-0 text-xs px-3 py-2 rounded-md border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 transition-colors disabled:opacity-50 whitespace-nowrap;
+  }
+
+  .sidebar-load-all-btn {
+    @apply flex-1 min-w-0 text-xs px-3 py-2 rounded-md border border-[#07C160]/35 bg-[#07C160]/10 hover:bg-[#07C160]/20 text-[#07C160] font-medium transition-colors disabled:opacity-50 whitespace-nowrap truncate;
+  }
+
+  .sidebar-load-all-btn--stop {
+    @apply border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-700;
   }
 
   .sidebar-empty-state {
@@ -2026,6 +2036,22 @@
   .sidebar-index-btn:hover,
   .sidebar-load-more-btn:hover {
     background-color: var(--search-item-hover);
+  }
+
+  .sidebar-load-all-btn {
+    background-color: rgba(7, 193, 96, 0.14);
+    border-color: rgba(7, 193, 96, 0.35);
+    color: #34d399;
+  }
+
+  .sidebar-load-all-btn:hover {
+    background-color: rgba(7, 193, 96, 0.24);
+  }
+
+  .sidebar-load-all-btn--stop {
+    background-color: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.38);
+    color: #fbbf24;
   }
 
   .sidebar-result-card:hover {

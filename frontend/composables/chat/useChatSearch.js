@@ -158,6 +158,8 @@ const messageSearchStartDate = ref('') // 自定义开始日期
 const messageSearchEndDate = ref('') // 自定义结束日期
 const messageSearchResults = ref([])
 const messageSearchLoading = ref(false)
+const messageSearchLoadingAll = ref(false)
+let messageSearchLoadAllToken = 0
 const messageSearchError = ref('')
 const messageSearchBackendStatus = ref('')
 const messageSearchIndexInfo = ref(null)
@@ -796,6 +798,8 @@ logSearchPhase('message-search:close', {
   resultCount: Number(messageSearchResults.value?.length || 0),
   selectedIndex: Number(messageSearchSelectedIndex.value ?? -1)
 })
+messageSearchLoadAllToken += 1
+messageSearchLoadingAll.value = false
 messageSearchOpen.value = false
 closeMessageSearchSenderDropdown()
 messageSearchError.value = ''
@@ -1048,12 +1052,17 @@ if (String(messageSearchQuery.value || '').trim()) {
 
 let messageSearchReqId = 0
 
-const runMessageSearch = async ({ reset, source = 'unknown' } = {}) => {
+const runMessageSearch = async ({ reset, source = 'unknown', limitOverride = 0 } = {}) => {
 if (!selectedAccount.value) {
   logSearchPhase('runMessageSearch:skip:no-account', buildRunSearchLogDetails({ source, reset }))
-  return
+  return { ok: false, hitsCount: 0, hasMore: false }
 }
 ensureMessageSearchScopeValid()
+
+if (reset) {
+  messageSearchLoadAllToken += 1
+  messageSearchLoadingAll.value = false
+}
 
 const q = String(messageSearchQuery.value || '').trim()
 const sender = String(messageSearchSender.value || '').trim()
@@ -1067,7 +1076,7 @@ if (!q && !sender) {
   messageSearchBackendStatus.value = ''
   messageSearchTotal.value = 0
   stopMessageSearchIndexPolling()
-  return
+  return { ok: false, hitsCount: 0, hasMore: false }
 }
 
 if (reset) {
@@ -1087,12 +1096,13 @@ logSearchPhase('runMessageSearch:request:start', {
 })
 
 const scope = String(messageSearchScope.value || 'conversation')
+const pageLimit = Number(limitOverride) > 0 ? Math.min(200, Math.floor(Number(limitOverride))) : messageSearchLimit
 
 const params = {
   account: selectedAccount.value,
   source: DEFAULT_CHAT_SOURCE,
   q,
-  limit: messageSearchLimit,
+  limit: pageLimit,
   offset: messageSearchOffset.value
 }
 
@@ -1246,14 +1256,16 @@ try {
   if (!privacyMode.value && reset && hits.length > 0) {
     saveSearchHistory(q)
   }
+  return { ok: true, hitsCount: hits.length, hasMore: !!resp?.hasMore }
 } catch (e) {
-  if (reqId !== messageSearchReqId) return
+  if (reqId !== messageSearchReqId) return { ok: false, hitsCount: 0, hasMore: false }
   messageSearchError.value = e?.message || '搜索失败'
   logSearchPhase('runMessageSearch:error', {
     ...buildRunSearchLogDetails({ source, reset }),
     reqId,
     error: String(e?.message || e || '')
   })
+  return { ok: false, hitsCount: 0, hasMore: false }
 } finally {
   if (reqId === messageSearchReqId) {
     messageSearchLoading.value = false
@@ -1269,9 +1281,42 @@ try {
 
 const loadMoreSearchResults = async () => {
 if (!messageSearchHasMore.value) return
-if (messageSearchLoading.value) return
-messageSearchOffset.value = Number(messageSearchOffset.value || 0) + messageSearchLimit
+if (messageSearchLoading.value || messageSearchLoadingAll.value) return
+messageSearchOffset.value = messageSearchResults.value.length
 await runMessageSearch({ reset: false, source: 'load-more' })
+}
+
+const stopLoadAllSearchResults = () => {
+messageSearchLoadAllToken += 1
+messageSearchLoadingAll.value = false
+}
+
+const MAX_LOAD_ALL_RESULTS = 10000
+
+const loadAllSearchResults = async () => {
+if (!messageSearchHasMore.value) return
+if (messageSearchLoading.value || messageSearchLoadingAll.value) return
+const token = ++messageSearchLoadAllToken
+messageSearchLoadingAll.value = true
+try {
+  while (
+    token === messageSearchLoadAllToken
+    && messageSearchOpen.value
+    && messageSearchHasMore.value
+    && messageSearchResults.value.length < MAX_LOAD_ALL_RESULTS
+  ) {
+    const prevCount = messageSearchResults.value.length
+    messageSearchOffset.value = prevCount
+    const res = await runMessageSearch({ reset: false, source: 'load-all', limitOverride: 200 })
+    if (token !== messageSearchLoadAllToken) break
+    if (!res?.ok || !res.hitsCount || messageSearchResults.value.length <= prevCount) break
+    await nextTick()
+  }
+} finally {
+  if (token === messageSearchLoadAllToken) {
+    messageSearchLoadingAll.value = false
+  }
+}
 }
 
 const exitSearchContext = async ({ resetToSaved = false } = {}) => {
@@ -2246,6 +2291,7 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
 }
 
   const resetSearchState = () => {
+    stopLoadAllSearchResults()
     closeMessageSearch()
     closeTimeSidebar()
     timeSidebarYear.value = null
@@ -2269,6 +2315,7 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
   })
 
   onUnmounted(() => {
+    stopLoadAllSearchResults()
     cancelTimeSidebarRequest()
     timeSidebarCache.clear()
     if (messageSearchDebounceTimer) clearTimeout(messageSearchDebounceTimer)
@@ -2304,6 +2351,7 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     messageSearchEndDate,
     messageSearchResults,
     messageSearchLoading,
+    messageSearchLoadingAll,
     messageSearchError,
     messageSearchBackendStatus,
     messageSearchIndexInfo,
@@ -2373,6 +2421,8 @@ if (c.scrollTop <= 240 && autoLoadReady.value && hasMoreMessages.value && !isLoa
     openMessageSearch,
     runMessageSearch,
     loadMoreSearchResults,
+    loadAllSearchResults,
+    stopLoadAllSearchResults,
     exitSearchContext,
     returnToLatestMessages,
     locateSearchHit,
