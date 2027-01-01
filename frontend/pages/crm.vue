@@ -3104,8 +3104,11 @@ watch(selectedAccount, async () => {
 })
 
 watch(() => [route.query?.tab, route.query?.username], () => {
+  if (!String(route.path || '').startsWith('/crm')) return
   void applyRouteQuery()
 })
+
+let crmMountedOnce = false
 
 onMounted(async () => {
   restoreLayout()
@@ -3113,18 +3116,21 @@ onMounted(async () => {
   const hadCache = hydrateFromCache(selectedAccount.value)
   if (hadCache) {
     // 0ms 秒开已缓存数据，并在后台静默增量刷新
-    void applyRouteQuery()
+    if (String(route.path || '').startsWith('/crm')) void applyRouteQuery()
     const cached = crmCache.get(selectedAccount.value)
     if (!cached?.updatedAt || Date.now() - cached.updatedAt > 25000) {
       void refreshAll()
     }
   } else {
     await refreshAll()
-    await applyRouteQuery()
+    if (String(route.path || '').startsWith('/crm')) await applyRouteQuery()
   }
+  crmMountedOnce = true
 })
 
 onActivated(() => {
+  if (!crmMountedOnce) return
+  if (!String(route.path || '').startsWith('/crm')) return
   void applyRouteQuery()
   const cached = crmCache.get(selectedAccount.value)
   if (!cached?.updatedAt || Date.now() - cached.updatedAt > 25000) {

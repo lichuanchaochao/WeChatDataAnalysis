@@ -137,7 +137,7 @@
         <!-- Footer hint -->
         <div class="flex items-center justify-between border-t border-gray-100 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-900/40 px-4 py-2 text-[11px] text-gray-400">
           <span>↑↓ 选择 · Enter 直达聊天 · 点击右侧按钮直达画像或撤回</span>
-          <span>Ctrl+K 随时呼出</span>
+          <span>Ctrl+K / 聊天页 Ctrl+Shift+K</span>
         </div>
       </div>
     </div>

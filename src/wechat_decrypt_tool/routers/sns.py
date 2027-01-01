@@ -28,6 +28,7 @@ from ..account_source_policy import account_prefers_decrypted_snapshot
 from ..chat_helpers import _load_contact_rows, _pick_display_name, _resolve_account_dir
 from ..logging_config import get_logger
 from ..source_fallback import build_source_fallback_meta, normalize_data_source
+from ..wechat_image_proxy import proxy_wechat_image
 from ..media_helpers import _read_and_maybe_decrypt_media, _resolve_account_wxid_dir
 from ..path_fix import PathFixRoute
 from ..perf_trace import create_perf_trace
@@ -831,6 +832,66 @@ def _build_location_text(node: Optional[ET.Element]) -> str:
     return ""
 
 
+def _load_sns_like_contacts(names: list[str], contact_db_path: Path) -> dict[str, dict[str, Any]]:
+    contacts: dict[str, dict[str, Any]] = {}
+    unique_names = list(dict.fromkeys(names))
+    if contact_db_path.exists():
+        for start in range(0, len(unique_names), 500):
+            contacts.update(_load_contact_rows(contact_db_path, unique_names[start:start + 500]))
+    return contacts
+
+
+def _resolve_sns_like_names(
+    names: list[str],
+    contact_db_path: Path,
+    nicknames: Optional[dict[str, str]] = None,
+    contacts: Optional[dict[str, dict[str, Any]]] = None,
+) -> list[str]:
+    nicknames = nicknames or {}
+    if not names:
+        return []
+    try:
+        if contacts is None:
+            contacts = _load_sns_like_contacts(names, contact_db_path)
+        return [_pick_display_name(contacts.get(name), nicknames.get(name) or name) for name in names]
+    except sqlite3.Error:
+        logger.warning("[sns] unable to resolve like contact names", exc_info=True)
+        return [nicknames.get(name) or name for name in names]
+
+
+def _resolve_sns_comment_names(
+    comments: list[dict[str, Any]],
+    contact_db_path: Path,
+    contacts: Optional[dict[str, dict[str, Any]]] = None,
+) -> list[dict[str, Any]]:
+    """Resolve reply targets from contacts or other comments on the same post."""
+    entries = [c for c in comments if isinstance(c, dict)]
+    names = [str(c.get("refUsername") or c.get("refUserName") or "").strip() for c in entries]
+    if contacts is None:
+        try:
+            contacts = _load_sns_like_contacts([name for name in names if name], contact_db_path)
+        except sqlite3.Error:
+            logger.warning("[sns] unable to resolve comment contact names", exc_info=True)
+            contacts = {}
+    participants = {
+        str(c.get("username") or "").strip(): str(c.get("nickname") or "").strip()
+        for c in entries
+        if c.get("username") and c.get("nickname")
+    }
+    resolved = []
+    for comment in comments:
+        if not isinstance(comment, dict):
+            resolved.append(comment)
+            continue
+        item = dict(comment)
+        username = str(item.get("refUsername") or item.get("refUserName") or "").strip()
+        if username:
+            fallback = str(item.get("refNickname") or participants.get(username) or username).strip()
+            item["refNickname"] = _pick_display_name(contacts.get(username), fallback)
+        resolved.append(item)
+    return resolved
+
+
 def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]:
     out: dict[str, Any] = {
         "username": fallback_username,
@@ -840,6 +901,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
         "sourceName": "",
         "media": [],
         "likes": [],
+        "likeNicknames": {},
         "comments": [],
         "type": 1,  # 默认类型
         "title": "",
@@ -1168,6 +1230,20 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             v = str(u.text).strip()
             if v:
                 likes.append(v)
+        nicknames: dict[str, str] = {}
+        for entry in root.findall(".//LocalExtraInfo/like_user_list/user_comment"):
+            if _safe_int(entry.findtext("b_deleted")) or _safe_int(entry.findtext("type")) == 2:
+                continue
+            if entry.findtext("content") or entry.find(".//emojiinfo") is not None or entry.find(".//imageinfo") is not None:
+                continue
+            username = (entry.findtext("username") or "").strip()
+            nickname = (entry.findtext("nickname") or "").strip()
+            name = username or nickname
+            if name and name not in likes:
+                likes.append(name)
+            if username and nickname:
+                nicknames[username] = nickname
+        out["likeNicknames"] = nicknames
     except Exception:
         likes = []
     out["likes"] = likes
@@ -2453,8 +2529,8 @@ def list_sns_timeline(
                     "location": str(parsed2.get("location") or ""),
                     "sourceName": str(parsed2.get("sourceName") or ""),
                     "media": parsed2.get("media") or [],
-                    "likes": parsed2.get("likes") or [],
-                    "comments": parsed2.get("comments") or [],
+                    "likes": _resolve_sns_like_names(parsed2.get("likes") or [], contact_db_path, parsed2.get("likeNicknames")),
+                    "comments": _resolve_sns_comment_names(parsed2.get("comments") or [], contact_db_path),
                     "type": post_type2,
                     "title": parsed2.get("title", ""),
                     "contentUrl": parsed2.get("contentUrl", ""),
@@ -2662,8 +2738,8 @@ def list_sns_timeline(
                     "location": str(parsed3.get("location") or ""),
                     "sourceName": str(parsed3.get("sourceName") or ""),
                     "media": parsed3.get("media") or [],
-                    "likes": parsed3.get("likes") or [],
-                    "comments": parsed3.get("comments") or [],
+                    "likes": _resolve_sns_like_names(parsed3.get("likes") or [], contact_db_path, parsed3.get("likeNicknames")),
+                    "comments": _resolve_sns_comment_names(parsed3.get("comments") or [], contact_db_path),
                     "type": post_type3,
                     "title": parsed3.get("title", ""),
                     "contentUrl": parsed3.get("contentUrl", ""),
@@ -2856,7 +2932,7 @@ def list_sns_timeline(
             content_desc = str(r.get("contentDesc") or "")
             media = r.get("media") if isinstance(r.get("media"), list) else []
             likes = r.get("likes") if isinstance(r.get("likes"), list) else []
-            likes = [_clean_name(x) for x in likes if _clean_name(x)]
+            likes = _resolve_sns_like_names([_clean_name(x) for x in likes if _clean_name(x)], contact_db_path)
             comments = r.get("comments") if isinstance(r.get("comments"), list) else []
 
             # WeFlow: live photo / SNS video decryption key comes from `<enc key="...">` in raw XML.
@@ -2890,6 +2966,8 @@ def list_sns_timeline(
                 xml = content_by_tid.get(int(tid_s))
                 if xml:
                     parsed = _parse_timeline_xml(xml, uname)
+                    if parsed.get("likes"):
+                        likes = _resolve_sns_like_names(parsed["likes"], contact_db_path, parsed.get("likeNicknames"))
                     if parsed.get("location"):
                         location = str(parsed.get("location") or "")
                     sn0 = str(parsed.get("sourceName") or "").strip()
@@ -2976,7 +3054,7 @@ def list_sns_timeline(
                     "sourceName": str(source_name or ""),
                     "media": media,
                     "likes": likes,
-                    "comments": comments,
+                    "comments": _resolve_sns_comment_names(comments, contact_db_path),
                     "type": post_type,
                     "title": title,
                     "contentUrl": content_url,
@@ -3973,41 +4051,8 @@ async def get_sns_media(
 
 
 @router.get("/api/sns/article_thumb", summary="提取公众号文章封面图")
-async def proxy_article_thumb(url: str):
-    u = str(url or "").strip()
-    if not u.startswith("http"):
-        raise HTTPException(status_code=400, detail="Invalid URL")
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            resp = await client.get(u, headers=headers)
-            resp.raise_for_status()
-            html_text = resp.text
-
-            match = re.search(r'["\'](https?://[^"\']*?mmbiz_[a-zA-Z]+[^"\']*?)["\']', html_text)
-
-            if not match:
-                raise HTTPException(status_code=404, detail="未在 HTML 中找到图片 URL")
-
-            img_url = match.group(1)
-            img_url = html.unescape(img_url).replace("&amp;", "&")
-
-            img_resp = await client.get(img_url, headers=headers)
-            img_resp.raise_for_status()
-
-            return Response(
-                content=img_resp.content,
-                media_type=img_resp.headers.get("Content-Type", "image/jpeg")
-            )
-
-    except Exception as e:
-        logger.warning(
-            "[sns] article thumbnail failed urlIdentity=%s errorType=%s",
-            _sns_media_value_hash(u),
-            type(e).__name__,
-        )
-        raise HTTPException(status_code=404, detail="无法获取文章封面")
+async def proxy_article_thumb(url: str) -> Response:
+    return await proxy_wechat_image(url, article=True)
 
 
 @router.get("/api/sns/video_remote", summary="获取朋友圈远程视频/实况（下载解密优先）")

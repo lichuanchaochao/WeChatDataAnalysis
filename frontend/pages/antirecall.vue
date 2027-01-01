@@ -1089,15 +1089,19 @@ watch(selectedAccount, () => {
 })
 
 let lastAntiRecallActivateAt = 0
+let antiRecallMountedOnce = false
 
 onMounted(async () => {
   privacyStore.init()
   await chatAccounts.ensureLoaded()
   await Promise.all([refreshData(), loadFeed()])
   lastAntiRecallActivateAt = Date.now()
+  antiRecallMountedOnce = true
 })
 
 onActivated(() => {
+  if (!antiRecallMountedOnce) return
+  if (!String(route.path || '').startsWith('/antirecall')) return
   const qTab = String(route.query?.tab || '').trim()
   if (qTab === 'overview' || qTab === 'triggers') {
     activeTab.value = qTab

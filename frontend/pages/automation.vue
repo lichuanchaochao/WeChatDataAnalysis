@@ -3144,6 +3144,7 @@ onBeforeUnmount(() => {
 })
 
 let lastAutomationRefreshAt = 0
+let automationMountedOnce = false
 
 onMounted(async () => {
   await chatAccounts.ensureLoaded()
@@ -3155,9 +3156,12 @@ onMounted(async () => {
     await loadInbox()
   }
   lastAutomationRefreshAt = Date.now()
+  automationMountedOnce = true
 })
 
 onActivated(() => {
+  if (!automationMountedOnce) return
+  if (!String(route.path || '').startsWith('/automation')) return
   const qTab = String(route.query?.tab || '').trim()
   if (qTab && (['inbox', 'ai', 'broadcast', 'settings'].includes(qTab) || SETTINGS_SUB_IDS.has(qTab))) {
     switchTab(qTab)

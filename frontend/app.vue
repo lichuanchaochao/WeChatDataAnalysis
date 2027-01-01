@@ -94,7 +94,11 @@ const quickJumpOpen = ref(false)
 const onGlobalQuickJumpKeydown = (e) => {
   if (!e) return
   const key = String(e.key || '').toLowerCase()
-  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'k') {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && key === 'k') {
+    const onChatRoute = String(route.path || '').startsWith('/chat')
+    // On /chat, plain Ctrl+K belongs to UnifiedSearchDialog (full-text search);
+    // Ctrl+Shift+K opens GlobalQuickJumpModal everywhere, and plain Ctrl+K opens it on all non-chat routes.
+    if (onChatRoute && !e.shiftKey) return
     e.preventDefault()
     quickJumpOpen.value = !quickJumpOpen.value
   }
