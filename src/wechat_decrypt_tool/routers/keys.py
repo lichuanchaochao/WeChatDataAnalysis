@@ -894,9 +894,18 @@ async def get_image_key(
         )
 
         verified = result.get("verified") is True
+        is_local_miss = str(result.get("source") or "") == "local_miss"
         return {
             "status": 0 if verified else -2,
-            "errmsg": "ok" if verified else "已获得候选密钥，但缺少可用于本地验真的 V2 图片",
+            "errmsg": (
+                "ok"
+                if verified
+                else (
+                    "本地缓存未直接推导出图片密钥，请确保该微信已登录并打开几张聊天图片后点击「扫描微信内存」，或直接点击「跳过」"
+                    if is_local_miss
+                    else "已获得候选密钥，但缺少可用于本地验真的 V2 图片"
+                )
+            ),
             "data": {
                 "xor_key": result["xor_key"],
                 "aes_key": result["aes_key"],

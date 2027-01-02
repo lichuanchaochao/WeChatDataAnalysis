@@ -59,6 +59,10 @@ class ChatAccountContext:
     def keys_ready(self) -> bool:
         return bool(self.db_key_present and self.image_key_present)
 
+    @property
+    def switchable(self) -> bool:
+        return bool(self.has_decrypted_dbs or self.db_key_present or self.keys_ready)
+
 
 def _safe_account_name(value: Any) -> str:
     name = str(value or "").strip()

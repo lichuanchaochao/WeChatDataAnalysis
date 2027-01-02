@@ -479,11 +479,45 @@ def _list_wechat_main_processes() -> list[dict[str, Any]]:
     return main_procs
 
 
+def _build_account_handle_prefixes(raw_db_or_wxid: str) -> tuple[list[str], str]:
+    """Build normalized path prefixes (db_storage, wxid_dir, and all_users/login/<wxid>) for an account."""
+    prefixes: list[str] = []
+    base_wxid = ""
+    try:
+        db_p = Path(raw_db_or_wxid).expanduser()
+        if db_p.is_file():
+            db_p = db_p.parent
+        norm_db = os.path.normcase(os.path.normpath(str(db_p)))
+        prefixes.append(norm_db)
+        wxid_p = db_p.parent if db_p.name.lower() == "db_storage" and db_p.parent else db_p
+        norm_wxid = os.path.normcase(os.path.normpath(str(wxid_p)))
+        if norm_wxid not in prefixes:
+            prefixes.append(norm_wxid)
+        folder_name = wxid_p.name
+        if folder_name.startswith("wxid_"):
+            parts = folder_name.split("_")
+            base_wxid = "_".join(parts[:2]) if len(parts) >= 3 else folder_name
+        else:
+            base_wxid = folder_name
+        xwechat_root = wxid_p.parent
+        if base_wxid and xwechat_root:
+            for login_sub in (
+                xwechat_root / "all_users" / "login" / base_wxid,
+                xwechat_root / "login" / base_wxid,
+            ):
+                norm_login = os.path.normcase(os.path.normpath(str(login_sub)))
+                if norm_login not in prefixes:
+                    prefixes.append(norm_login)
+    except Exception:
+        prefixes.append(os.path.normcase(raw_db_or_wxid))
+    return [p for p in prefixes if p], base_wxid
+
+
 def _match_wechat_pids_for_db_storage(
     db_storage_path: Optional[str],
     processes: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[list[int], list[int]]:
-    """Match running WeChat main PIDs that currently hold files under db_storage_path / wxid_dir.
+    """Match running WeChat main PIDs that currently hold files under db_storage_path / wxid_dir / login/<wxid>.
 
     Returns (matched_pids, all_main_pids).
     """
@@ -496,17 +530,7 @@ def _match_wechat_pids_for_db_storage(
     if not raw_db:
         return [], all_pids
 
-    prefixes: list[str] = []
-    try:
-        db_p = Path(raw_db).expanduser()
-        if db_p.is_file():
-            db_p = db_p.parent
-        norm_db = os.path.normcase(os.path.normpath(str(db_p)))
-        prefixes.append(norm_db)
-        if db_p.name.lower() == "db_storage" and db_p.parent:
-            prefixes.append(os.path.normcase(os.path.normpath(str(db_p.parent))))
-    except Exception:
-        prefixes.append(os.path.normcase(raw_db))
+    prefixes, _ = _build_account_handle_prefixes(raw_db)
 
     matched: list[int] = []
     for item in procs:
@@ -539,7 +563,7 @@ def _find_other_account_wechat_pids(
     db_storage_path: Optional[str],
     processes: Optional[list[dict[str, Any]]] = None,
 ) -> list[int]:
-    """Return running WeChat main PIDs proven to hold open files in a DIFFERENT account's db_storage."""
+    """Return running WeChat main PIDs proven to hold open files in a DIFFERENT account's db_storage or login dir."""
     raw_db = _normalize_user_path(db_storage_path)
     if not raw_db:
         return []
@@ -547,19 +571,12 @@ def _find_other_account_wechat_pids(
     if not procs:
         return []
 
-    target_prefixes: list[str] = []
-    try:
-        db_p = Path(raw_db).expanduser()
-        if db_p.is_file():
-            db_p = db_p.parent
-        target_prefixes.append(os.path.normcase(os.path.normpath(str(db_p))))
-        if db_p.name.lower() == "db_storage" and db_p.parent:
-            target_prefixes.append(os.path.normcase(os.path.normpath(str(db_p.parent))))
-    except Exception:
-        target_prefixes.append(os.path.normcase(raw_db))
+    target_prefixes, target_base_wxid = _build_account_handle_prefixes(raw_db)
+    target_base_cf = target_base_wxid.casefold()
 
     other_pids: list[int] = []
     db_marker = f"{os.sep}db_storage{os.sep}"
+    login_marker = f"{os.sep}all_users{os.sep}login{os.sep}"
     for item in procs:
         pid = int(item.get("pid") or 0)
         proc = item.get("proc")
@@ -570,7 +587,7 @@ def _find_other_account_wechat_pids(
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
             continue
         holds_target = False
-        holds_any_db = False
+        holds_any_other_account = False
         for f in open_files:
             fpath = os.path.normcase(os.path.normpath(str(getattr(f, "path", "") or "")))
             if not fpath:
@@ -579,8 +596,13 @@ def _find_other_account_wechat_pids(
                 holds_target = True
                 break
             if db_marker in fpath or fpath.endswith(f"{os.sep}db_storage"):
-                holds_any_db = True
-        if not holds_target and holds_any_db and pid not in other_pids:
+                holds_any_other_account = True
+            elif login_marker in fpath:
+                tail = fpath.split(login_marker, 1)[1]
+                login_uid = tail.split(os.sep, 1)[0].strip().casefold()
+                if login_uid and login_uid != target_base_cf:
+                    holds_any_other_account = True
+        if not holds_target and holds_any_other_account and pid not in other_pids:
             other_pids.append(pid)
     return other_pids
 
@@ -657,13 +679,36 @@ def _get_db_key_with_v4(
             errors.append(f"{process_name}: {e}")
 
     matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(db_storage_path)
+    other_account_pids = {
+        int(p)
+        for p in _find_other_account_wechat_pids(db_storage_path)
+        if int(p) in set(all_main_pids) and int(p) not in set(matched_pids)
+    }
     target_pids: list[int] = []
-    # 优先扫打开了目标账号 db_storage 句柄的微信进程；若未命中句柄则先试 pymem 默认进程，再遍历其余多开微信进程
-    for candidate_pid in [*matched_pids, *([pymem_pid] if pymem_pid else []), *all_main_pids]:
-        if candidate_pid and candidate_pid not in target_pids:
-            target_pids.append(candidate_pid)
+    if matched_pids:
+        # 已通过打开文件句柄精准锁定该账号对应的微信主进程：只扫该账号进程，绝不扫电脑上其他微信号进程！
+        target_pids = list(matched_pids)
+    else:
+        # 句柄未直接命中时，仅允许扫描“未被证实属于其他微信号”的微信主进程，严格跳过所有其他微信号 PID
+        for candidate_pid in [*([pymem_pid] if pymem_pid else []), *all_main_pids]:
+            if candidate_pid and candidate_pid not in other_account_pids and candidate_pid not in target_pids:
+                target_pids.append(candidate_pid)
+
+    logger.info(
+        "[account-audit] db_key_v4_pid_isolation: db_storage_path=%s matched_pids=%s target_pids=%s excluded_other_pids=%s all_main_pids=%s",
+        str(db_storage_path or ""),
+        matched_pids,
+        target_pids,
+        sorted(other_account_pids),
+        all_main_pids,
+    )
 
     if not target_pids:
+        if other_account_pids:
+            raise RuntimeError(
+                f"当前所选微信账号未在电脑端登录（检测到电脑端运行的是其他已登录微信进程 PID {sorted(other_account_pids)}，"
+                "为防多微信密钥混串已拒绝扫描其他微信内存）。请先在电脑端登录该微信账号后再提取密钥。"
+            )
         raise RuntimeError("未找到运行中的微信进程：" + "; ".join(errors))
 
     logger.info(
@@ -1442,8 +1487,9 @@ async def get_image_key_integrated_workflow(
         global_info = await asyncio.to_thread(parse_global_config, str(resolved_wxid_dir.parent))
         if isinstance(global_info, dict) and str(global_info.get("wxid") or "").strip():
             global_wxid = str(global_info["wxid"]).strip()
-            local_native_wxids.append(global_wxid)
-            trusted_native_aliases.update(_image_key_account_match_variants(global_wxid))
+            if _image_key_account_match_variants(global_wxid) & trusted_native_aliases:
+                local_native_wxids.append(global_wxid)
+                trusted_native_aliases.update(_image_key_account_match_variants(global_wxid))
         try:
             siblings = await asyncio.to_thread(lambda: list(resolved_wxid_dir.parent.iterdir()))
             local_native_wxids.extend(
@@ -1562,13 +1608,32 @@ async def get_image_key_integrated_workflow(
                     source="native_v2_verified",
                 )
 
-    logger.info("[image_key] 本地验真未命中，最后尝试远程 API 解析")
-    remote_result = await fetch_and_save_remote_keys(
-        account,
-        wxid_dir=wxid_dir,
-        db_storage_path=db_storage_path,
-        persist=False,
-    )
+    logger.info("[image_key] 本地验真未命中，尝试回退解析")
+    try:
+        remote_result = await fetch_and_save_remote_keys(
+            account,
+            wxid_dir=wxid_dir,
+            db_storage_path=db_storage_path,
+            persist=False,
+        )
+    except RuntimeError as remote_err:
+        if "已安全禁用向云端第三方服务器上传" in str(remote_err):
+            logger.info(
+                "[account-audit] image_key_local_miss: account=%s wxid_dir=%s (remote cloud fallback disabled)",
+                canonical_account,
+                str(resolved_wxid_dir or ""),
+            )
+            return {
+                "wxid": canonical_account,
+                "matched_wxid": canonical_account,
+                "xor_key": "",
+                "aes_key": "",
+                "source": "local_miss",
+                "verified": False,
+                "code": None,
+            }
+        raise
+
     normalized_remote = _normalize_complete_image_key_payload(remote_result)
     if normalized_remote is None:
         raise RuntimeError("远程 API 返回了不完整或格式无效的图片密钥")

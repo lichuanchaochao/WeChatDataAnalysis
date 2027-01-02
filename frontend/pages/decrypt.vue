@@ -22,7 +22,7 @@
               type="button"
               class="sx-btn-ghost rounded-md px-2.5 py-1 text-xs"
               @click="skipSafetyIntro(false)"
-            >跳过本次</button>
+            >收起说明</button>
             <button
               type="button"
               class="sx-btn-ghost rounded-md px-2.5 py-1 text-xs"
@@ -37,6 +37,53 @@
           class="text-xs text-[var(--sx-muted-fg)] underline decoration-dotted underline-offset-4 hover:text-[var(--sx-brand-text)]"
           @click="reopenSafetyIntro"
         >查看多开安全与 3 步流程提示</button>
+      </div>
+
+      <!-- 当前锁定的目标微信账号隔离横幅（防多开串号） -->
+      <div
+        v-if="targetAccountBannerVisible"
+        data-testid="decrypt-target-account-banner"
+        class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#BFE8CE] bg-[#F2FBF5] px-4 py-3"
+      >
+        <div class="flex min-w-0 items-center gap-3">
+          <img
+            v-if="onboardingAccountMeta.avatar && !onboardingAvatarBroken"
+            :src="onboardingAccountMeta.avatar"
+            alt=""
+            referrerpolicy="no-referrer"
+            class="h-10 w-10 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover"
+            @error="onboardingAvatarBroken = true"
+          />
+          <div
+            v-else
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-[#AEE6C4] bg-white text-sm font-bold text-[#07C160]"
+          >
+            {{ (onboardingAccountMeta.nickname || currentTargetAccountDisplay)?.charAt(0)?.toUpperCase() || 'W' }}
+          </div>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="rounded bg-[#07C160] px-1.5 py-0.5 text-[11px] font-medium text-white">当前独立处理账号</span>
+              <span class="truncate text-sm font-semibold text-[#182B20]">
+                {{ onboardingAccountMeta.nickname || currentTargetAccountDisplay }}
+              </span>
+              <span
+                v-if="onboardingAccountMeta.alias"
+                class="font-mono text-xs text-[#4A6B56]"
+              >微信号: {{ onboardingAccountMeta.alias }}</span>
+              <span
+                v-if="onboardingAccountMeta.nickname"
+                class="font-mono text-xs text-[#5E7A68]"
+              >({{ currentTargetAccountDisplay }})</span>
+              <span
+                v-if="onboardingAccountMeta.loggedInPids?.length"
+                class="rounded border border-[#8ADBA9] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#059048]"
+              >绑定微信 PID {{ onboardingAccountMeta.loggedInPids.join(',') }}</span>
+            </div>
+            <p v-if="formData.db_storage_path" class="mt-0.5 truncate font-mono text-[11px] text-[#5E7A68]" :title="formData.db_storage_path">
+              隔离数据目录：{{ formData.db_storage_path }}（数据库解密、图片解密、表情与语音转文字仅针对此账号，绝不混用其他微信）
+            </p>
+          </div>
+        </div>
       </div>
 
       <!-- 步骤指示器 -->
@@ -1128,8 +1175,10 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useApi } from '~/composables/useApi'
+import { invalidateChatSessionsCache } from '~/composables/chat/useChatSessions'
 import { normalizeWechatInstallPath, readStoredWechatInstallPath } from '~/lib/wechat-install-path'
 import { followMacosCapture, macosCaptureProgressMessage } from '~/lib/macos-capture-progress'
+import { useChatAccountsStore } from '~/stores/chatAccounts'
 
 const {
   decryptDatabase,
@@ -1158,13 +1207,47 @@ const {
   cancelVoiceTranscriptionBatch,
 } = useApi()
 
+const chatAccounts = useChatAccountsStore()
 const loading = ref(false)
 const error = ref('')
 const warning = ref('') // 警告，用于密钥提示
-const warningIsError = computed(() => /失败|错误|异常|中断/.test(String(warning.value || '')))
+const warningIsError = computed(() => {
+  const msg = String(warning.value || '').trim()
+  if (!msg) return false
+  if (msg.startsWith('本地解析图片密钥失败')) return false
+  return /失败|错误|异常|中断/.test(msg)
+})
 const currentStep = ref(0)
 const mediaAccount = ref('')
 const activeKeyAccount = ref('')
+const onboardingAvatarBroken = ref(false)
+const onboardingAccountMeta = reactive({
+  accountName: '',
+  baseWxid: '',
+  nickname: '',
+  alias: '',
+  avatar: '',
+  loggedInPids: []
+})
+const extractWxidFromDbPath = (p) => {
+  const raw = String(p || '').trim()
+  if (!raw) return ''
+  const match = raw.match(/(wxid_[^\\/\s]+?)(?:_[0-9a-f]{4})?(?:[\\/]db_storage)?$/i)
+  if (match && match[1]) return match[1]
+  const fallback = raw.match(/(wxid_[a-zA-Z0-9_]+)/)
+  if (!fallback) return ''
+  return fallback[1].replace(/_[0-9a-f]{4}$/i, '')
+}
+const currentTargetAccountDisplay = computed(() => (
+  String(
+    mediaAccount.value
+    || onboardingAccountMeta.baseWxid
+    || onboardingAccountMeta.accountName
+    || extractWxidFromDbPath(formData.db_storage_path)
+    || ''
+  ).trim()
+))
+const targetAccountBannerVisible = computed(() => Boolean(currentTargetAccountDisplay.value || formData.db_storage_path))
 const isGettingDbKey = ref(false)
 let dbKeyRequestRevision = 0
 let dbKeyRequestController = null
@@ -1758,9 +1841,11 @@ const scanImageKeyMemory = async () => {
   }
 
   const context = beginImageKeyRequest(account, dbStoragePath)
+  error.value = ''
+  warning.value = ''
   imageMemoryScanPending.value = true
   imageMemoryScanState.value = 'loading'
-  imageMemoryScanMessage.value = '正在扫描微信进程内存，请保持微信运行并打开几张聊天图片。'
+  imageMemoryScanMessage.value = '正在扫描微信进程内存（仅扫描当前所选账号进程），请保持该微信已登录并打开几张聊天图片。'
   logDecryptDebug('image-memory-scan:start', {
     account,
     db_storage_path: dbStoragePath,
@@ -1950,7 +2035,7 @@ const tryAutoFetchImageKeys = async (account) => {
       warning.value = successMessage
       setTimeout(() => { if (warning.value === successMessage) warning.value = '' }, 3000)
     } else {
-      warning.value = '本地解析图片密钥失败，您可以尝试手动填写。'
+      warning.value = '本地解析图片密钥失败，可点击上方「扫描微信内存」自动提取，或手动填写 / 直接跳过查看文字记录。'
       logDecryptDebug('auto-fetch:invalid-response', {
         account: acc,
         status: imgRes?.status,
@@ -2440,7 +2525,9 @@ const handleGetDbKey = async () => {
           ]
       const useHook = await requestGuideDialog({
         eyebrow: '获取方式切换',
-        title: multiDetected ? '内存扫描失败，仅退出目标微信改用 Hook？' : '内存扫描失败，是否改用 Hook？',
+        ...(multiDetected
+          ? { title: '内存扫描失败，仅退出目标微信改用 Hook？' }
+          : { title: '内存扫描失败，是否改用 Hook？' }),
         description: multiDetected
           ? '多开保护已启用：默认只处理您选中的这一个账号，不关闭电脑上其他已登录微信。'
           : '可以继续改用 Hook 获取密钥。',
@@ -3387,10 +3474,21 @@ const removeVoiceOnboardingModel = async (model) => {
     || isVoiceModelDeleting(model)
   ) return
   const stoppingDownload = isVoiceModelDownloading(model) || isVoiceModelActionBusy(model.id, 'download')
-  const message = stoppingDownload
-    ? `确定停止 ${model.name} 模型的下载并删除已下载的临时文件吗？`
-    : `确定删除本机上的 ${model.name} 模型吗？需要时可重新下载。`
-  if (!window.confirm(message)) return
+  const confirmed = await requestGuideDialog({
+    eyebrow: '模型管理',
+    title: stoppingDownload ? `确定停止并删除 ${model.name}？` : `确定删除 ${model.name} 模型？`,
+    description: stoppingDownload
+      ? `将停止 ${model.name} 模型的下载并清理已下载的临时文件。`
+      : `将删除本机上的 ${model.name} 模型文件，之后需要时可随时重新下载。`,
+    details: [
+      '已完成的语音转文字缓存不会受影响',
+      '可随时重新选择并下载其他语音识别模型'
+    ],
+    primaryLabel: stoppingDownload ? '停止并删除' : '确认删除',
+    secondaryLabel: '取消',
+    tone: 'warning'
+  })
+  if (!confirmed) return
 
   voiceOnboardingRefreshRevision += 1
   invalidateVoiceModelDownload(model.id)
@@ -3616,10 +3714,38 @@ const goToMediaDecryptStep = async () => {
   currentStep.value = 2
 }
 
-// 跳过图片解密，直接查看聊天记录
+const resolveSwitchTargetAccount = () => {
+  const candidates = [
+    mediaAccount.value,
+    onboardingAccountMeta.baseWxid,
+    onboardingAccountMeta.accountName,
+    activeKeyAccount.value,
+    extractWxidFromDbPath(formData.db_storage_path)
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+
+  const loadedList = Array.isArray(chatAccounts.accounts) ? chatAccounts.accounts : []
+  for (const cand of candidates) {
+    const exact = loadedList.find((item) => String(item || '').trim().toLowerCase() === cand.toLowerCase())
+    if (exact) return exact
+    const stripped = cand.replace(/_[0-9a-f]{4}$/i, '')
+    const baseHit = loadedList.find((item) => {
+      const itemNorm = String(item || '').trim()
+      return (
+        itemNorm.toLowerCase() === stripped.toLowerCase()
+        || itemNorm.replace(/_[0-9a-f]{4}$/i, '').toLowerCase() === stripped.toLowerCase()
+      )
+    })
+    if (baseHit) return baseHit
+  }
+  return candidates[0] ? candidates[0].replace(/_[0-9a-f]{4}$/i, '') : ''
+}
+
+// 跳过后续可选步骤，自动切换到刚处理的微信账号并进入聊天记录
 const skipToChat = async () => {
   if (isImageKeyAcquisitionPending.value) return
-  if (!mediaDecryptResult.value) {
+  if (!mediaDecryptResult.value && currentStep.value <= 2 && !imageKeysVerified.value) {
     const shouldContinue = await requestGuideDialog({
       eyebrow: '跳过媒体准备',
       title: '确定暂时跳过图片解密？',
@@ -3635,6 +3761,14 @@ const skipToChat = async () => {
       tone: 'warning'
     })
     if (!shouldContinue) return
+  }
+
+  if (currentStep.value === 4) {
+    if (voiceBatchRunning.value) {
+      await cancelVoiceOnboardingBatch()
+    }
+    clearVoiceBatchPoll()
+    clearVoiceModelPoll()
   }
 
   try {
@@ -3656,7 +3790,31 @@ const skipToChat = async () => {
   } catch (e) {
     logDecryptDebug('skip-chat:save-keys-error', { account: mediaAccount.value, error: formatLogError(e) })
   }
-  navigateTo('/chat')
+
+  const prevSelected = String(chatAccounts.selectedAccount || '').trim()
+  try {
+    await chatAccounts.ensureLoaded({ force: true })
+    const targetAcc = resolveSwitchTargetAccount()
+    if (targetAcc) {
+      invalidateChatSessionsCache(targetAcc)
+      chatAccounts.setSelectedAccount(targetAcc)
+      logDecryptDebug('skip-chat:switched-account', {
+        from_account: prevSelected || null,
+        to_account: targetAcc,
+        step: currentStep.value,
+        available_accounts: chatAccounts.accounts
+      })
+    } else {
+      logDecryptDebug('skip-chat:no-target-account', {
+        prev_selected: prevSelected || null,
+        step: currentStep.value
+      })
+    }
+  } catch (switchErr) {
+    logDecryptDebug('skip-chat:switch-error', { error: formatLogError(switchErr) })
+  }
+
+  await navigateTo('/chat')
 }
 
 const recoverPendingMacosKeyCapture = async () => {
@@ -3713,12 +3871,12 @@ onMounted(async () => {
     }
     await recoverPendingMacosKeyCapture()
     formData.wechat_install_path = readStoredWechatInstallPath()
-    const selectedAccount = sessionStorage.getItem('selectedAccount')
-    logDecryptDebug('mounted:selected-account-raw', { raw: selectedAccount || '' })
-    if (selectedAccount) {
+    const selectedAccountRaw = sessionStorage.getItem('selectedAccount') || sessionStorage.getItem('decryptActiveAccount')
+    logDecryptDebug('mounted:selected-account-raw', { raw: selectedAccountRaw || '' })
+    if (selectedAccountRaw) {
       try {
-        const account = JSON.parse(selectedAccount)
-        // 填充数据路径
+        const account = JSON.parse(selectedAccountRaw)
+        // 填充数据路径与当前锁定账号元信息（刷新页面也不丢失目标账号）
         if (account.data_dir) {
           const separator = isMacos.value ? '/' : '\\'
           formData.db_storage_path = String(account.data_dir).replace(/[\\/]+$/, '') + separator + 'db_storage'
@@ -3726,11 +3884,21 @@ onMounted(async () => {
         if (account.account_name) {
           mediaAccount.value = account.account_name
         }
-        // 清除sessionStorage
+        onboardingAvatarBroken.value = false
+        onboardingAccountMeta.accountName = String(account.account_name || '').trim()
+        onboardingAccountMeta.baseWxid = String(account.base_wxid || account.account_name || '').trim().replace(/_[0-9a-f]{4}$/i, '')
+        onboardingAccountMeta.nickname = String(account.nickname || '').trim()
+        onboardingAccountMeta.alias = String(account.alias || '').trim()
+        onboardingAccountMeta.avatar = String(account.avatar || '').trim()
+        onboardingAccountMeta.loggedInPids = Array.isArray(account.logged_in_pids) ? account.logged_in_pids : []
+        sessionStorage.setItem('decryptActiveAccount', JSON.stringify(account))
         sessionStorage.removeItem('selectedAccount')
         logDecryptDebug('mounted:selected-account-parsed', {
-          account_name: String(account.account_name || '').trim(),
-          data_dir: String(account.data_dir || '').trim()
+          account_name: onboardingAccountMeta.accountName,
+          base_wxid: onboardingAccountMeta.baseWxid,
+          nickname: onboardingAccountMeta.nickname,
+          data_dir: String(account.data_dir || '').trim(),
+          logged_in_pids: onboardingAccountMeta.loggedInPids
         })
         await ensureKeysForAccount(mediaAccount.value)
       } catch (e) {

@@ -4380,11 +4380,27 @@ async def list_chat_accounts():
             SNS_REALTIME_AUTOSYNC.ensure_account(ctx.name, schedule_startup=True)
     accounts = [ctx.name for ctx in contexts]
     account_infos = [_chat_account_context_public(ctx) for ctx in contexts]
-    switchable_accounts = [ctx.name for ctx in contexts if bool(getattr(ctx, "keys_ready", False))]
+    key_ready_accounts = [ctx.name for ctx in contexts if bool(getattr(ctx, "keys_ready", False))]
+    switchable_accounts = [
+        ctx.name
+        for ctx in contexts
+        if bool(
+            getattr(ctx, "switchable", False)
+            or getattr(ctx, "keys_ready", False)
+            or getattr(ctx, "has_decrypted_dbs", False)
+            or getattr(ctx, "db_key_present", False)
+        )
+    ]
     switchable_account_set = set(switchable_accounts)
     switchable_account_infos = [
         info for info in account_infos if str(info.get("account") or "").strip() in switchable_account_set
     ]
+    logger.info(
+        "[account-audit] list_chat_accounts: accounts=%s switchable=%s key_ready=%s",
+        accounts,
+        switchable_accounts,
+        key_ready_accounts,
+    )
     if not contexts:
         return {
             "status": "error",
@@ -4407,7 +4423,7 @@ async def list_chat_accounts():
         "default_account": accounts[0],
         "switchable_accounts": switchable_accounts,
         "switchableAccounts": switchable_accounts,
-        "keyReadyAccounts": switchable_accounts,
+        "keyReadyAccounts": key_ready_accounts,
         "default_switchable_account": switchable_accounts[0] if switchable_accounts else None,
         "defaultSwitchableAccount": switchable_accounts[0] if switchable_accounts else None,
         "accountInfos": account_infos,
@@ -4531,15 +4547,34 @@ def _resolve_account_self_display_name(
     if display_name:
         return display_name
 
-    # Imported snapshots expose contact.db but direct accounts may retain a
-    # stale decrypted copy from the prior source.  Never use that copy for a
-    # direct account; the native path above is the source of truth there.
+    # Imported snapshots expose contact.db; for direct accounts we only consult
+    # contact.db or persisted local account_profiles.json when native WCDB isn't
+    # already connected and no stale-source conflict exists.
     if snapshot_preferred:
         try:
             rows = _load_contact_rows(account_path / "contact.db", [username])
             display_name = _from_contact_row((rows or {}).get(username))
             if display_name:
                 return display_name
+        except Exception:
+            pass
+    else:
+        try:
+            from ..wechat_detection import _strip_account_dir_suffix, load_persisted_account_profiles
+
+            base_uid = _strip_account_dir_suffix(username)
+            cached_prof = load_persisted_account_profiles().get(base_uid) or {}
+            display_name = _clean_account_display_name(cached_prof.get("nickname"), username)
+            if display_name:
+                return display_name
+        except Exception:
+            pass
+        try:
+            if (account_path / "contact.db").is_file():
+                rows = _load_contact_rows(account_path / "contact.db", [username])
+                display_name = _from_contact_row((rows or {}).get(username))
+                if display_name:
+                    return display_name
         except Exception:
             pass
     return ""
@@ -4647,7 +4682,13 @@ def _chat_account_context_public(
         "imageAesKeyPresent": bool(getattr(ctx, "image_aes_key_present", False)),
         "keysReady": bool(getattr(ctx, "keys_ready", False)),
         "keyReady": bool(getattr(ctx, "keys_ready", False)),
-        "switchable": bool(getattr(ctx, "keys_ready", False)),
+        "switchable": bool(
+            getattr(ctx, "switchable", False)
+            or getattr(ctx, "keys_ready", False)
+            or has_decrypted_dbs
+            or getattr(ctx, "db_key_present", False)
+            or realtime_status.get("key_present")
+        ),
         "keysUpdatedAt": str(getattr(ctx, "keys_updated_at", "") or ""),
         "realtimeAvailable": bool(realtime_available),
         "realtime": {

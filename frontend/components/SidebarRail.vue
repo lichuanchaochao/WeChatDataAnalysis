@@ -333,7 +333,7 @@
           <div v-else-if="!switchableAccountItems.length" class="space-y-1 px-1 py-2">
             <div class="text-[12px] text-[#666]">暂无可切换账号</div>
             <div class="text-[11px] leading-relaxed text-[#8a8a8a]">
-              只有已经获取并保存“数据库密钥 + 图片密钥”的账号会出现在这里。
+              完成数据库解密（或保存数据库密钥）的微信账号都会出现在这里供一键切换。
             </div>
             <ErrorNotice v-if="chatAccounts.error" :message="chatAccounts.error" compact class="text-[11px] text-red-600" />
           </div>
@@ -361,16 +361,23 @@
                   class="flex h-full w-full items-center justify-center text-xs font-bold text-white"
                   :style="{ backgroundColor: '#4B5563' }"
                 >
-                  {{ accountFallbackText(item.account) }}
+                  {{ accountFallbackText(item.displayName || item.account) }}
                 </div>
               </div>
               <div class="min-w-0 flex-1">
                 <div class="truncate text-[13px] font-semibold text-[#222]">{{ item.displayName || item.account }}</div>
-                <div v-if="item.displayName" class="truncate text-[10px] text-[#8a8a8a]">{{ item.account }}</div>
+                <div class="truncate text-[10px] text-[#8a8a8a]">{{ item.account }}</div>
               </div>
               <div class="flex shrink-0 items-center gap-1">
-                <span class="rounded-full bg-[#eefbf4] px-1.5 py-0.5 text-[10px] font-medium text-[#07964c]">DB</span>
-                <span class="rounded-full bg-[#eefbf4] px-1.5 py-0.5 text-[10px] font-medium text-[#07964c]">图片</span>
+                <span
+                  class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                  :class="item.dbReady ? 'bg-[#eefbf4] text-[#07964c]' : 'bg-gray-100 text-gray-500'"
+                >DB</span>
+                <span
+                  class="rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                  :class="item.imageReady ? 'bg-[#eefbf4] text-[#07964c]' : 'bg-amber-50 text-amber-700'"
+                  :title="item.imageReady ? '图片密钥已就绪' : '图片密钥尚未配置（可正常查看文字/语音，如需看加密图可点下方检测补配）'"
+                >{{ item.imageReady ? '图片' : '图片未配' }}</span>
               </div>
             </button>
           </div>
@@ -570,6 +577,8 @@ const switchableAccountItems = computed(() => {
         active: account === normalizeAccountName(selectedAccount.value),
         displayName: accountDisplayName(account, info),
         avatarUrl: accountAvatarUrl(account, info),
+        dbReady: !!(info?.dbKeyPresent || info?.hasDecryptedDbs || Number(info?.database_count || 0) > 0),
+        imageReady: !!(info?.imageKeyPresent),
       }
     })
 })
@@ -672,6 +681,7 @@ const deleteAccountDataByDesktopBridge = async (account) => {
 const openAccountDialog = async () => {
   accountDialogOpen.value = true
   accountDeleteError.value = ''
+  await chatAccounts.ensureLoaded({ force: true })
   await loadAccountInfo()
 }
 

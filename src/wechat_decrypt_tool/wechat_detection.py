@@ -302,7 +302,12 @@ def parse_global_config(base_path: str) -> dict:
 
 
 def parse_all_account_profiles_from_global_config(base_path: str) -> Dict[str, Dict[str, str]]:
-    """按 MMKV append 历史顺序提取所有曾在该设备登录过的账号昵称与头像。"""
+    """按 MMKV append 历史顺序提取所有曾在该设备登录过的账号昵称与头像。
+
+    注意：`mmkv_key_user_info_before_login_<wxid>` 与 `mmkv_key_notify_device_*_<wxid>` 仅为设备级标志项，
+    会在一次启动中批量写入所有历史账号，绝不能修改 `current_user`，否则会把当前登录账号的
+    `mmkv_key_nick_name` / `mmkv_key_head_img_url` 张冠李戴到其他微信号上。
+    """
     profiles: Dict[str, Dict[str, str]] = {}
     try:
         plaintext = _read_global_config_plaintext(base_path)
@@ -311,6 +316,11 @@ def parse_all_account_profiles_from_global_config(base_path: str) -> Dict[str, D
 
         pos = 4
         current_user: Optional[str] = None
+        passive_prefixes = (
+            "mmkv_key_user_info_before_login_",
+            "mmkv_key_notify_device_name_",
+            "mmkv_key_notify_device_version_",
+        )
         while pos < len(plaintext):
             key_len, pos = _decode_mmkv_varint(plaintext, pos)
             if key_len <= 0 or pos + key_len > len(plaintext):
@@ -330,14 +340,18 @@ def parse_all_account_profiles_from_global_config(base_path: str) -> Dict[str, D
                 if isinstance(val, str) and val.strip():
                     current_user = val.strip()
                     profiles.setdefault(current_user, {})
-            elif key.startswith("mmkv_key_user_info_before_login_"):
-                uid = key[len("mmkv_key_user_info_before_login_"):].strip()
-                if uid:
-                    current_user = uid
-                    profiles.setdefault(uid, {})
+            elif any(key.startswith(pref) for pref in passive_prefixes):
+                for pref in passive_prefixes:
+                    if key.startswith(pref):
+                        uid = key[len(pref):].strip()
+                        if uid:
+                            profiles.setdefault(uid, {})
+                        break
             elif key == "mmkv_key_nick_name" and current_user:
                 if isinstance(val, str) and val.strip():
-                    profiles[current_user]["nickname"] = val.strip()
+                    nick = val.strip()
+                    if nick.casefold() != current_user.casefold():
+                        profiles[current_user]["nickname"] = nick
             elif key == "mmkv_key_head_img_url" and current_user:
                 if isinstance(val, str) and val.strip():
                     profiles[current_user]["avatar"] = val.strip()
@@ -346,8 +360,137 @@ def parse_all_account_profiles_from_global_config(base_path: str) -> Dict[str, D
     return profiles
 
 
+def _clean_profile_nickname(value: Any, *wxid_candidates: str) -> str:
+    text = str(value or "").strip()
+    for ch in ("\u3164", "\u200b", "\u200c", "\u200d", "\ufeff"):
+        text = text.replace(ch, "")
+    text = text.strip()
+    if not text:
+        return ""
+    lowered = {str(w or "").strip().casefold() for w in wxid_candidates if str(w or "").strip()}
+    if text.casefold() in lowered:
+        return ""
+    return text
+
+
+def _get_account_profiles_cache_path() -> Path:
+    from .app_paths import get_output_dir
+
+    return get_output_dir() / "account_profiles.json"
+
+
+def load_persisted_account_profiles() -> Dict[str, Dict[str, str]]:
+    """读取本地持久化的多微信账号名片索引（纯本地离线缓存）。"""
+    import json
+
+    path = _get_account_profiles_cache_path()
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        out: Dict[str, Dict[str, str]] = {}
+        for k, v in raw.items():
+            uid = _strip_account_dir_suffix(str(k or "").strip())
+            if not uid or not isinstance(v, dict):
+                continue
+            entry: Dict[str, str] = {}
+            for field in ("nickname", "alias", "avatar", "remark"):
+                fv = str(v.get(field) or "").strip()
+                if fv:
+                    entry[field] = fv
+            if entry:
+                out[uid] = entry
+        return out
+    except Exception:
+        return {}
+
+
+def persist_account_profiles(profiles_by_wxid: Dict[str, Dict[str, Any]]) -> None:
+    """将已识别出的微信昵称/微信号/头像持久化到本地 account_profiles.json，并同步已解密目录的 account.json。"""
+    import json
+    from .app_paths import get_output_databases_dir
+
+    if not profiles_by_wxid:
+        return
+    try:
+        existing = load_persisted_account_profiles()
+        changed = False
+        for raw_uid, prof in profiles_by_wxid.items():
+            if not isinstance(prof, dict):
+                continue
+            uid = _strip_account_dir_suffix(str(raw_uid or "").strip())
+            if not uid:
+                continue
+            nick = _clean_profile_nickname(prof.get("nickname"), uid, str(raw_uid or ""))
+            alias = str(prof.get("alias") or "").strip()
+            avatar = str(prof.get("avatar") or "").strip()
+            remark = _clean_profile_nickname(prof.get("remark"), uid, str(raw_uid or ""))
+            if not (nick or alias or avatar):
+                continue
+            cur = dict(existing.get(uid) or {})
+            before = dict(cur)
+            if nick:
+                cur["nickname"] = nick
+            if alias:
+                cur["alias"] = alias
+            if avatar:
+                cur["avatar"] = avatar
+            if remark:
+                cur["remark"] = remark
+            if cur != before:
+                existing[uid] = cur
+                changed = True
+
+        if changed:
+            cache_path = _get_account_profiles_cache_path()
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = cache_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp_path.replace(cache_path)
+
+        # 同步补全已解密账号目录下的 account.json，使「账号切换」弹窗无需启动原生连接也能秒出微信昵称
+        db_root = get_output_databases_dir()
+        if db_root.is_dir():
+            for acc_dir in db_root.iterdir():
+                if not acc_dir.is_dir():
+                    continue
+                base_uid = _strip_account_dir_suffix(acc_dir.name)
+                prof = existing.get(base_uid)
+                if not prof or not prof.get("nickname"):
+                    continue
+                acc_json = acc_dir / "account.json"
+                cur_json: Dict[str, Any] = {}
+                if acc_json.is_file():
+                    try:
+                        loaded = json.loads(acc_json.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            cur_json = loaded
+                    except Exception:
+                        cur_json = {}
+                updated_json = dict(cur_json)
+                if not _clean_profile_nickname(updated_json.get("nickname"), base_uid, acc_dir.name):
+                    updated_json["nickname"] = prof["nickname"]
+                if not _clean_profile_nickname(updated_json.get("selfDisplayName"), base_uid, acc_dir.name):
+                    updated_json["selfDisplayName"] = prof["nickname"]
+                if prof.get("alias") and not str(updated_json.get("alias") or "").strip():
+                    updated_json["alias"] = prof["alias"]
+                if prof.get("avatar") and not str(updated_json.get("avatar") or "").strip():
+                    updated_json["avatar"] = prof["avatar"]
+                updated_json.setdefault("wxid", base_uid)
+                if updated_json != cur_json:
+                    try:
+                        acc_json.write_text(json.dumps(updated_json, ensure_ascii=False, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
+    except Exception as e:
+        logger.debug("持久化账号名片缓存失败: %s", e)
+
+
 def _lookup_decrypted_account_profile(account_name: str) -> Dict[str, str]:
-    """若该账号已在本地解密过，从 contact.db 补充微信号(alias)、昵称和头像。"""
+    """若该账号已在本地解密过，从自身 account.json / contact.db 补充微信号(alias)、昵称和头像。"""
+    import json
     import sqlite3
     from .app_paths import get_output_databases_dir
 
@@ -358,41 +501,318 @@ def _lookup_decrypted_account_profile(account_name: str) -> Dict[str, str]:
             return profile
         base_wxid = _strip_account_dir_suffix(account_name)
         candidates = [account_name, base_wxid]
-        contact_db: Optional[Path] = None
+        target_dir: Optional[Path] = None
         for cand in candidates:
-            p = db_root / cand / "contact.db"
-            if p.is_file():
-                contact_db = p
+            p = db_root / cand
+            if p.is_dir():
+                target_dir = p
                 break
-        if contact_db is None:
+        if target_dir is None:
             for d in db_root.iterdir():
                 if d.is_dir() and _strip_account_dir_suffix(d.name) == base_wxid:
-                    p = d / "contact.db"
-                    if p.is_file():
-                        contact_db = p
-                        break
-        if contact_db is None:
+                    target_dir = d
+                    break
+        if target_dir is None:
             return profile
 
-        conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT alias, nick_name, big_head_url, small_head_url "
-                "FROM contact WHERE username IN (?, ?) LIMIT 1",
-                (account_name, base_wxid),
-            ).fetchone()
-            if row:
-                if row[0]:
-                    profile["alias"] = str(row[0]).strip()
-                if row[1]:
-                    profile["nickname"] = str(row[1]).strip()
-                if row[2] or row[3]:
-                    profile["avatar"] = str(row[2] or row[3]).strip()
-        finally:
-            conn.close()
+        acc_json = target_dir / "account.json"
+        if acc_json.is_file():
+            try:
+                meta = json.loads(acc_json.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    nick = _clean_profile_nickname(
+                        meta.get("nickname") or meta.get("selfDisplayName") or meta.get("displayName"),
+                        account_name,
+                        base_wxid,
+                    )
+                    if nick:
+                        profile["nickname"] = nick
+                    if str(meta.get("alias") or "").strip():
+                        profile["alias"] = str(meta["alias"]).strip()
+                    if str(meta.get("avatar") or "").strip():
+                        profile["avatar"] = str(meta["avatar"]).strip()
+            except Exception:
+                pass
+
+        contact_db = target_dir / "contact.db"
+        if contact_db.is_file():
+            conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
+            try:
+                row = conn.execute(
+                    "SELECT alias, nick_name, big_head_url, small_head_url "
+                    "FROM contact WHERE username IN (?, ?) LIMIT 1",
+                    (account_name, base_wxid),
+                ).fetchone()
+                if row:
+                    if row[0]:
+                        profile["alias"] = str(row[0]).strip()
+                    nick = _clean_profile_nickname(row[1], account_name, base_wxid)
+                    if nick:
+                        profile["nickname"] = nick
+                    if row[2] or row[3]:
+                        profile["avatar"] = str(row[2] or row[3]).strip()
+            finally:
+                conn.close()
     except Exception as e:
         logger.debug("从已解密库读取账号资料失败 (%s): %s", account_name, e)
     return profile
+
+
+def resolve_all_account_profiles(
+    account_names: List[str],
+    candidate_roots: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, str]]:
+    """四级纯本地资料解析（绝不串名、无需联网）：
+    1. self_db: 账号自身已解密 contact.db / account.json
+    2. cross_contact_db: 本机其他已解密账号 contact.db (contact / stranger 表，适合多微信号互为好友/同群场景)
+    3. global_config: all_users/config/global_config 中严格的当前登录记录
+    4. profile_cache: 本地 output/account_profiles.json 历史缓存
+    """
+    import sqlite3
+    from .app_paths import get_output_databases_dir
+
+    clean_names = [str(n or "").strip() for n in (account_names or []) if str(n or "").strip()]
+    if not clean_names:
+        return {}
+
+    base_map = {n: _strip_account_dir_suffix(n) for n in clean_names}
+    query_usernames = sorted({u for pair in base_map.items() for u in pair if u})
+
+    # 按优先级从低到高构建按 base_wxid 索引的资料表
+    by_base: Dict[str, Dict[str, str]] = {}
+
+    def _apply_layer(uid_raw: str, data: Dict[str, Any], source_name: str, *, overwrite: bool = True) -> None:
+        base_uid = _strip_account_dir_suffix(str(uid_raw or "").strip())
+        if not base_uid or not isinstance(data, dict):
+            return
+        slot = by_base.setdefault(base_uid, {})
+        nick = _clean_profile_nickname(data.get("nickname"), base_uid, uid_raw)
+        alias = str(data.get("alias") or "").strip()
+        avatar = str(data.get("avatar") or "").strip()
+        remark = _clean_profile_nickname(data.get("remark"), base_uid, uid_raw)
+        updated_any = False
+        if nick and (overwrite or not slot.get("nickname")):
+            slot["nickname"] = nick
+            updated_any = True
+        if alias and (overwrite or not slot.get("alias")):
+            slot["alias"] = alias
+            updated_any = True
+        if avatar and (overwrite or not slot.get("avatar")):
+            slot["avatar"] = avatar
+            updated_any = True
+        if remark and (overwrite or not slot.get("remark")):
+            slot["remark"] = remark
+        if updated_any:
+            slot["profile_source"] = source_name
+
+    # Layer 4 (lowest): 本地持久化名片索引
+    for uid, prof in load_persisted_account_profiles().items():
+        _apply_layer(uid, prof, "profile_cache", overwrite=True)
+
+    # Layer 3: all_users/config/global_config 严格登录记录
+    for root_dir in dict.fromkeys(str(r).strip() for r in (candidate_roots or []) if str(r or "").strip()):
+        for uid, prof in parse_all_account_profiles_from_global_config(root_dir).items():
+            _apply_layer(uid, prof, "global_config", overwrite=True)
+
+    # Layer 2: 本机所有已解密 contact.db 跨库好友/陌生人表交叉反查
+    db_root = get_output_databases_dir()
+    if db_root.is_dir() and query_usernames:
+        placeholders = ",".join("?" for _ in query_usernames)
+        for acc_dir in sorted(db_root.iterdir()):
+            if not acc_dir.is_dir():
+                continue
+            cdb = acc_dir / "contact.db"
+            if not cdb.is_file():
+                continue
+            owner_base = _strip_account_dir_suffix(acc_dir.name)
+            try:
+                conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)
+                try:
+                    tables = {
+                        str(r[0])
+                        for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                        if r and r[0]
+                    }
+                    for tbl in ("stranger", "contact"):
+                        if tbl not in tables:
+                            continue
+                        sql = (
+                            f"SELECT username, alias, remark, nick_name, big_head_url, small_head_url "
+                            f"FROM {tbl} WHERE username IN ({placeholders})"
+                        )
+                        for row in conn.execute(sql, query_usernames).fetchall():
+                            uname = str(row[0] or "").strip()
+                            row_base = _strip_account_dir_suffix(uname)
+                            if not row_base or row_base == owner_base:
+                                continue
+                            nick = _clean_profile_nickname(row[3], uname, row_base)
+                            rem = _clean_profile_nickname(row[2], uname, row_base)
+                            _apply_layer(
+                                row_base,
+                                {
+                                    "alias": str(row[1] or "").strip(),
+                                    "nickname": nick or rem,
+                                    "remark": rem if (rem and rem != nick) else "",
+                                    "avatar": str(row[4] or row[5] or "").strip(),
+                                },
+                                "cross_contact_db",
+                                overwrite=True,
+                            )
+                finally:
+                    conn.close()
+            except Exception as e:
+                logger.debug("跨库反查账号昵称失败 (%s): %s", cdb, e)
+
+    # Layer 1 (highest): 账号自身已解密库与 account.json
+    for acc_name in clean_names:
+        self_prof = _lookup_decrypted_account_profile(acc_name)
+        if self_prof:
+            _apply_layer(acc_name, self_prof, "self_db", overwrite=True)
+
+    # 将本次识别到的资料回写持久化缓存
+    persist_account_profiles(by_base)
+
+    out: Dict[str, Dict[str, str]] = {}
+    for acc_name, base_uid in base_map.items():
+        if base_uid in by_base and by_base[base_uid]:
+            out[acc_name] = dict(by_base[base_uid])
+    return out
+
+
+def detect_running_wechat_account_pids(
+    accounts: List[Dict[str, Any]],
+    candidate_roots: Optional[List[str]] = None,
+) -> Dict[str, List[int]]:
+    """通过进程打开文件句柄（db_storage + all_users/login/<wxid>/key_info.db）精准识别当前在线的所有多开微信账号及对应主进程 PID。"""
+    result: Dict[str, List[int]] = {}
+    if not accounts:
+        return result
+
+    target_names = _wechat_process_targets()
+    raw_procs: List[Dict[str, Any]] = []
+    wechat_pids: set[int] = set()
+    try:
+        for proc in psutil.process_iter(["pid", "ppid", "name", "cmdline"]):
+            try:
+                info = proc.info or {}
+                pname = str(info.get("name") or "").strip().lower()
+                if pname not in target_names:
+                    continue
+                pid = int(info.get("pid") or 0)
+                if pid <= 0:
+                    continue
+                cmdline = " ".join(str(x) for x in (info.get("cmdline") or [])).lower()
+                wechat_pids.add(pid)
+                raw_procs.append(
+                    {
+                        "pid": pid,
+                        "ppid": int(info.get("ppid") or 0),
+                        "cmdline": cmdline,
+                        "proc": proc,
+                    }
+                )
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, ValueError, TypeError):
+                continue
+    except Exception:
+        return result
+
+    main_procs = [
+        p
+        for p in raw_procs
+        if "--type=" not in p["cmdline"]
+        and "--utility-sub-type=" not in p["cmdline"]
+        and p["ppid"] not in wechat_pids
+    ]
+    if not main_procs and raw_procs:
+        main_procs = sorted(raw_procs, key=lambda x: len(x["cmdline"]))[:1]
+
+    if not main_procs:
+        return result
+
+    roots = list(
+        dict.fromkeys(
+            os.path.normcase(os.path.normpath(str(r)))
+            for r in (candidate_roots or [])
+            if str(r or "").strip()
+        )
+    )
+    account_prefixes: Dict[str, List[str]] = {}
+    for acc in accounts:
+        acc_name = str(acc.get("account_name") or "").strip()
+        if not acc_name:
+            continue
+        base_uid = _strip_account_dir_suffix(acc_name)
+        prefs: List[str] = []
+        dd = str(acc.get("data_dir") or "").strip()
+        if dd:
+            norm_dd = os.path.normcase(os.path.normpath(dd))
+            prefs.append(norm_dd)
+            parent_root = os.path.dirname(norm_dd)
+            if parent_root and parent_root not in roots:
+                roots.append(parent_root)
+        for root_norm in roots:
+            prefs.append(os.path.normcase(os.path.join(root_norm, "all_users", "login", base_uid)))
+            prefs.append(os.path.normcase(os.path.join(root_norm, "login", base_uid)))
+        account_prefixes[acc_name] = list(dict.fromkeys(p for p in prefs if p))
+
+    for item in main_procs:
+        pid = int(item["pid"])
+        try:
+            open_files = item["proc"].open_files() or []
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            continue
+        norm_files = [
+            os.path.normcase(os.path.normpath(str(getattr(f, "path", "") or "")))
+            for f in open_files
+            if getattr(f, "path", "")
+        ]
+        if not norm_files:
+            continue
+        for acc_name, prefs in account_prefixes.items():
+            matched = False
+            for fpath in norm_files:
+                if any(fpath == pref or fpath.startswith(pref + os.sep) for pref in prefs):
+                    matched = True
+                    break
+            if matched:
+                pids = result.setdefault(acc_name, [])
+                if pid not in pids:
+                    pids.append(pid)
+
+    return result
+
+
+def get_account_last_active_time(account_name: str, data_dir: Optional[str], candidate_roots: Optional[List[str]] = None) -> Optional[float]:
+    """读取账号 key_info.db(-wal) 与 session.db(-wal) 的最新活跃时间戳。"""
+    base_uid = _strip_account_dir_suffix(account_name)
+    candidates: List[str] = []
+    if data_dir:
+        candidates.extend(
+            [
+                os.path.join(data_dir, "db_storage", "session", "session.db"),
+                os.path.join(data_dir, "db_storage", "session", "session.db-wal"),
+                os.path.join(data_dir, "Msg", "MicroMsg.db"),
+                os.path.join(data_dir, "Msg", "MicroMsg.db-wal"),
+            ]
+        )
+    for r in (candidate_roots or []):
+        if not r:
+            continue
+        for sub in (
+            os.path.join(r, "all_users", "login", base_uid, "key_info.db"),
+            os.path.join(r, "all_users", "login", base_uid, "key_info.db-wal"),
+            os.path.join(r, "login", base_uid, "key_info.db"),
+            os.path.join(r, "login", base_uid, "key_info.db-wal"),
+        ):
+            candidates.append(sub)
+    mtimes: List[float] = []
+    for p in candidates:
+        try:
+            if os.path.isfile(p):
+                mtimes.append(float(os.path.getmtime(p)))
+        except OSError:
+            continue
+    return max(mtimes) if mtimes else None
 
 
 def _strip_account_dir_suffix(name: str) -> str:

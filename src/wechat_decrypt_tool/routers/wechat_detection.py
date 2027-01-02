@@ -13,87 +13,159 @@ router = APIRouter(route_class=PathFixRoute)
 
 @router.get("/api/wechat-detection", summary="详细检测微信安装信息")
 async def detect_wechat_detailed(data_root_path: Optional[str] = None):
-    """详细检测微信安装信息，包括版本、路径、消息目录等。"""
-    logger.info("开始执行微信检测")
+    """详细检测微信安装信息，包括版本、路径、消息目录、多开在线状态与全部本地可识别微信昵称/头像。"""
+    import datetime as _dt
+    import os
+
+    logger.info("[account-audit] wechat_detection start: data_root_path=%s", str(data_root_path or ""))
     try:
+        from ..chat_accounts import list_chat_account_contexts
         from ..wechat_detection import (
-            _lookup_decrypted_account_profile,
             _strip_account_dir_suffix,
             detect_current_logged_in_account,
+            detect_running_wechat_account_pids,
             detect_wechat_installation,
-            parse_all_account_profiles_from_global_config,
+            get_account_last_active_time,
+            resolve_all_account_profiles,
         )
 
         info = detect_wechat_installation(data_root_path=data_root_path)
+        accounts = list(info.get("accounts") or [])
 
-        # 从 global_config（历史 append 记录）和本地已解密库补充每个账号的头像、昵称与微信号
-        profiles_by_wxid = {}
-        candidate_roots = []
+        candidate_roots: list[str] = []
         if data_root_path:
             candidate_roots.append(str(data_root_path))
-        for acc in info.get("accounts", []):
+        for acc in accounts:
             dd = str(acc.get("data_dir") or "").strip()
             if dd:
-                import os
                 candidate_roots.append(os.path.dirname(os.path.normpath(dd)))
-        for root_dir in dict.fromkeys(r for r in candidate_roots if r):
-            for k, v in parse_all_account_profiles_from_global_config(root_dir).items():
-                existing = profiles_by_wxid.setdefault(k, {})
-                for field in ("nickname", "avatar", "alias"):
-                    if v.get(field) and not existing.get(field):
-                        existing[field] = v[field]
+        dedup_roots = list(dict.fromkeys(r for r in candidate_roots if r))
 
-        for acc in info.get("accounts", []):
+        # 1) 四级纯本地资料解析（自身库 > 本机跨库好友表 > 严格 global_config > 本地持久化缓存）
+        account_names = [str(acc.get("account_name") or "").strip() for acc in accounts]
+        resolved_profiles = resolve_all_account_profiles(account_names, dedup_roots)
+
+        # 2) 已接入本软件的账号映射（支持一键直接进入聊天）
+        onboarded_by_base: dict[str, dict[str, object]] = {}
+        try:
+            for ctx in list_chat_account_contexts():
+                if not (ctx.has_decrypted_dbs or ctx.db_key_present):
+                    continue
+                base_c = _strip_account_dir_suffix(ctx.name)
+                onboarded_by_base[base_c] = {
+                    "account": ctx.name,
+                    "has_decrypted_dbs": bool(ctx.has_decrypted_dbs),
+                    "db_key_present": bool(ctx.db_key_present),
+                    "image_key_present": bool(ctx.image_key_present),
+                }
+        except Exception:
+            pass
+
+        # 3) 多开微信在线主进程 PID 精准绑定（同时识别 3~6 个在线微信）
+        online_pids_by_acc = detect_running_wechat_account_pids(accounts, dedup_roots)
+
+        audit_items: list[str] = []
+        for acc in accounts:
             acc_name = str(acc.get("account_name") or "").strip()
             base_wxid = _strip_account_dir_suffix(acc_name)
-            merged = {}
-            for key in (acc_name, base_wxid):
-                if key in profiles_by_wxid:
-                    merged.update({k: v for k, v in profiles_by_wxid[key].items() if v})
-            decrypted_prof = _lookup_decrypted_account_profile(acc_name)
-            for field in ("nickname", "avatar", "alias"):
-                if decrypted_prof.get(field):
-                    merged[field] = decrypted_prof[field]
+            acc["base_wxid"] = base_wxid
+
+            dd = str(acc.get("data_dir") or "").strip()
+            folder_name = os.path.basename(os.path.normpath(dd)) if dd else acc_name
+            acc["folder_name"] = folder_name
+            acc["dir_suffix"] = (
+                folder_name[len(base_wxid) + 1:]
+                if folder_name.lower().startswith(base_wxid.lower() + "_")
+                else ""
+            )
+
+            merged = resolved_profiles.get(acc_name) or {}
             if merged.get("nickname") and not acc.get("nickname"):
                 acc["nickname"] = merged["nickname"]
             if merged.get("avatar") and not acc.get("avatar"):
                 acc["avatar"] = merged["avatar"]
             if merged.get("alias") and not acc.get("alias"):
                 acc["alias"] = merged["alias"]
+            if merged.get("remark") and not acc.get("remark"):
+                acc["remark"] = merged["remark"]
+            acc["profile_source"] = str(merged.get("profile_source") or ("existing" if acc.get("nickname") else "none"))
 
-        # 检测当前登录账号
+            pids = online_pids_by_acc.get(acc_name) or []
+            acc["logged_in_pids"] = pids
+            acc["is_logged_in"] = bool(pids)
+
+            last_ts = get_account_last_active_time(acc_name, dd or None, dedup_roots)
+            acc["last_active_time"] = last_ts
+            acc["last_active_formatted"] = (
+                _dt.datetime.fromtimestamp(last_ts).strftime("%Y-%m-%d %H:%M")
+                if last_ts
+                else None
+            )
+
+            onb = onboarded_by_base.get(base_wxid)
+            acc["is_onboarded"] = bool(onb)
+            acc["onboarded_account"] = str(onb["account"]) if onb else ""
+            acc["has_image_key"] = bool(onb.get("image_key_present")) if onb else False
+
+            audit_items.append(
+                f"{acc_name}(folder={folder_name},nick={acc.get('nickname') or '-'},alias={acc.get('alias') or '-'},"
+                f"src={acc.get('profile_source')},online_pids={pids},onboarded={bool(onb)})"
+            )
+
+        # 检测当前登录账号（若有真实在线进程句柄，优先取在线且最近活跃的账号，标记为 live_session）
         current_account_info = detect_current_logged_in_account(data_root_path)
-
-        # 【新增特性】目录匹配校验：处理目录名 wxid_xxxx_yyyy 与真实 wxid_xxxx 的适配
-        if current_account_info and current_account_info.get("current_account"):
+        online_accounts = [a for a in accounts if a.get("is_logged_in")]
+        if online_accounts:
+            best_online = max(online_accounts, key=lambda a: float(a.get("last_active_time") or 0.0))
+            current_account_info = {
+                "current_account": best_online.get("base_wxid") or best_online.get("account_name"),
+                "matched_folder": best_online.get("account_name"),
+                "nickname": best_online.get("nickname"),
+                "avatar": best_online.get("avatar"),
+                "latest_time": best_online.get("last_active_time"),
+                "latest_time_formatted": best_online.get("last_active_formatted"),
+                "source": "live_session",
+                "confidence": "high",
+                "logged_in_pids": best_online.get("logged_in_pids") or [],
+                "online_account_count": len(online_accounts),
+                "message": f"检测到 {len(online_accounts)} 个电脑端当前已登录微信账号",
+            }
+        elif current_account_info and current_account_info.get("current_account"):
             base_wxid = current_account_info["current_account"]
-            current_account_info["matched_folder"] = base_wxid  # 默认兜底
-
-            # 遍历寻找以该 wxid 开头的用户文件夹（支持后缀匹配）
-            for acc in info.get("accounts", []):
+            current_account_info["matched_folder"] = base_wxid
+            for acc in accounts:
                 acc_name = acc["account_name"]
                 if acc_name == base_wxid or acc_name.startswith(f"{base_wxid}_"):
                     current_account_info["matched_folder"] = acc_name
+                    if acc.get("nickname") and not current_account_info.get("nickname"):
+                        current_account_info["nickname"] = acc["nickname"]
+                    if acc.get("avatar") and not current_account_info.get("avatar"):
+                        current_account_info["avatar"] = acc["avatar"]
                     break
 
-        info['current_account'] = current_account_info
-        # logger.info(current_account_info)
+        info["current_account"] = current_account_info
 
-        # 添加一些统计信息
         stats = {
-            'total_databases': len(info['databases']),
-            'total_user_accounts': len(info['user_accounts']),
-            'total_message_dirs': len(info['message_dirs']),
-            'has_wechat_installed': info['wechat_install_path'] is not None,
-            'detection_time': __import__('datetime').datetime.now().isoformat(),
+            "total_databases": len(info["databases"]),
+            "total_user_accounts": len(info["user_accounts"]),
+            "total_message_dirs": len(info["message_dirs"]),
+            "online_wechat_accounts": len(online_accounts),
+            "has_wechat_installed": info["wechat_install_path"] is not None,
+            "detection_time": _dt.datetime.now().isoformat(),
         }
 
-        logger.info(f"微信检测完成: 检测到 {stats['total_user_accounts']} 个账户, {stats['total_databases']} 个数据库")
+        logger.info(
+            "[account-audit] wechat_detection_complete: total=%s dbs=%s online=%s details=[%s]",
+            stats["total_user_accounts"],
+            stats["total_databases"],
+            len(online_accounts),
+            "; ".join(audit_items),
+        )
 
         return {
-            'status': 'success',
-            'data': info,
-            'statistics': stats,
+            "status": "success",
+            "data": info,
+            "statistics": stats,
         }
     except Exception as e:
         logger.exception("微信检测失败")

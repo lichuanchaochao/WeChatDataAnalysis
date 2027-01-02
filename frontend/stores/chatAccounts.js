@@ -43,8 +43,18 @@ export const useChatAccountsStore = defineStore('chatAccounts', () => {
   }
 
   const setSelectedAccount = (next) => {
-    selectedAccount.value = next ? String(next) : null
+    const prev = String(selectedAccount.value || '').trim()
+    const normalized = next ? String(next).trim() : null
+    selectedAccount.value = normalized || null
     writeSelectedAccount(selectedAccount.value)
+    if (process.client && typeof window !== 'undefined' && prev !== String(selectedAccount.value || '')) {
+      try {
+        window.wechatDesktop?.logDebug?.('chat-accounts', 'switch-selected-account', {
+          from: prev || null,
+          to: selectedAccount.value
+        })
+      } catch {}
+    }
   }
 
   const normalizeAccountName = (value) => String(value || '').trim()
@@ -172,10 +182,10 @@ export const useChatAccountsStore = defineStore('chatAccounts', () => {
     return uniqueAccounts(
       infos
         .filter((info) => {
-          const keysReady = !!(info.keysReady || info.keyReady || info.switchable)
+          const isSwitchable = !!(info.switchable || info.keysReady || info.keyReady)
           const hasDbKey = !!(info.dbKeyPresent || info.db_key_present)
-          const hasImageKey = !!(info.imageKeyPresent || info.image_key_present)
-          return keysReady || (hasDbKey && hasImageKey)
+          const hasDecryptedDbs = !!(info.hasDecryptedDbs || info.has_decrypted_dbs || Number(info.database_count || 0) > 0)
+          return isSwitchable || hasDbKey || hasDecryptedDbs
         })
         .map((info) => info.account || info.name)
     ).filter((account) => !accountSet.size || accountSet.has(account))

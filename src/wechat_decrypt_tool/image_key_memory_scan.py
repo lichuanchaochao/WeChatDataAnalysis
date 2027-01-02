@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import logging
 import os
 import re
 import shlex
@@ -207,11 +208,15 @@ def _create_win32_api() -> _Win32MemoryApi | None:
         return None
 
 
+logger = logging.getLogger(__name__)
+
+
 def find_wechat_pids(
     *,
     process_iter: Callable[..., Iterable[object]] | None = None,
 ) -> tuple[int, ...]:
     """Return every running desktop WeChat main-process PID."""
+    using_default_psutil = process_iter is None
     if process_iter is None:
         try:
             import psutil
@@ -220,8 +225,13 @@ def find_wechat_pids(
         process_iter = psutil.process_iter
 
     pids: set[int] = set()
+    ppids_by_pid: dict[int, int] = {}
     try:
-        processes = process_iter(("pid", "name"))
+        processes = (
+            process_iter(("pid", "ppid", "name", "cmdline"))
+            if using_default_psutil
+            else process_iter(("pid", "name"))
+        )
     except Exception:
         return ()
 
@@ -236,19 +246,57 @@ def find_wechat_pids(
                 if str(name or "").casefold() not in executable_names:
                     continue
 
+                if using_default_psutil:
+                    cmdline_raw = info.get("cmdline") or ()
+                    cmdline_str = " ".join(str(x) for x in cmdline_raw).lower()
+                    if "--type=" in cmdline_str or "--utility-sub-type=" in cmdline_str:
+                        continue
+
                 pid = info.get("pid", getattr(process, "pid", None))
                 if isinstance(pid, bool):
                     continue
                 pid = int(pid)
                 if pid > 0:
                     pids.add(pid)
+                    if using_default_psutil:
+                        try:
+                            ppids_by_pid[pid] = int(info.get("ppid") or 0)
+                        except (TypeError, ValueError):
+                            ppids_by_pid[pid] = 0
             except (AttributeError, OSError, TypeError, ValueError):
                 continue
             except Exception:
                 continue
     except Exception:
         pass
+    if using_default_psutil and ppids_by_pid:
+        main_only = {p for p in pids if ppids_by_pid.get(p, 0) not in pids}
+        if main_only:
+            pids = main_only
     return tuple(sorted(pids))
+
+
+def _find_account_scoped_wechat_pids(account_dir: str | os.PathLike[str]) -> tuple[tuple[int, ...], list[int]]:
+    """Return (target_candidate_pids, excluded_other_account_pids) for multi-WeChat isolation on Windows."""
+    if sys.platform != "win32":
+        return find_wechat_pids(), []
+    try:
+        from .key_service import _find_other_account_wechat_pids, _match_wechat_pids_for_db_storage
+
+        acc_path = Path(account_dir).expanduser()
+        probe_target = str(acc_path / "db_storage") if (acc_path / "db_storage").exists() else str(acc_path)
+        matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(probe_target)
+        other_pids = [
+            int(p)
+            for p in _find_other_account_wechat_pids(probe_target)
+            if int(p) in set(all_main_pids) and int(p) not in set(matched_pids)
+        ]
+        if matched_pids:
+            return tuple(sorted(set(matched_pids))), sorted(set(other_pids))
+        allowed = [int(p) for p in all_main_pids if int(p) not in set(other_pids)]
+        return tuple(sorted(set(allowed))), sorted(set(other_pids))
+    except Exception:
+        return find_wechat_pids(), []
 
 
 def _notify(progress: ProgressCallback | None, message: str) -> None:
@@ -718,12 +766,35 @@ def scan_image_key_from_memory(
     ):
         _notify(progress, "V2 templates did not provide JPEG XOR evidence")
         return None
+    use_account_scoped_pids = pid_provider is None and sys.platform == "win32"
     provide_pids = pid_provider or find_wechat_pids
     sleep_fn = sleep or time.sleep
+    logged_pid_audit = False
 
     while clock_fn() < deadline:
+        excluded_other_pids: list[int] = []
         try:
-            pids = _normalise_pids(provide_pids())
+            if use_account_scoped_pids:
+                raw_pids, excluded_other_pids = _find_account_scoped_wechat_pids(account_dir)
+                pids = _normalise_pids(raw_pids)
+                if not logged_pid_audit:
+                    logged_pid_audit = True
+                    logger.info(
+                        "[account-audit] image_key_memory_pid_isolation: account_dir=%s target_pids=%s excluded_other_pids=%s",
+                        str(account_dir),
+                        list(pids),
+                        excluded_other_pids,
+                    )
+                if not pids and excluded_other_pids:
+                    raise RuntimeError(
+                        f"当前所选微信账号（{Path(account_dir).name}）未在电脑端登录"
+                        f"（检测到电脑端运行的是其他已登录微信进程 PID {excluded_other_pids}，已拒绝跨账号扫描内存，"
+                        "无法获取可通过 V2 图片验真的密钥）。请先登录该微信并打开几张聊天图片后重试，或直接跳过。"
+                    )
+            else:
+                pids = _normalise_pids(provide_pids())
+        except RuntimeError:
+            raise
         except Exception:
             pids = ()
         if pids:

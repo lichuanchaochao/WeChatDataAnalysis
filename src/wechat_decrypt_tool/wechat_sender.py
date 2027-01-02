@@ -4,6 +4,7 @@ import atexit
 import ctypes
 import ctypes.wintypes as wt
 import json
+import logging
 import os
 import queue
 import random
@@ -35,6 +36,7 @@ from .automation_store import (
 from .message_compose import clean_file_paths
 
 IS_WINDOWS = sys.platform == "win32"
+logger = logging.getLogger(__name__)
 
 # Global desktop send mutex: guarantees strict serial execution of clipboard / keyboard /
 # mouse actions on this machine so concurrent AI replies or manual clicks can never interleave
@@ -274,7 +276,99 @@ def list_weixin_main_windows() -> list[WeixinWindow]:
     return found
 
 
-def pick_target_window(bound_hwnd: int = 0, bound_pid: int = 0) -> WeixinWindow | None:
+def resolve_account_wechat_pid(
+    account: str = "",
+    account_dir: Path | None = None,
+    configured_pid: int = 0,
+) -> tuple[int, bool, str]:
+    """Resolve the exact WeChat main process PID owning `account` when multiple WeChats run on the PC.
+
+    Returns `(effective_pid, strict_bound, abort_reason)`.
+    - When `strict_bound` is True and `abort_reason` is non-empty, the target account is NOT logged in
+      while other WeChat accounts ARE logged in — callers must abort rather than touching another account's window.
+    - When `strict_bound` is False (e.g. synthetic unit-test account with no real on-disk db_storage),
+      callers preserve default single-window behavior.
+    """
+    cfg_pid = int(configured_pid or 0)
+    if cfg_pid > 0:
+        return cfg_pid, True, ""
+    if not IS_WINDOWS:
+        return 0, False, ""
+
+    acc = str(account or "").strip()
+    source_db_storage = ""
+    try:
+        if account_dir is not None:
+            src_file = Path(account_dir) / "_source.json"
+            if src_file.is_file():
+                meta = json.loads(src_file.read_text(encoding="utf-8"))
+                if isinstance(meta, dict):
+                    source_db_storage = str(meta.get("db_storage_path") or meta.get("wxid_dir") or "").strip()
+        if not source_db_storage and acc:
+            from .key_store import get_account_keys_from_store
+
+            stored = get_account_keys_from_store(acc)
+            if isinstance(stored, dict):
+                source_db_storage = str(
+                    stored.get("db_key_source_db_storage_path")
+                    or stored.get("db_key_source_wxid_dir")
+                    or stored.get("image_key_source_wxid_dir")
+                    or ""
+                ).strip()
+        if not source_db_storage and acc:
+            from .chat_accounts import resolve_chat_account_context
+
+            ctx = resolve_chat_account_context(acc)
+            source_db_storage = str(ctx.db_storage_path or ctx.wxid_dir or "").strip()
+    except Exception:
+        source_db_storage = ""
+
+    if not source_db_storage:
+        return 0, False, ""
+    try:
+        src_path = Path(source_db_storage).expanduser()
+        if not src_path.exists():
+            return 0, False, ""
+    except Exception:
+        return 0, False, ""
+
+    try:
+        from .key_service import _find_other_account_wechat_pids, _match_wechat_pids_for_db_storage
+
+        matched_pids, all_main_pids = _match_wechat_pids_for_db_storage(source_db_storage)
+        other_pids = [
+            int(p)
+            for p in _find_other_account_wechat_pids(source_db_storage)
+            if int(p) in set(all_main_pids) and int(p) not in set(matched_pids)
+        ]
+        if matched_pids:
+            logger.info(
+                "[account-audit] desktop_window_pid_bound: account=%s pid=%s all_matched=%s other_pids=%s",
+                acc or (account_dir.name if account_dir else ""),
+                matched_pids[0],
+                matched_pids,
+                other_pids,
+            )
+            return int(matched_pids[0]), True, ""
+        if other_pids:
+            logger.warning(
+                "[account-audit] desktop_window_cross_account_blocked: account=%s not logged in while other_pids=%s are running",
+                acc or (account_dir.name if account_dir else ""),
+                other_pids,
+            )
+            return 0, True, f"target_account_wechat_not_logged_in:{acc or 'target'}"
+    except Exception as exc:
+        logger.debug("[wechat_sender] resolve_account_wechat_pid skipped: %s", exc)
+
+    return 0, False, ""
+
+
+def pick_target_window(
+    bound_hwnd: int = 0,
+    bound_pid: int = 0,
+    *,
+    strict_bound: bool = False,
+) -> WeixinWindow | None:
     wins = list_weixin_main_windows()
     if not wins:
         return None
@@ -282,10 +376,14 @@ def pick_target_window(bound_hwnd: int = 0, bound_pid: int = 0) -> WeixinWindow 
         for w in wins:
             if w.hwnd == bound_hwnd:
                 return w
+        if strict_bound and not bound_pid:
+            return None
     if bound_pid:
         for w in wins:
             if w.pid == bound_pid:
                 return w
+        if strict_bound:
+            return None
     return wins[0]
 
 
@@ -306,8 +404,8 @@ def list_weixin_standalone_chat_windows(bound_pid: int = 0) -> list[WeixinWindow
         for p in psutil.process_iter(["pid", "name"])
         if (p.info.get("name") or "").lower() in {"weixin.exe", "wechat.exe"}
     }
-    if bound_pid and bound_pid in pids:
-        pids = {int(bound_pid)}
+    if bound_pid:
+        pids = {int(bound_pid)} & pids
     if not pids:
         return []
 
@@ -1457,7 +1555,20 @@ def _adapter_win_direct_ocr(
     expect = str(expect_title or "").strip() or search_str
 
     bound_hwnd = int(merged.get("bound_hwnd") or 0)
-    bound_pid = int(merged.get("bound_pid") or 0)
+    configured_pid = int(merged.get("bound_pid") or 0)
+    bound_pid, strict_pid_bound, pid_abort_reason = resolve_account_wechat_pid(
+        account,
+        account_dir=account_dir,
+        configured_pid=configured_pid,
+    )
+    if pid_abort_reason:
+        return {
+            "adapter": "win_direct_ocr",
+            "state": "not_attempted",
+            "attempted": False,
+            "verified": False,
+            "reason": pid_abort_reason,
+        }
 
     # Route 1: Standalone chat window fast path (zero Ctrl+F search, HWND direct + OCR double-check)
     win: WeixinWindow | None = None
@@ -1485,7 +1596,11 @@ def _adapter_win_direct_ocr(
                 pick_info = {"skippedSearch": True, "reason": "standalone_chat_window_matched"}
 
     if win is None:
-        win = pick_target_window(bound_hwnd, bound_pid)
+        win = (
+            pick_target_window(bound_hwnd, bound_pid, strict_bound=True)
+            if strict_pid_bound
+            else pick_target_window(bound_hwnd, bound_pid)
+        )
         if not win:
             return {
                 "adapter": "win_direct_ocr",

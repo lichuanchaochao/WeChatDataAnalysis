@@ -185,15 +185,36 @@ def _secondary_dialog_hits(texts: list[str]) -> list[str]:
     return hits
 
 
+def _resolve_friend_request_window(acc: str, cfg: dict[str, Any]) -> tuple[Any, str]:
+    from .wechat_sender import resolve_account_wechat_pid
+
+    bound_hwnd = int(cfg.get("bound_hwnd") or 0)
+    configured_pid = int(cfg.get("bound_pid") or 0)
+    bound_pid, strict_bound, abort_reason = resolve_account_wechat_pid(
+        acc,
+        configured_pid=configured_pid,
+    )
+    if abort_reason:
+        return None, abort_reason
+    win = (
+        pick_target_window(bound_hwnd, bound_pid, strict_bound=True)
+        if strict_bound
+        else pick_target_window(bound_hwnd, bound_pid)
+    )
+    if not win:
+        return None, "no_weixin_main_window_found"
+    return win, ""
+
+
 def _scan_friend_requests_impl(
     acc: str, *, root: Path | None, restore_focus: bool
 ) -> dict[str, Any]:
     cfg = get_governor_config(acc, root=root)
-    win = pick_target_window(int(cfg.get("bound_hwnd") or 0), int(cfg.get("bound_pid") or 0))
+    win, win_err = _resolve_friend_request_window(acc, cfg)
     if not win:
         return {
             "ok": False,
-            "reason": "no_weixin_main_window_found",
+            "reason": win_err or "no_weixin_main_window_found",
             "candidates": [],
             "candidateCount": 0,
         }
@@ -356,11 +377,11 @@ def accept_friend_requests(
     if not IS_WINDOWS:
         return {"ok": False, "reason": "windows_required", "accepted": [], "acceptedCount": 0}
     cfg = get_governor_config(acc, root=root)
-    win = pick_target_window(int(cfg.get("bound_hwnd") or 0), int(cfg.get("bound_pid") or 0))
+    win, win_err = _resolve_friend_request_window(acc, cfg)
     if not win:
         return {
             "ok": False,
-            "reason": "no_weixin_main_window_found",
+            "reason": win_err or "no_weixin_main_window_found",
             "accepted": [],
             "acceptedCount": 0,
         }

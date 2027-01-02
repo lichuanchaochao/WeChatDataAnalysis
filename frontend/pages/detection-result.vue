@@ -201,60 +201,105 @@
               </span>
             </div>
 
-            <div class="max-h-[460px] space-y-2.5 overflow-y-auto pr-1">
+            <div class="max-h-[480px] space-y-2.5 overflow-y-auto pr-1">
               <div
                 v-for="(account, index) in sortedAccounts"
-                :key="index"
+                :key="account.data_dir || account.account_name || index"
                 :class="[
                   'rounded-lg border p-3 transition',
-                  isCurrentAccount(account.account_name)
+                  account.is_logged_in || isCurrentAccount(account.account_name)
                     ? 'border-[#AEE6C4] bg-[#EAF8EF]/86'
                     : 'border-[#E1EFE5] bg-[#F7FCF8]/86 hover:border-[#CFEEDB] hover:bg-[#F1FAF4]'
                 ]"
               >
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div class="flex min-w-0 items-center gap-2.5">
-                    <template v-if="account.avatar || (isCurrentAccount(account.account_name) && currentAccountInfo?.avatar)">
-                      <img :src="account.avatar || currentAccountInfo.avatar" class="h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover" alt="" />
+                    <template v-if="resolveAccountAvatar(account) && !brokenAvatars[accountKey(account)]">
+                      <img
+                        :src="resolveAccountAvatar(account)"
+                        class="h-12 w-12 shrink-0 rounded-md border border-[#AEE6C4] bg-white object-cover"
+                        alt=""
+                        referrerpolicy="no-referrer"
+                        @error="markDetectionAvatarBroken(account)"
+                      />
                     </template>
                     <template v-else>
                       <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86">
-                        <span class="text-[17px] font-semibold text-[#07C160]">{{ (account.nickname || account.account_name)?.charAt(0)?.toUpperCase() || 'U' }}</span>
+                        <span class="text-[17px] font-semibold text-[#07C160]">{{ (resolveAccountNickname(account) || account.account_name)?.charAt(0)?.toUpperCase() || 'U' }}</span>
                       </div>
                     </template>
 
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
-                        <template v-if="account.nickname || (isCurrentAccount(account.account_name) && currentAccountInfo?.nickname)">
-                          <p class="truncate text-[18px] font-semibold tracking-[-0.03em] text-[#000000e6]">{{ account.nickname || currentAccountInfo.nickname }}</p>
+                        <template v-if="resolveAccountNickname(account)">
+                          <p class="truncate text-[18px] font-semibold tracking-[-0.03em] text-[#000000e6]">
+                            {{ resolveAccountNickname(account) }}
+                          </p>
+                          <span
+                            v-if="account.remark && account.remark !== resolveAccountNickname(account)"
+                            class="rounded bg-[#EBF5EE] px-1.5 py-0.5 text-[11px] text-[#3B6E4C]"
+                          >备注: {{ account.remark }}</span>
+                          <span
+                            v-if="isDuplicateNickname(account) && account.dir_suffix"
+                            class="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-amber-800"
+                          >目录尾号 _{{ account.dir_suffix }}</span>
                         </template>
                         <template v-else>
                           <p class="truncate text-[16px] font-semibold text-[#000000e6]">{{ account.account_name || '未知账户' }}</p>
+                          <span class="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-[#7F7F7F]">待解密后识别微信名</span>
                         </template>
                       </div>
 
-                      <p v-if="account.alias || account.nickname || (isCurrentAccount(account.account_name) && currentAccountInfo?.nickname)" class="mt-1 truncate font-mono text-[12px] text-[#7F7F7F]">
-                        <template v-if="account.alias">微信号: {{ account.alias }} · </template>wxid: {{ account.account_name }}
+                      <p class="mt-1 truncate font-mono text-[12px] text-[#7F7F7F]">
+                        <template v-if="account.alias">微信号: {{ account.alias }} · </template>wxid: {{ account.base_wxid || account.account_name }}
                       </p>
 
-                      <div class="mt-1.5 flex flex-wrap items-center gap-2 text-[12px] text-[#7F7F7F]">
-                        <span class="rounded-md border border-[#E1EFE5] bg-[#F4FAF6]/82 px-2 py-1">{{ account.database_count }} 个库文件</span>
-                        <span v-if="isCurrentAccount(account.account_name)" class="rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86 px-2 py-1 font-medium text-[#07C160]">{{ currentAccountSourceLabel }}</span>
-                        <span v-if="account.data_dir" class="rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86 px-2 py-1 text-[#07C160]">路径已确认</span>
+                      <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-[#7F7F7F]">
+                        <span
+                          v-if="account.is_logged_in"
+                          class="inline-flex items-center gap-1 rounded-md border border-[#7BD99F] bg-[#E3F9EC] px-2 py-0.5 font-medium text-[#059048]"
+                        >
+                          <span class="h-1.5 w-1.5 rounded-full bg-[#07C160]"></span>
+                          当前在线<template v-if="account.logged_in_pids?.length"> (PID {{ account.logged_in_pids.join(',') }})</template>
+                        </span>
+                        <span
+                          v-else-if="isCurrentAccount(account.account_name)"
+                          class="rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86 px-2 py-0.5 font-medium text-[#07C160]"
+                        >{{ currentAccountSourceLabel }}</span>
+                        <span
+                          v-if="account.is_onboarded"
+                          class="rounded-md border border-[#B8E2F2] bg-[#EAF7FD] px-2 py-0.5 font-medium text-[#087FAE]"
+                        >已接入软件</span>
+                        <span class="rounded-md border border-[#E1EFE5] bg-[#F4FAF6]/82 px-2 py-0.5">{{ account.database_count }} 个库文件</span>
+                        <span v-if="account.last_active_formatted" class="rounded-md border border-[#E1EFE5] bg-[#F4FAF6]/82 px-2 py-0.5">
+                          最近活动 {{ account.last_active_formatted }}
+                        </span>
+                        <span v-else-if="account.data_dir" class="rounded-md border border-[#CFEEDB] bg-[#F4FBF6]/86 px-2 py-0.5 text-[#07C160]">路径已确认</span>
                       </div>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    class="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#07C160] px-3 py-2 text-sm font-medium text-white transition hover:bg-[#06AD56] focus:outline-none focus:ring-2 focus:ring-[#07C160]/25"
-                    @click="goToDecrypt(account)"
-                  >
-                    解密提取
-                    <svg class="ml-1.5 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                    </svg>
-                  </button>
+                  <div class="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      v-if="account.is_onboarded"
+                      type="button"
+                      :disabled="switchingAccount === accountKey(account)"
+                      class="inline-flex shrink-0 items-center justify-center rounded-lg border border-[#07C160] bg-white px-3 py-2 text-sm font-medium text-[#07964c] transition hover:bg-[#EAF8EF] focus:outline-none focus:ring-2 focus:ring-[#07C160]/20 disabled:opacity-50"
+                      @click="enterChatDirectly(account)"
+                    >
+                      {{ switchingAccount === accountKey(account) ? '切换中...' : '直接进入聊天' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex shrink-0 items-center justify-center rounded-lg bg-[#07C160] px-3 py-2 text-sm font-medium text-white transition hover:bg-[#06AD56] focus:outline-none focus:ring-2 focus:ring-[#07C160]/25"
+                      @click="goToDecrypt(account)"
+                    >
+                      {{ account.is_onboarded ? '更新解密 / 密钥' : '解密提取' }}
+                      <svg class="ml-1.5 h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                      </svg>
+                    </button>
+                  </div>
                 </div>
 
                 <div v-if="account.data_dir" class="mt-3 border-t border-dashed border-[#DDEBE0] pt-2.5">
@@ -297,17 +342,22 @@
 <script setup>
 import {computed, onMounted, ref} from 'vue'
 import {useApi} from '~/composables/useApi'
+import {invalidateChatSessionsCache} from '~/composables/chat/useChatSessions'
 import {withErrorLogGuidance} from '~/composables/useErrorNotice'
 import {normalizeWechatInstallPath, readStoredWechatInstallPath, writeStoredWechatInstallPath} from '~/lib/wechat-install-path'
 import {useAppStore} from '~/stores/app'
+import {useChatAccountsStore} from '~/stores/chatAccounts'
 
 const { detectWechat, pickSystemDirectory, getPlatformCapabilities } = useApi()
 const appStore = useAppStore()
+const chatAccounts = useChatAccountsStore()
 const loading = ref(false)
 const detectionResult = ref(null)
 const customPath = ref('')
 const wechatInstallPath = ref('')
 const isPickingWechatInstallPath = ref(false)
+const brokenAvatars = ref({})
+const switchingAccount = ref('')
 const platformCapabilities = ref({ platform: '' })
 const isMacos = computed(() => platformCapabilities.value?.platform === 'macos')
 const STORAGE_KEY = 'wechat_data_root_path'
@@ -471,7 +521,48 @@ const performPickWechatInstallDirectory = async () => {
 
 const pickWechatInstallDirectory = () => openGuide('installPath')
 
-// 将检测到的账号排在第一位
+const accountKey = (account) => String(account?.data_dir || account?.account_name || '').trim()
+
+const markDetectionAvatarBroken = (account) => {
+  const key = accountKey(account)
+  if (!key) return
+  brokenAvatars.value = { ...brokenAvatars.value, [key]: true }
+}
+
+const resolveAccountNickname = (account) => {
+  const direct = String(account?.nickname || '').trim()
+  if (direct) return direct
+  if (isCurrentAccount(account?.account_name) && currentAccountInfo.value?.nickname) {
+    return String(currentAccountInfo.value.nickname).trim()
+  }
+  return ''
+}
+
+const resolveAccountAvatar = (account) => {
+  const direct = String(account?.avatar || '').trim()
+  if (direct) return direct
+  if (isCurrentAccount(account?.account_name) && currentAccountInfo.value?.avatar) {
+    return String(currentAccountInfo.value.avatar).trim()
+  }
+  return ''
+}
+
+const nicknameCounts = computed(() => {
+  const map = new Map()
+  for (const acc of detectionResult.value?.data?.accounts || []) {
+    const nick = resolveAccountNickname(acc)
+    if (!nick) continue
+    map.set(nick, (map.get(nick) || 0) + 1)
+  }
+  return map
+})
+
+const isDuplicateNickname = (account) => {
+  const nick = resolveAccountNickname(account)
+  return !!nick && (nicknameCounts.value.get(nick) || 0) > 1
+}
+
+// 排序优先级：当前在线微信 > 最近活动/检测推荐账号 > 最近活动时间降序
 const sortedAccounts = computed(() => {
   if (!detectionResult.value?.data?.accounts) return []
   const accounts = [...detectionResult.value.data.accounts]
@@ -479,12 +570,16 @@ const sortedAccounts = computed(() => {
   const current = detectionResult.value.data?.current_account
   const currentTargetName = current?.matched_folder || current?.current_account
 
-  if (!currentTargetName) return accounts
-
-  // 置顶检测到的账号
   return accounts.sort((a, b) => {
-    if (a.account_name === currentTargetName) return -1
-    if (b.account_name === currentTargetName) return 1
+    const aOnline = a.is_logged_in ? 1 : 0
+    const bOnline = b.is_logged_in ? 1 : 0
+    if (aOnline !== bOnline) return bOnline - aOnline
+    const aCur = currentTargetName && a.account_name === currentTargetName ? 1 : 0
+    const bCur = currentTargetName && b.account_name === currentTargetName ? 1 : 0
+    if (aCur !== bCur) return bCur - aCur
+    const aTs = Number(a.last_active_time || 0)
+    const bTs = Number(b.last_active_time || 0)
+    if (aTs !== bTs) return bTs - aTs
     return 0
   })
 })
@@ -579,14 +674,51 @@ const goToDecrypt = (account) => {
   persistWechatInstallPath()
 
   if (process.client && typeof window !== 'undefined') {
-    sessionStorage.setItem('selectedAccount', JSON.stringify({
+    const payload = {
       account_name: account.account_name,
+      base_wxid: account.base_wxid || account.account_name,
+      nickname: resolveAccountNickname(account),
+      alias: account.alias || '',
+      avatar: resolveAccountAvatar(account),
+      is_logged_in: !!account.is_logged_in,
+      logged_in_pids: Array.isArray(account.logged_in_pids) ? account.logged_in_pids : [],
       data_dir: account.data_dir,
       database_count: account.database_count,
       databases: account.databases
-    }))
+    }
+    sessionStorage.setItem('selectedAccount', JSON.stringify(payload))
+    try {
+      window.wechatDesktop?.logDebug?.('detection-result', 'select-account-for-decrypt', {
+        account_name: payload.account_name,
+        base_wxid: payload.base_wxid,
+        nickname: payload.nickname,
+        data_dir: payload.data_dir,
+        logged_in_pids: payload.logged_in_pids
+      })
+    } catch {}
   }
   navigateTo('/decrypt')
+}
+
+// 已接入账号直接切换到该账号并进入聊天
+const enterChatDirectly = async (account) => {
+  const target = String(account?.onboarded_account || account?.base_wxid || account?.account_name || '').trim()
+  if (!target || switchingAccount.value) return
+  switchingAccount.value = accountKey(account)
+  try {
+    invalidateChatSessionsCache(target)
+    await chatAccounts.ensureLoaded({ force: true })
+    chatAccounts.setSelectedAccount(target)
+    try {
+      window.wechatDesktop?.logDebug?.('detection-result', 'enter-chat-directly', {
+        target_account: target,
+        nickname: resolveAccountNickname(account)
+      })
+    } catch {}
+    await navigateTo('/chat')
+  } finally {
+    switchingAccount.value = ''
+  }
 }
 
 // 判断是否为检测到的账号

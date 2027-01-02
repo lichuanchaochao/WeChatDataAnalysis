@@ -935,6 +935,8 @@ const cancelQueuedRealtimeSessionsRefresh = () => {
   realtimeSessionsRefreshTimer = null
 }
 
+let lastLoadedChatAccount = ''
+
 const onAccountChange = async () => {
   // A second selection can arrive while the previous account's session
   // request is being aborted.  Coalesce those changes and replay the latest
@@ -956,6 +958,7 @@ const onAccountChange = async () => {
       isLoadingContacts.value = true
       contactsError.value = ''
       await loadSessionsForSelectedAccount()
+      lastLoadedChatAccount = accountAtStart
     } catch (error) {
       contactsError.value = error?.message || '加载会话失败'
     } finally {
@@ -1139,6 +1142,7 @@ onMounted(async () => {
     // Fire realtime activation in parallel with initial contact list fetch to eliminate serial waterfall
     const realtimePromise = realtimeStore.enable({ silent: true, scope: 'chat' }).catch(() => {})
     await loadContacts()
+    lastLoadedChatAccount = String(selectedAccount.value || '').trim()
     void realtimePromise
   } finally {
     accountBootstrapInProgress = false
@@ -1281,6 +1285,14 @@ onActivated(async () => {
   // Wait for DOM re-attachment before scrolling/locating anchors so container measurements are valid.
   await nextTick()
   if (!isChatPageActive.value) return
+  const currentAcc = String(selectedAccount.value || '').trim()
+  if (currentAcc && lastLoadedChatAccount !== currentAcc && !accountBootstrapInProgress && !accountChangeInProgress) {
+    logChatBootstrap('keepalive-activate:account-sync', {
+      fromAccount: lastLoadedChatAccount,
+      toAccount: currentAcc
+    })
+    await onAccountChange()
+  }
   const hasPendingLocate = Boolean(chatLocateTarget.value?.username && chatLocateTarget.value?.anchorId)
   const hasPendingAiNav = Boolean(aiNavigation.value)
   if (hasPendingAiNav) {

@@ -331,12 +331,20 @@ def _save_db_key_for_account(account: str, key: str, account_result: dict[str, A
                 str(exc).strip() or exc.__class__.__name__,
             )
     logger.info(
-        "[decrypt] saved db key and invalidated realtime connection account=%s aliases=%s source_wxid_dir=%s source_db_storage_path=%s",
+        "[account-audit] db_decrypt_key_saved: account=%s aliases=%s source_wxid_dir=%s source_db_storage_path=%s success_dbs=%s",
         str(account),
         aliases,
         source_wxid_dir,
         source_db_storage_path,
+        success_count,
     )
+    try:
+        from ..wechat_detection import resolve_all_account_profiles
+
+        roots = [str(Path(source_wxid_dir).parent)] if source_wxid_dir else None
+        resolve_all_account_profiles([str(account), *aliases], roots)
+    except Exception as prof_exc:
+        logger.debug("[decrypt] sync account profile after decrypt skipped account=%s err=%s", account, prof_exc)
     return True
 
 
