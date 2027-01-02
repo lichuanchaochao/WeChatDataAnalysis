@@ -177,7 +177,8 @@
           :privacy-mode="privacyMode"
           @locate="handleLocate"
           @filter-sender="selectSender"
-          @preview-image="previewImageUrl = $event"
+          @preview-image="openImagePreview"
+          @preview-video="openVideoPreview"
         />
 
         <button
@@ -192,30 +193,18 @@
       </template>
     </div>
 
-    <!-- Lightweight image preview modal -->
-    <Teleport to="body">
-      <div
-        v-if="previewImageUrl"
-        class="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-6"
-        @click.self="previewImageUrl = ''"
-      >
-        <div class="relative max-h-[90vh] max-w-[90vw]">
-          <img :src="previewImageUrl" alt="撤回图片大图" class="max-h-[86vh] max-w-[88vw] rounded-lg object-contain shadow-2xl" />
-          <button
-            type="button"
-            class="absolute -top-3 -right-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
-            @click="previewImageUrl = ''"
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-    </Teleport>
+    <!-- Image & Video preview modal -->
+    <RevokeMediaPreviewModal
+      :media="previewMedia"
+      @close="previewMedia = null"
+      @locate="handleLocate"
+    />
   </aside>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import RevokeMediaPreviewModal from '~/components/antirecall/RevokeMediaPreviewModal.vue'
 import RevokeMessageCard from '~/components/antirecall/RevokeMessageCard.vue'
 import { useApi } from '~/composables/useApi'
 
@@ -250,7 +239,27 @@ const allTotal = computed(() => interceptedTotal.value + noticeOnlyTotal.value)
 const hasMore = ref(false)
 const loading = ref(false)
 const error = ref('')
-const previewImageUrl = ref('')
+const previewMedia = ref(null)
+
+const openImagePreview = (payload) => {
+  const url = typeof payload === 'string' ? payload : String(payload?.url || '').trim()
+  if (!url) return
+  previewMedia.value = {
+    kind: 'image',
+    url,
+    item: typeof payload === 'object' ? payload?.item || null : null
+  }
+}
+
+const openVideoPreview = (payload) => {
+  if (!payload) return
+  previewMedia.value = {
+    kind: 'video',
+    videoUrl: String(payload.videoUrl || '').trim(),
+    posterUrl: String(payload.posterUrl || '').trim(),
+    item: payload.item || null
+  }
+}
 let requestSeq = 0
 let kwTimer = null
 

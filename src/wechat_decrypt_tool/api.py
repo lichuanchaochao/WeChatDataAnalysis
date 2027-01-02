@@ -111,12 +111,33 @@ _FOREGROUND_PRIORITY_PREFIXES = (
     "/api/sns/",
     "/api/automation/",
 )
+_FOREGROUND_PRIORITY_EXCLUDED_PREFIXES = (
+    "/api/chat/realtime/",
+    "/api/chat/media/voice/transcription/batch",
+    "/api/chat/media/voice/transcription/models/",
+    "/api/chat/exports",
+    "/api/sns/exports",
+    "/api/automation/send",
+)
+
+
+def _should_prioritize_foreground_request(request: Request) -> bool:
+    path = request.url.path or ""
+    if not path.startswith(_FOREGROUND_PRIORITY_PREFIXES):
+        return False
+    if path.startswith(_FOREGROUND_PRIORITY_EXCLUDED_PREFIXES):
+        return False
+    if path.endswith(("/events", "/stream")) or "_stream" in path:
+        return False
+    accept = (request.headers.get("accept") or "").lower()
+    if "text/event-stream" in accept:
+        return False
+    return True
 
 
 @app.middleware("http")
 async def _prioritize_foreground_ui_requests(request: Request, call_next):
-    path = request.url.path or ""
-    if path.startswith(_FOREGROUND_PRIORITY_PREFIXES):
+    if _should_prioritize_foreground_request(request):
         from .local_search.service import prioritize_foreground
         with prioritize_foreground():
             return await call_next(request)

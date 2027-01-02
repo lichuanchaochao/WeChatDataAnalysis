@@ -16,6 +16,7 @@ file-signature caching.
 from __future__ import annotations
 
 import hashlib
+import html
 import re
 import threading
 import time
@@ -56,6 +57,7 @@ _SKIP_DB_NAMES = {
     "message_resource.db",
 }
 _BATCH_UNION_SIZE = 40
+_FEED_CACHE_SCHEMA_VERSION = 2
 _CACHE_LOCK = threading.RLock()
 # key: account -> (signature_tuple, cached_at_monotonic, items_list)
 _GLOBAL_FEED_CACHE: Dict[str, Tuple[Tuple[Tuple[str, int, int], ...], float, List[Dict[str, Any]]]] = {}
@@ -82,7 +84,7 @@ def _iter_target_message_dbs(db_storage_dir: Path) -> List[Path]:
 
 
 def _compute_db_signature(db_files: Iterable[Path]) -> Tuple[Tuple[str, int, int], ...]:
-    sig: List[Tuple[str, int, int]] = []
+    sig: List[Tuple[str, int, int]] = [("__schema__", _FEED_CACHE_SCHEMA_VERSION, 0)]
     for p in db_files:
         for candidate in (p, Path(f"{p}-wal")):
             try:
@@ -143,6 +145,52 @@ def _extract_notice_actor_name(notice_text: str) -> str:
     return ""
 
 
+def _normalize_xml_url_text(raw: Any) -> str:
+    return html.unescape(str(raw or "")).strip()
+
+
+def _is_hex_md5(value: Any) -> bool:
+    s = str(value or "").strip().lower()
+    return len(s) == 32 and all(c in "0123456789abcdef" for c in s)
+
+
+def _lookup_resource_md5_by_sids(
+    db_files: List[Path],
+    query_fn: Callable[[Path, str], List[Dict[str, Any]]],
+    server_ids: Iterable[int],
+) -> Dict[int, str]:
+    """Best-effort batch lookup of WeChat 4.x on-disk resource MD5s from message_resource.db."""
+    sids = sorted({int(s) for s in server_ids if int(s or 0) > 0})
+    if not sids or not db_files:
+        return {}
+    res_db = db_files[0].parent / "message_resource.db"
+    if not res_db.is_file():
+        return {}
+    out: Dict[int, str] = {}
+    for i in range(0, len(sids), 200):
+        chunk = sids[i : i + 200]
+        in_sql = ",".join(str(x) for x in chunk)
+        try:
+            rows = query_fn(
+                res_db,
+                f"SELECT message_svr_id, packed_info FROM MessageResourceInfo "
+                f"WHERE message_svr_id IN ({in_sql})",
+            )
+        except Exception:
+            break
+        for r in rows or []:
+            try:
+                sid = int(r.get("message_svr_id") or 0)
+            except Exception:
+                sid = 0
+            if sid <= 0 or sid in out:
+                continue
+            md5 = str(_extract_md5_from_packed_info(r.get("packed_info")) or "").strip().lower()
+            if _is_hex_md5(md5):
+                out[sid] = md5
+    return out
+
+
 def _parse_original_message(
     row: Dict[str, Any],
     *,
@@ -153,10 +201,12 @@ def _parse_original_message(
     self_rowid: Optional[int],
     native_wxid: str,
     base_url: str = "",
+    resource_md5: str = "",
 ) -> Dict[str, Any]:
     """Parse a restored original message row into structured preview fields."""
     local_type = int(row.get("local_type") or 0)
     local_id = int(row.get("local_id") or 0)
+    server_id = int(row.get("server_id") or 0)
     create_time = int(row.get("create_time") or 0)
     real_sender_id = int(row.get("real_sender_id") or 0)
 
@@ -193,6 +243,11 @@ def _parse_original_message(
     content_text = ""
     extra_meta: Dict[str, Any] = {}
     image_url = ""
+    video_thumb_url = ""
+    video_url = ""
+    emoji_url = ""
+    prefix = base_url.rstrip("/") if base_url else ""
+    res_md5_clean = str(resource_md5 or "").strip().lower() if _is_hex_md5(resource_md5) else ""
 
     if local_type == 1:
         msg_type = "text"
@@ -202,19 +257,63 @@ def _parse_original_message(
         msg_type = "image"
         type_label = "图片"
         content_text = "[图片]"
-        md5 = (
-            _extract_xml_attr(body, "md5")
-            or _extract_md5_from_packed_info(row.get("packed_info_data"))
-            or _extract_md5_from_blob(row.get("message_content"))
+        packed_md5 = str(_extract_md5_from_packed_info(row.get("packed_info_data")) or "").strip().lower()
+        if not _is_hex_md5(packed_md5):
+            packed_md5 = res_md5_clean
+        xml_md5 = (_extract_xml_attr(body, "md5") or _extract_xml_tag_text(body, "md5")).strip().lower()
+        if not _is_hex_md5(xml_md5):
+            xml_md5 = ""
+            for attr_key in (
+                "cdnthumbmd5",
+                "cdnthumd5",
+                "cdnmidimgmd5",
+                "cdnbigimgmd5",
+                "hdmd5",
+                "hevc_mid_md5",
+                "hevc_md5",
+                "imgmd5",
+                "filemd5",
+            ):
+                cand = (_extract_xml_attr(body, attr_key) or _extract_xml_tag_text(body, attr_key)).strip().lower()
+                if _is_hex_md5(cand):
+                    xml_md5 = cand
+                    break
+        blob_md5 = str(_extract_md5_from_blob(row.get("message_content")) or "").strip().lower()
+        if not _is_hex_md5(blob_md5):
+            blob_md5 = ""
+        # Prefer WeChat 4.x packed_info / message_resource MD5 (matches on-disk *_t.dat / *.dat basename),
+        # while passing XML md5 as alt_md5 fallback so both live attach files and legacy caches hit.
+        md5 = packed_md5 or xml_md5 or blob_md5
+        alt_md5 = xml_md5 if (packed_md5 and xml_md5 and packed_md5 != xml_md5) else ""
+        cdn_url_or_id = _normalize_xml_url_text(
+            _extract_xml_attr(body, "cdnthumburl")
+            or _extract_xml_attr(body, "cdnthumurl")
+            or _extract_xml_attr(body, "cdnmidimgurl")
+            or _extract_xml_attr(body, "cdnbigimgurl")
+            or _extract_xml_tag_text(body, "cdnthumburl")
+            or _extract_xml_tag_text(body, "cdnmidimgurl")
+            or _extract_xml_tag_text(body, "cdnbigimgurl")
         )
-        prefix = base_url.rstrip("/") if base_url else ""
+        cdn_http = cdn_url_or_id if cdn_url_or_id.lower().startswith(("http://", "https://")) else ""
+        local_fid = f"{local_id}_{create_time}" if (local_id > 0 and create_time > 0) else ""
+        file_id_param = local_fid or ("" if cdn_http else cdn_url_or_id)
+
         parts = [f"account={quote(account)}", f"username={quote(session_username)}"]
         if md5:
             parts.append(f"md5={quote(md5)}")
             extra_meta["md5"] = md5
-        if local_id > 0 and create_time > 0:
-            parts.append(f"file_id={quote(f'{local_id}_{create_time}')}")
-        image_url = f"{prefix}/api/chat/media/image?" + "&".join(parts)
+        if alt_md5:
+            parts.append(f"alt_md5={quote(alt_md5)}")
+            extra_meta["xmlMd5"] = alt_md5
+        if file_id_param:
+            parts.append(f"file_id={quote(file_id_param)}")
+            extra_meta["fileId"] = file_id_param
+        if server_id > 0:
+            parts.append(f"server_id={server_id}")
+        if md5 or file_id_param or server_id > 0:
+            image_url = f"{prefix}/api/chat/media/image?" + "&".join(parts)
+        elif cdn_http:
+            image_url = cdn_http
     elif local_type == 34:
         msg_type = "voice"
         type_label = "语音"
@@ -225,19 +324,117 @@ def _parse_original_message(
         except Exception:
             sec = 0
         content_text = f"[语音 {sec}″]" if sec else "[语音]"
-    elif local_type == 43:
+    elif local_type in (43, 62):
         msg_type = "video"
         type_label = "视频"
-        content_text = "[视频]"
-        vid_md5 = _extract_xml_attr(body, "md5") or _extract_md5_from_packed_info(row.get("packed_info_data"))
+        play_len_raw = _extract_xml_attr(body, "playlength") or _extract_xml_tag_text(body, "playlength")
+        dur_sec = 0
+        try:
+            dur_sec = max(0, int(str(play_len_raw or "").strip()))
+        except Exception:
+            dur_sec = 0
+        content_text = f"[视频 {dur_sec}″]" if dur_sec > 0 else "[视频]"
+        if dur_sec > 0:
+            extra_meta["duration"] = dur_sec
+
+        packed_vid = str(_extract_md5_from_packed_info(row.get("packed_info_data")) or "").strip().lower()
+        if not _is_hex_md5(packed_vid):
+            packed_vid = res_md5_clean
+        xml_vid_md5 = (_extract_xml_attr(body, "md5") or _extract_xml_tag_text(body, "md5")).strip().lower()
+        if not _is_hex_md5(xml_vid_md5):
+            xml_vid_md5 = ""
+        xml_thumb_md5 = (
+            _extract_xml_attr(body, "cdnthumbmd5") or _extract_xml_tag_text(body, "cdnthumbmd5")
+        ).strip().lower()
+        if not _is_hex_md5(xml_thumb_md5):
+            xml_thumb_md5 = ""
+
+        vid_md5 = packed_vid or xml_vid_md5 or xml_thumb_md5
+        thumb_md5 = packed_vid or xml_thumb_md5 or xml_vid_md5
+        alt_vid_md5 = xml_vid_md5 if (packed_vid and xml_vid_md5 and packed_vid != xml_vid_md5) else ""
+        alt_thumb_cand = xml_thumb_md5 or xml_vid_md5
+        alt_thumb_md5 = alt_thumb_cand if (packed_vid and alt_thumb_cand and packed_vid != alt_thumb_cand) else ""
+
+        cdn_thumb_or_id = _normalize_xml_url_text(
+            _extract_xml_attr(body, "cdnthumburl") or _extract_xml_tag_text(body, "cdnthumburl")
+        )
+        cdn_video_or_id = _normalize_xml_url_text(
+            _extract_xml_attr(body, "cdnvideourl") or _extract_xml_tag_text(body, "cdnvideourl")
+        )
+        local_fid = f"{local_id}_{create_time}" if (local_id > 0 and create_time > 0) else ""
+        thumb_http = cdn_thumb_or_id if cdn_thumb_or_id.lower().startswith(("http://", "https://")) else ""
+        video_http = cdn_video_or_id if cdn_video_or_id.lower().startswith(("http://", "https://")) else ""
+        thumb_fid = ("" if thumb_http else cdn_thumb_or_id) or local_fid
+        video_fid = ("" if video_http else cdn_video_or_id) or local_fid
+
         if vid_md5:
             extra_meta["videoMd5"] = vid_md5
-        if local_id > 0 and create_time > 0:
-            extra_meta["fileId"] = f"{local_id}_{create_time}"
+        if thumb_md5:
+            extra_meta["videoThumbMd5"] = thumb_md5
+        if local_fid:
+            extra_meta["fileId"] = local_fid
+        elif video_fid:
+            extra_meta["fileId"] = video_fid
+
+        if thumb_http:
+            video_thumb_url = thumb_http
+        elif thumb_md5 or thumb_fid:
+            tparts = [f"account={quote(account)}", f"username={quote(session_username)}"]
+            if thumb_md5:
+                tparts.append(f"md5={quote(thumb_md5)}")
+            if alt_thumb_md5:
+                tparts.append(f"alt_md5={quote(alt_thumb_md5)}")
+            if thumb_fid:
+                tparts.append(f"file_id={quote(thumb_fid)}")
+            if server_id > 0:
+                tparts.append(f"server_id={server_id}")
+            video_thumb_url = f"{prefix}/api/chat/media/video_thumb?" + "&".join(tparts)
+
+        if video_http:
+            video_url = video_http
+        elif vid_md5 or video_fid:
+            vparts = [f"account={quote(account)}", f"username={quote(session_username)}"]
+            if vid_md5:
+                vparts.append(f"md5={quote(vid_md5)}")
+            if alt_vid_md5:
+                vparts.append(f"alt_md5={quote(alt_vid_md5)}")
+            if video_fid:
+                vparts.append(f"file_id={quote(video_fid)}")
+            if server_id > 0:
+                vparts.append(f"server_id={server_id}")
+            video_url = f"{prefix}/api/chat/media/video?" + "&".join(vparts)
     elif local_type == 47:
         msg_type = "emoji"
         type_label = "表情"
         content_text = "[动画表情]"
+        em_md5 = (
+            _extract_xml_attr(body, "md5")
+            or _extract_xml_tag_text(body, "md5")
+            or str(_extract_md5_from_packed_info(row.get("packed_info_data")) or "")
+            or res_md5_clean
+        ).strip().lower()
+        if not _is_hex_md5(em_md5):
+            em_md5 = ""
+        cdn_emoji = _normalize_xml_url_text(
+            _extract_xml_attr(body, "cdnurl")
+            or _extract_xml_tag_text(body, "cdn_url")
+            or _extract_xml_tag_text(body, "cdnurl")
+        )
+        aes_key = (_extract_xml_attr(body, "aeskey") or _extract_xml_tag_text(body, "aeskey")).strip()
+        if em_md5:
+            extra_meta["emojiMd5"] = em_md5
+            eparts = [
+                f"account={quote(account)}",
+                f"username={quote(session_username)}",
+                f"md5={quote(em_md5)}",
+            ]
+            if cdn_emoji.lower().startswith(("http://", "https://")):
+                eparts.append(f"emoji_url={quote(cdn_emoji)}")
+            if aes_key:
+                eparts.append(f"aes_key={quote(aes_key)}")
+            emoji_url = f"{prefix}/api/chat/media/emoji?" + "&".join(eparts)
+        elif cdn_emoji.lower().startswith(("http://", "https://")):
+            emoji_url = cdn_emoji
     elif local_type == 42:
         msg_type = "card"
         type_label = "名片"
@@ -298,7 +495,7 @@ def _parse_original_message(
 
     return {
         "localId": local_id,
-        "serverId": int(row.get("server_id") or 0),
+        "serverId": server_id,
         "localType": local_type,
         "createTime": create_time,
         "createTimeText": _format_time_text(create_time),
@@ -308,6 +505,9 @@ def _parse_original_message(
         "messageTypeLabel": type_label,
         "contentText": content_text,
         "imageUrl": image_url,
+        "videoThumbUrl": video_thumb_url,
+        "videoUrl": video_url,
+        "emojiUrl": emoji_url,
         "meta": extra_meta,
     }
 
@@ -493,6 +693,16 @@ def _scan_message_dbs(
                 except Exception:
                     pass
 
+        # 5b. Batch lookup message_resource.db MD5s for intercepted media rows missing packed_info_data
+        media_sids_needing_res: List[int] = []
+        for o in [*orig_by_tbl_sid.values(), *orig_by_tbl_seq.values()]:
+            ltype = int(o.get("local_type") or 0)
+            osid = int(o.get("server_id") or 0)
+            if ltype in (3, 43, 47, 62) and osid > 0:
+                if not _is_hex_md5(_extract_md5_from_packed_info(o.get("packed_info_data"))):
+                    media_sids_needing_res.append(osid)
+        resource_md5_by_sid = _lookup_resource_md5_by_sids(db_files, query_fn, media_sids_needing_res)
+
         # 6. Assemble normalized records
         db_stem = db_path.stem
         for tname, session_u, nr, kind, clean_notice in classified_notices:
@@ -510,6 +720,7 @@ def _scan_message_dbs(
                     orig_row = orig_by_tbl_seq.get((tname, notice_seq - 1))
 
             if orig_row is not None:
+                orig_sid = int(orig_row.get("server_id") or 0)
                 parsed = _parse_original_message(
                     orig_row,
                     account=account,
@@ -519,6 +730,7 @@ def _scan_message_dbs(
                     self_rowid=self_rowid,
                     native_wxid=native_wxid,
                     base_url=base_url,
+                    resource_md5=resource_md5_by_sid.get(orig_sid, ""),
                 )
                 anchor_lid = parsed["localId"] or notice_lid
                 records.append({
@@ -543,6 +755,9 @@ def _scan_message_dbs(
                     "messageTypeLabel": parsed["messageTypeLabel"],
                     "contentText": parsed["contentText"],
                     "imageUrl": parsed["imageUrl"],
+                    "videoThumbUrl": parsed["videoThumbUrl"],
+                    "videoUrl": parsed["videoUrl"],
+                    "emojiUrl": parsed["emojiUrl"],
                     "meta": parsed["meta"],
                     "serverId": str(parsed["serverId"] or notice_sid or 0),
                 })
@@ -574,6 +789,9 @@ def _scan_message_dbs(
                     "messageTypeLabel": "撤回提示",
                     "contentText": clean_notice,
                     "imageUrl": "",
+                    "videoThumbUrl": "",
+                    "videoUrl": "",
+                    "emojiUrl": "",
                     "meta": {},
                     "serverId": str(notice_sid or 0),
                 })
@@ -912,10 +1130,12 @@ def get_anti_revoke_messages(
     if prefix and isinstance(res.get("items"), list):
         hydrated: List[Dict[str, Any]] = []
         for item in res["items"]:
-            img_u = str(item.get("imageUrl") or "").strip()
-            if img_u.startswith("/"):
-                item = {**item, "imageUrl": f"{prefix}{img_u}"}
-            hydrated.append(item)
+            updates: Dict[str, Any] = {}
+            for url_key in ("imageUrl", "videoThumbUrl", "videoUrl", "emojiUrl"):
+                raw_u = str(item.get(url_key) or "").strip()
+                if raw_u.startswith("/"):
+                    updates[url_key] = f"{prefix}{raw_u}"
+            hydrated.append({**item, **updates} if updates else item)
         res["items"] = hydrated
     res["account"] = account
     return res

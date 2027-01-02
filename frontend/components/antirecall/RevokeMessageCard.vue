@@ -142,21 +142,104 @@
         引用：{{ item.meta.quoteContent }}
       </div>
 
-      <!-- Image thumbnail preview -->
-      <div v-if="resolvedImageUrl && !imgFailed" class="mt-2">
+      <!-- Image thumbnail preview + un-cached fallback -->
+      <div v-if="item.hasOriginal && item.messageType === 'image'" class="mt-2">
         <button
+          v-if="resolvedImageUrl && !imgFailed"
           type="button"
-          class="group relative inline-block overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800"
-          title="点击查看大图"
-          @click="$emit('preview-image', resolvedImageUrl)"
+          class="group relative inline-block overflow-hidden rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 shadow-2xs"
+          title="点击查看大图预览"
+          @click="$emit('preview-image', { url: resolvedImageUrl, item })"
         >
           <img
             :src="resolvedImageUrl"
             alt="已拦截图片"
-            class="max-h-40 max-w-[220px] object-contain transition-transform group-hover:scale-[1.02]"
+            class="block min-h-[72px] min-w-[72px] max-h-48 max-w-[260px] object-contain transition-transform duration-150 group-hover:scale-[1.02]"
             loading="lazy"
             @error="imgFailed = true"
           />
+          <span class="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+            查看大图
+          </span>
+        </button>
+        <div
+          v-else
+          class="inline-flex items-center gap-2 rounded-lg border border-dashed border-amber-300/80 dark:border-amber-800/60 bg-white/70 dark:bg-black/20 px-3 py-2 text-[11.5px] text-gray-500 dark:text-gray-400"
+        >
+          <svg class="h-4 w-4 shrink-0 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
+          <span>微信本机暂未缓存该图片缩略图，可点下方「定位到原消息」在会话中查看</span>
+        </div>
+      </div>
+
+      <!-- Animated Emoji / Sticker preview -->
+      <div v-else-if="item.hasOriginal && item.messageType === 'emoji' && resolvedEmojiUrl && !emojiFailed" class="mt-2">
+        <button
+          type="button"
+          class="group relative inline-block overflow-hidden rounded-lg border border-gray-200/80 dark:border-gray-700/80 bg-white/80 dark:bg-gray-800/60 p-1.5"
+          title="点击放大查看表情"
+          @click="$emit('preview-image', { url: resolvedEmojiUrl, item })"
+        >
+          <img
+            :src="resolvedEmojiUrl"
+            alt="已拦截表情"
+            class="max-h-28 max-w-[140px] object-contain transition-transform group-hover:scale-105"
+            loading="lazy"
+            referrerpolicy="no-referrer"
+            @error="emojiFailed = true"
+          />
+        </button>
+      </div>
+
+      <!-- Video cover + play preview -->
+      <div v-else-if="item.hasOriginal && item.messageType === 'video'" class="mt-2">
+        <button
+          type="button"
+          class="group relative flex overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700 bg-slate-900 text-left shadow-xs transition hover:border-[#07C160]"
+          :class="compact ? 'h-[116px] w-[196px]' : 'h-[136px] w-[232px]'"
+          title="点击预览播放撤回视频"
+          @click="$emit('preview-video', { videoUrl: resolvedVideoUrl, posterUrl: (!videoThumbFailed ? resolvedVideoThumbUrl : ''), item })"
+        >
+          <img
+            v-if="resolvedVideoThumbUrl && !videoThumbFailed"
+            :src="resolvedVideoThumbUrl"
+            alt="已拦截视频封面"
+            class="h-full w-full object-cover opacity-90 transition-transform duration-200 group-hover:scale-[1.03]"
+            loading="lazy"
+            @error="videoThumbFailed = true"
+          />
+          <div
+            v-else
+            class="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-slate-800 via-slate-900 to-black px-3 text-center"
+          >
+            <span class="mt-7 text-[10.5px] text-slate-400">
+              {{ resolvedVideoUrl ? '点击尝试播放本地视频' : '视频封面未缓存' }}
+            </span>
+          </div>
+
+          <!-- Play button overlay -->
+          <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/20 transition-colors group-hover:bg-black/30">
+            <div class="flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white shadow-md ring-1 ring-white/25 transition-transform group-hover:scale-110">
+              <svg class="ml-0.5 h-5 w-5" fill="currentColor" viewBox="0 0 24 24">
+                <path d="M8 5v14l11-7z" />
+              </svg>
+            </div>
+          </div>
+
+          <!-- Bottom bar: label & duration -->
+          <div class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2.5 pb-1.5 pt-4 text-[10.5px] font-medium text-white">
+            <span class="inline-flex items-center gap-1">
+              <svg class="h-3 w-3 opacity-90" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="23 7 16 12 23 17 23 7" />
+                <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+              </svg>
+              <span>视频预览</span>
+            </span>
+            <span v-if="formattedVideoDuration" class="tabular-nums">{{ formattedVideoDuration }}</span>
+          </div>
         </button>
       </div>
     </div>
@@ -179,7 +262,7 @@
           {{ openingMedia ? '定位中…' : '打开位置' }}
         </button>
         <button
-          v-if="item.hasOriginal && item.contentText && item.messageType !== 'image'"
+          v-if="item.hasOriginal && item.contentText && !['image', 'video', 'emoji'].includes(item.messageType)"
           type="button"
           class="rounded-md border border-gray-200 dark:border-gray-700 px-2 py-1 text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
           @click="copyContent"
@@ -206,7 +289,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 
 const props = defineProps({
@@ -215,16 +298,29 @@ const props = defineProps({
   privacyMode: { type: Boolean, default: false }
 })
 
-defineEmits(['locate', 'filter-session', 'filter-sender', 'preview-image'])
+defineEmits(['locate', 'filter-session', 'filter-sender', 'preview-image', 'preview-video'])
 
 const api = useApi()
 const chatAccounts = useChatAccountsStore()
 const apiBase = String(useApiBase() || '/api').replace(/\/$/, '')
 const avatarBroken = ref(false)
 const imgFailed = ref(false)
+const emojiFailed = ref(false)
+const videoThumbFailed = ref(false)
 const copied = ref(false)
 const openingMedia = ref(false)
 const openMediaNotice = ref('')
+
+watch(
+  () => props.item?.id,
+  () => {
+    avatarBroken.value = false
+    imgFailed.value = false
+    emojiFailed.value = false
+    videoThumbFailed.value = false
+    openMediaNotice.value = ''
+  }
+)
 
 const canOpenMediaFolder = computed(() => {
   if (!props.item?.hasOriginal) return false
@@ -232,7 +328,8 @@ const canOpenMediaFolder = computed(() => {
   if (t === 'file') return Boolean(props.item?.meta?.fileMd5 || props.item?.meta?.fileName)
   if (t === 'video') return Boolean(props.item?.meta?.videoMd5 || props.item?.meta?.fileId)
   if (t === 'voice') return Boolean(props.item?.serverId && props.item.serverId !== '0')
-  if (t === 'image') return Boolean(props.item?.meta?.md5)
+  if (t === 'image') return Boolean(props.item?.meta?.md5 || props.item?.meta?.fileId)
+  if (t === 'emoji') return Boolean(props.item?.meta?.emojiMd5)
   return false
 })
 
@@ -256,6 +353,9 @@ const openRevokedMedia = async () => {
     params.server_id = props.item.serverId
   } else if (t === 'image') {
     if (props.item?.meta?.md5) params.md5 = props.item.meta.md5
+    if (props.item?.meta?.fileId) params.file_id = props.item.meta.fileId
+  } else if (t === 'emoji') {
+    if (props.item?.meta?.emojiMd5) params.md5 = props.item.meta.emojiMd5
   }
   openingMedia.value = true
   openMediaNotice.value = ''
@@ -281,6 +381,17 @@ const normalizeMediaUrl = (raw) => {
 }
 
 const resolvedImageUrl = computed(() => normalizeMediaUrl(props.item?.imageUrl))
+const resolvedVideoThumbUrl = computed(() => normalizeMediaUrl(props.item?.videoThumbUrl))
+const resolvedVideoUrl = computed(() => normalizeMediaUrl(props.item?.videoUrl))
+const resolvedEmojiUrl = computed(() => normalizeMediaUrl(props.item?.emojiUrl || props.item?.imageUrl))
+
+const formattedVideoDuration = computed(() => {
+  const sec = Number(props.item?.meta?.duration || 0)
+  if (!Number.isFinite(sec) || sec <= 0) return ''
+  const mins = Math.floor(sec / 60)
+  const rem = Math.floor(sec % 60)
+  return `${mins}:${String(rem).padStart(2, '0')}`
+})
 
 const primaryAvatar = computed(() => {
   const raw = props.compact

@@ -231,7 +231,9 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
         return active_list
 
     @observed('search.build', id_field='task_id')
-    async def build(self, account, rebuild=False, incremental=True):
+    async def build(self, account, rebuild=False, incremental=True, preempt_other_accounts=True):
+        if preempt_other_accounts:
+            await self.pause_other_accounts(account)
         # 后台调度和前台提问可能同时触发；创建任务与配置更新共用锁。
         async with self.model_lock:
             return await self._build(account, rebuild, incremental)
@@ -288,7 +290,9 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
         return job
 
     @observed('search.resume', id_field='task_id')
-    async def resume(self, account, id):
+    async def resume(self, account, id, preempt_other_accounts=True):
+        if preempt_other_accounts:
+            await self.pause_other_accounts(account)
         job = self.store.get('index_job', id)
         if not job or job['account'] != account: raise ValueError('任务不存在')
         if job['config']['revision'] != self.config(account).get('revision'):
@@ -301,6 +305,18 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
         self.update(job, status='queued', error='')
         self.jobs[id] = asyncio.create_task(self.run(job))
         return job
+
+    async def pause_other_accounts(self, active_account):
+        """切换账号后优先响应当前账号的整理请求，将其它后台账号任务安全保存断点并让出队列锁。"""
+        other_accounts = set()
+        for id, task in list(self.jobs.items()):
+            if task.done():
+                continue
+            job = self.store.get('index_job', id)
+            if job and job.get('account') and job.get('account') != active_account:
+                other_accounts.add(job['account'])
+        for other_acc in sorted(other_accounts):
+            await self.pause_account(other_acc)
 
     @observed('search.pause_account', id_field='task_id')
     async def pause_account(self, account):
@@ -745,7 +761,7 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
                     if acc in self.revoked:
                         continue
                     try:
-                        await self.resume(acc, jid)
+                        await self.resume(acc, jid, preempt_other_accounts=False)
                     except ValueError:
                         saved_job = self.store.get('index_job', jid)
                         if saved_job:
@@ -766,7 +782,9 @@ class LocalSearch(ProgressiveIndex, MessageTotals):
                 for cfg in self.store.list('config'):
                     if not cfg['enabled'] or not cfg['auto_update']: continue
                     # 已开启自动更新的旧配置也迁移为全账号，不必等用户首次提问。
-                    # ensure_global 保留显式暂停、检查模型可用性并只发布已提交覆盖。
+                    # 若当前已有其它账号正在整理，定时巡检不抢占正在运行的任务。
+                    if any(not t.done() for t in self.jobs.values()):
+                        continue
                     try:
                         await self.ensure_global(cfg['account'])
                     except ValueError as error: failures.report('search.schedule.'+cfg['account'], error)

@@ -2589,6 +2589,7 @@ async def download_chat_emoji(req: EmojiDownloadRequest):
 async def get_chat_image(
     request: Request,
     md5: Optional[str] = None,
+    alt_md5: Optional[str] = None,
     file_id: Optional[str] = None,
     server_id: Optional[int] = None,
     account: Optional[str] = None,
@@ -2662,9 +2663,14 @@ async def get_chat_image(
     cached_media_type = "application/octet-stream"
 
     # md5 模式：优先检查解密资源目录；如果微信目录里已经有更高质量版本，会在后面自动升级。
+    alt_md5_norm = str(alt_md5 or "").strip().lower()
+    if not _is_valid_md5(alt_md5_norm) or (md5 and alt_md5_norm == str(md5).strip().lower()):
+        alt_md5_norm = ""
     if md5:
         cache_started_at = time.perf_counter()
         decrypted_path = _try_find_decrypted_resource(account_dir, str(md5).lower())
+        if (not decrypted_path) and alt_md5_norm:
+            decrypted_path = _try_find_decrypted_resource(account_dir, alt_md5_norm)
         trace(
             "decrypted-cache:path-lookup",
             hasPath=bool(decrypted_path),
@@ -2964,6 +2970,37 @@ async def get_chat_image(
                 path=str(hit or ""),
                 elapsedMsLocal=round((time.perf_counter() - fast_probe_started_at) * 1000.0, 1),
             )
+
+        if (not p) and alt_md5_norm:
+            p = await asyncio.to_thread(
+                _resolve_media_path_from_hardlink,
+                hardlink_db_path,
+                roots[0],
+                md5=alt_md5_norm,
+                kind="image",
+                username=username,
+                extra_roots=roots[1:],
+            )
+            if not p:
+                p = await asyncio.to_thread(
+                    _resolve_media_path_from_realtime_hardlink,
+                    account_dir,
+                    roots[0],
+                    md5=alt_md5_norm,
+                    kind="image",
+                    username=username,
+                    extra_roots=roots[1:],
+                )
+            if (not p) and wxid_dir and username:
+                alt_hit = await asyncio.to_thread(
+                    _fast_probe_image_path_in_chat_attach,
+                    wxid_dir_str=str(wxid_dir),
+                    username=str(username),
+                    md5=alt_md5_norm,
+                    record_attach=str(record_attach or ""),
+                )
+                if alt_hit:
+                    p = Path(alt_hit)
 
         # Merged chat-history images are saved as Rec/<record-id>/Img/<dataitem-index>
         # and do not have md5-prefixed filenames, so use the record index/datasize
@@ -3384,6 +3421,7 @@ async def get_chat_emoji(
 @router.get("/api/chat/media/video_thumb", summary="Get video thumbnail media")
 async def get_chat_video_thumb(
     md5: Optional[str] = None,
+    alt_md5: Optional[str] = None,
     file_id: Optional[str] = None,
     account: Optional[str] = None,
     username: Optional[str] = None,
@@ -3567,6 +3605,49 @@ async def get_chat_video_thumb(
                 path=str(hit or ""),
                 elapsedMsLocal=round((time.perf_counter() - deep_scan_started_at) * 1000.0, 1),
             )
+    if (not p) and alt_md5:
+        alt_v_norm = str(alt_md5 or "").strip().lower()
+        if _is_valid_md5(alt_v_norm) and alt_v_norm != md5_norm:
+            dec_alt = _try_find_decrypted_resource(account_dir, alt_v_norm)
+            if dec_alt:
+                p = dec_alt
+            if not p:
+                p = await asyncio.to_thread(
+                    _resolve_media_path_from_hardlink,
+                    hardlink_db_path,
+                    roots[0],
+                    md5=alt_v_norm,
+                    kind="video_thumb",
+                    username=username,
+                    extra_roots=roots[1:],
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p = await asyncio.to_thread(
+                    _resolve_video_path_from_weflow_index,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=True,
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p = await asyncio.to_thread(
+                    _fast_probe_video_path_by_md5,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=True,
+                    username=username,
+                    src_create_time=src_create_time,
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p, _ = await asyncio.to_thread(
+                    _resolve_video_path_from_realtime_hardlink,
+                    account_dir=account_dir,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=True,
+                )
     if (not p) and file_id_norm:
         file_id_started_at = time.perf_counter()
         file_id_roots_checked = 0
@@ -3612,6 +3693,7 @@ async def get_chat_video_thumb(
 @router.get("/api/chat/media/video", summary="Get video media")
 async def get_chat_video(
     md5: Optional[str] = None,
+    alt_md5: Optional[str] = None,
     file_id: Optional[str] = None,
     account: Optional[str] = None,
     username: Optional[str] = None,
@@ -3778,6 +3860,49 @@ async def get_chat_video(
                 path=str(hit or ""),
                 elapsedMsLocal=round((time.perf_counter() - deep_scan_started_at) * 1000.0, 1),
             )
+    if (not p) and alt_md5:
+        alt_v_norm = str(alt_md5 or "").strip().lower()
+        if _is_valid_md5(alt_v_norm) and alt_v_norm != md5_norm:
+            dec_alt = _try_find_decrypted_resource(account_dir, alt_v_norm)
+            if dec_alt:
+                p = dec_alt
+            if not p:
+                p = await asyncio.to_thread(
+                    _resolve_media_path_from_hardlink,
+                    hardlink_db_path,
+                    roots[0],
+                    md5=alt_v_norm,
+                    kind="video",
+                    username=username,
+                    extra_roots=roots[1:],
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p = await asyncio.to_thread(
+                    _resolve_video_path_from_weflow_index,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=False,
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p = await asyncio.to_thread(
+                    _fast_probe_video_path_by_md5,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=False,
+                    username=username,
+                    src_create_time=src_create_time,
+                )
+            if (not p) and (wxid_dir or db_storage_dir):
+                p, _ = await asyncio.to_thread(
+                    _resolve_video_path_from_realtime_hardlink,
+                    account_dir=account_dir,
+                    md5=alt_v_norm,
+                    wxid_dir=wxid_dir,
+                    db_storage_dir=db_storage_dir,
+                    want_thumb=False,
+                )
     if (not p) and file_id_norm:
         file_id_started_at = time.perf_counter()
         file_id_roots_checked = 0

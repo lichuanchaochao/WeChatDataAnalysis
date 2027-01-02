@@ -89,7 +89,10 @@ class ProgressiveIndex:
         return await self.build(account)
 
     async def yield_to_queries(self, check):
-        while self.foreground_queries:
+        if not self.foreground_queries:
+            return
+        deadline = time.monotonic() + 1.2
+        while self.foreground_queries and time.monotonic() < deadline:
             check()
             await asyncio.sleep(.05)
 

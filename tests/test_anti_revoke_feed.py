@@ -311,13 +311,166 @@ def test_anti_revoke_cached_relative_image_url_hydrated_with_base_url(monkeypatc
             "senderUsername": "wxid_alice",
             "senderDisplayName": "爱丽丝",
             "senderAvatarUrl": "",
-            "contentText": "[图片]",
+            "contentText": "[视频 10″]",
             "noticeText": "对方尝试撤回此消息",
             "imageUrl": "/api/chat/media/image?account=acc&username=wxid_alice&md5=deadbeef",
+            "videoThumbUrl": "/api/chat/media/video_thumb?account=acc&username=wxid_alice&md5=deadbeef",
+            "videoUrl": "/api/chat/media/video?account=acc&username=wxid_alice&md5=deadbeef",
+            "emojiUrl": "/api/chat/media/emoji?account=acc&username=wxid_alice&md5=deadbeef",
         }
     ]
     monkeypatch.setattr(arf, "_load_records_for_account", lambda *a, **kw: sample_records)
     res = arf.get_anti_revoke_messages("acc", base_url="http://127.0.0.1:10392/")
-    assert res["items"][0]["imageUrl"] == "http://127.0.0.1:10392/api/chat/media/image?account=acc&username=wxid_alice&md5=deadbeef"
+    item = res["items"][0]
+    assert item["imageUrl"] == "http://127.0.0.1:10392/api/chat/media/image?account=acc&username=wxid_alice&md5=deadbeef"
+    assert item["videoThumbUrl"] == "http://127.0.0.1:10392/api/chat/media/video_thumb?account=acc&username=wxid_alice&md5=deadbeef"
+    assert item["videoUrl"] == "http://127.0.0.1:10392/api/chat/media/video?account=acc&username=wxid_alice&md5=deadbeef"
+    assert item["emojiUrl"] == "http://127.0.0.1:10392/api/chat/media/emoji?account=acc&username=wxid_alice&md5=deadbeef"
     # Original cached dict must remain relative and unmutated
     assert sample_records[0]["imageUrl"].startswith("/api/chat/media/image?")
+    assert sample_records[0]["videoUrl"].startswith("/api/chat/media/video?")
+
+
+def test_revoked_image_video_emoji_media_urls_and_packed_md5_priority(tmp_path: Path) -> None:
+    db_path = tmp_path / "message" / "message_0.db"
+    _create_sample_message_db(db_path)
+    res_db_path = tmp_path / "message" / "message_resource.db"
+    res_conn = sqlite3.connect(str(res_db_path))
+    try:
+        res_conn.execute(
+            "CREATE TABLE MessageResourceInfo (message_svr_id INTEGER, packed_info BLOB)"
+        )
+        res_conn.execute(
+            "INSERT INTO MessageResourceInfo VALUES (5001, ?)",
+            (b"\x08\x01\x1a 11112222333344445555666677778888",),
+        )
+        res_conn.commit()
+    finally:
+        res_conn.close()
+
+    t_grp = _tbl_name("12345@chatroom")
+    conn = sqlite3.connect(str(db_path))
+    try:
+        # 1) Image without packed_info_data on Msg_*, resolved from message_resource.db + alt_md5 from XML
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (50, 5001, 3, 1700005000000, 2, 1700005000, ?, NULL, NULL)',
+            ('<msg><img md5="aaaabbbbccccddddeeeeffff00001111" cdnthumburl="cdn_fid_1" /></msg>',),
+        )
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (51, 5001, 10000, 1700005000001, 1, 1700005001, ?, NULL, NULL)',
+            ("对方尝试撤回此消息",),
+        )
+        # 2) Video with packed_info_data token + playlength="12"
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (60, 6001, 43, 1700006000000, 3, 1700006000, ?, NULL, ?)',
+            (
+                '<msg><videomsg md5="99998888777766665555444433332222" playlength="12" cdnvideourl="vid_fid_1" /></msg>',
+                b"\x08F\"B 2d6aa815e119067f3917e6465ce7ab6aX\x00",
+            ),
+        )
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (61, 6001, 10000, 1700006000001, 1, 1700006001, ?, NULL, NULL)',
+            ("对方尝试撤回此消息",),
+        )
+        # 3) Animated emoji with md5 + cdnurl
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (70, 7001, 47, 1700007000000, 2, 1700007000, ?, NULL, NULL)',
+            ('<msg><emoji md5="146e583349a53ab8c5f05c32f8dd3b4e" cdnurl="http://vweixinf.tc.qq.com/stodownload?m=1" /></msg>',),
+        )
+        conn.execute(
+            f'INSERT INTO "{t_grp}" VALUES (71, 7001, 10000, 1700007000001, 1, 1700007001, ?, NULL, NULL)',
+            ("对方尝试撤回此消息",),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    records = arf._scan_message_dbs(
+        account="acc_test",
+        native_wxid="wxid_self",
+        db_files=[db_path],
+        query_fn=_sqlite_query,
+    )
+    by_sid = {r["serverId"]: r for r in records}
+
+    img_rec = by_sid["5001"]
+    assert img_rec["messageType"] == "image"
+    assert "md5=11112222333344445555666677778888" in img_rec["imageUrl"]
+    assert "alt_md5=aaaabbbbccccddddeeeeffff00001111" in img_rec["imageUrl"]
+    assert "server_id=5001" in img_rec["imageUrl"]
+
+    vid_rec = by_sid["6001"]
+    assert vid_rec["messageType"] == "video"
+    assert vid_rec["contentText"] == "[视频 12″]"
+    assert vid_rec["meta"]["duration"] == 12
+    assert "md5=2d6aa815e119067f3917e6465ce7ab6a" in vid_rec["videoThumbUrl"]
+    assert "alt_md5=99998888777766665555444433332222" in vid_rec["videoUrl"]
+
+    em_rec = by_sid["7001"]
+    assert em_rec["messageType"] == "emoji"
+    assert "md5=146e583349a53ab8c5f05c32f8dd3b4e" in em_rec["emojiUrl"]
+    assert "emoji_url=" in em_rec["emojiUrl"]
+
+
+def test_foreground_priority_excludes_sse_and_long_running_streams() -> None:
+    from starlette.requests import Request
+    from wechat_decrypt_tool.api import _should_prioritize_foreground_request
+
+    def _req(path: str, accept: str = "*/*") -> Request:
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": [(b"accept", accept.encode("latin-1"))],
+        }
+        return Request(scope)
+
+    assert _should_prioritize_foreground_request(_req("/api/chat/messages")) is True
+    assert _should_prioritize_foreground_request(_req("/api/anti_revoke/messages")) is True
+    # Infinite SSE & batch endpoints must NEVER increment foreground_queries
+    assert _should_prioritize_foreground_request(_req("/api/chat/realtime/messages")) is False
+    assert _should_prioritize_foreground_request(_req("/api/chat/media/voice/transcription/batch")) is False
+    assert _should_prioritize_foreground_request(_req("/api/chat/anything", accept="text/event-stream")) is False
+
+
+def test_local_search_yield_is_bounded_and_account_switch_preempts(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import os
+    import time
+    from wechat_decrypt_tool.local_search.service import LocalSearch
+    from wechat_decrypt_tool import voice_transcription as vt
+
+    async def _run() -> None:
+        ls = LocalSearch(root=tmp_path / "ls", model_root=tmp_path / "models")
+        ls.foreground_queries = 1
+        t0 = time.monotonic()
+        await ls.yield_to_queries(lambda: None)
+        assert (time.monotonic() - t0) < 2.0
+
+        paused_called: list[str] = []
+
+        async def _fake_pause(acc: str) -> None:
+            paused_called.append(acc)
+
+        ls.store.put("index_job", {"id": "j_old", "account": "wxid_old", "status": "running"}, id="j_old", account="wxid_old")
+        dummy_task = asyncio.create_task(asyncio.sleep(10))
+        ls.jobs["j_old"] = dummy_task
+        ls.pause_account = _fake_pause  # type: ignore[method-assign]
+        try:
+            await ls.pause_other_accounts("wxid_new")
+            assert paused_called == ["wxid_old"]
+        finally:
+            dummy_task.cancel()
+            await asyncio.gather(dummy_task, return_exceptions=True)
+
+    asyncio.run(_run())
+
+    # Verify local_search_gpu DLL path discovery helper
+    fake_gpu_bin = tmp_path / "local_search_gpu" / "cuda" / "bin"
+    fake_gpu_bin.mkdir(parents=True, exist_ok=True)
+    (fake_gpu_bin / "cublas64_12.dll").write_bytes(b"MZ")
+    monkeypatch.setattr(vt, "get_data_dir", lambda: tmp_path)
+    if os.name == "nt":
+        dirs = vt._register_app_cuda_dll_directories()
+        assert any("cublas" in d or "bin" in d for d in dirs)
+        assert os.path.normcase(str(fake_gpu_bin.resolve())) in os.path.normcase(os.environ.get("PATH", ""))

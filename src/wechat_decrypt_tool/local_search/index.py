@@ -19,6 +19,7 @@ class SemanticIndex:
                 created INTEGER, kind TEXT, body TEXT, PRIMARY KEY(generation,source));
             CREATE INDEX IF NOT EXISTS msg_filter ON messages(generation,username,created);
             CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY,generation TEXT,username TEXT,vector BLOB);
+            CREATE INDEX IF NOT EXISTS chunks_gen ON chunks(generation);
             CREATE TABLE IF NOT EXISTS members(chunk TEXT,source TEXT,PRIMARY KEY(chunk,source));
             CREATE INDEX IF NOT EXISTS members_source ON members(source,chunk);
             CREATE TABLE IF NOT EXISTS progress(job TEXT PRIMARY KEY,body TEXT);

@@ -34,6 +34,9 @@ _OPENCC_CONVERTER_LOCK = threading.Lock()
 _CUDA_PROBE_CACHE_TTL_SECONDS = 5.0
 _CUDA_PROBE_CACHE_LOCK = threading.Lock()
 _CUDA_PROBE_CACHE: Optional[tuple[float, dict[str, Any]]] = None
+_APP_CUDA_DLL_LOCK = threading.Lock()
+_REGISTERED_CUDA_DLL_DIRS: set[str] = set()
+_REGISTERED_CUDA_DLL_HANDLES: list[Any] = []
 
 from .runtime_settings import (
     VOICE_MODEL_DOWNLOAD_ENDPOINTS,
@@ -761,7 +764,44 @@ def _read_nvidia_smi_devices() -> list[dict[str, str]]:
     return devices
 
 
+def _register_app_cuda_dll_directories() -> list[str]:
+    """Expose app-installed NVIDIA CUDA/cuBLAS/cuDNN DLLs (from local_search_gpu) to CTranslate2."""
+    if os.name != "nt":
+        return []
+    gpu_root = get_data_dir() / "local_search_gpu"
+    if not gpu_root.is_dir():
+        return []
+    try:
+        candidate_dirs = sorted({str(p.parent.resolve()) for p in gpu_root.rglob("*.dll") if p.is_file()})
+    except OSError:
+        return []
+    if not candidate_dirs:
+        return []
+
+    with _APP_CUDA_DLL_LOCK:
+        current_path = os.environ.get("PATH") or ""
+        path_entries = {os.path.normcase(part.strip()) for part in current_path.split(os.pathsep) if part.strip()}
+        new_path_dirs: list[str] = []
+        for folder in candidate_dirs:
+            norm = os.path.normcase(folder)
+            if norm not in path_entries:
+                new_path_dirs.append(folder)
+                path_entries.add(norm)
+            if norm not in _REGISTERED_CUDA_DLL_DIRS:
+                _REGISTERED_CUDA_DLL_DIRS.add(norm)
+                add_dll = getattr(os, "add_dll_directory", None)
+                if callable(add_dll):
+                    try:
+                        _REGISTERED_CUDA_DLL_HANDLES.append(add_dll(folder))
+                    except OSError:
+                        pass
+        if new_path_dirs:
+            os.environ["PATH"] = os.pathsep.join([*new_path_dirs, current_path]) if current_path else os.pathsep.join(new_path_dirs)
+        return candidate_dirs
+
+
 def _probe_cuda_uncached() -> dict[str, Any]:
+    _register_app_cuda_dll_directories()
     result: dict[str, Any] = {
         "available": False,
         "deviceCount": 0,
@@ -784,6 +824,17 @@ def _probe_cuda_uncached() -> dict[str, Any]:
     if count <= 0:
         result["reason"] = "未检测到可用的 NVIDIA CUDA 设备或驱动。"
         return result
+
+    if os.name == "nt" and getattr(ctranslate2, "__file__", None):
+        import ctypes
+        try:
+            ctypes.WinDLL("cublas64_12.dll")
+        except OSError:
+            result["reason"] = (
+                "未检测到 CUDA 12 运行库 (cublas64_12.dll)，当前自动使用 CPU；"
+                "如需 GPU 加速可在「设置 → AI 服务 → 本地检索 → 高级设置」下载 NVIDIA 加速组件。"
+            )
+            return result
 
     result["available"] = True
     return result
@@ -1971,6 +2022,7 @@ class VoiceTranscriptionService:
         self._transition_cuda_to_cpu_fallback(
             generation,
             "CUDA 推理初始化失败，已自动回退到 CPU。",
+            cancel_event=cancel_event,
         )
         self._raise_if_cancelled(cancel_event)
 
@@ -1998,10 +2050,18 @@ class VoiceTranscriptionService:
             self._release_inference_model()
         return text, info, cpu_device, cpu_compute_type
 
-    def _transition_cuda_to_cpu_fallback(self, _expected_generation: int, reason: str) -> None:
+    def _transition_cuda_to_cpu_fallback(
+        self,
+        _expected_generation: int,
+        reason: str,
+        *,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> None:
         with self._inference_condition:
             while self._model_transitioning and not self._retired:
-                self._inference_condition.wait()
+                self._raise_if_cancelled(cancel_event)
+                self._inference_condition.wait(timeout=0.05 if cancel_event is not None else 0.2)
+            self._raise_if_cancelled(cancel_event)
             if self._retired:
                 raise VoiceTranscriptionError("service_retired", "语音识别配置已更新，请重试。")
             if (
@@ -2011,7 +2071,11 @@ class VoiceTranscriptionService:
                 return
             self._model_transitioning = True
             while self._active_inferences > 0:
-                self._inference_condition.wait()
+                if cancel_event is not None and cancel_event.is_set():
+                    self._model_transitioning = False
+                    self._inference_condition.notify_all()
+                    raise _VoiceTranscriptionCancelled()
+                self._inference_condition.wait(timeout=0.05 if cancel_event is not None else None)
 
         try:
             self._release_loaded_model_unlocked()
@@ -2137,6 +2201,8 @@ class VoiceTranscriptionService:
 
     @staticmethod
     def _load_faster_whisper_model(config: VoiceTranscriptionConfig) -> Any:
+        if config.device == VOICE_TRANSCRIPTION_DEVICE_CUDA:
+            _register_app_cuda_dll_directories()
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:

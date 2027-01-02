@@ -304,7 +304,8 @@
               @locate="locateInChat"
               @filter-session="filterBySession"
               @filter-sender="filterBySender"
-              @preview-image="previewImageUrl = $event"
+              @preview-image="openImagePreview"
+              @preview-video="openVideoPreview"
             />
 
             <button
@@ -626,25 +627,12 @@
       </section>
     </div>
 
-    <!-- Image Preview Lightbox -->
-    <Teleport to="body">
-      <div
-        v-if="previewImageUrl"
-        class="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-6"
-        @click.self="previewImageUrl = ''"
-      >
-        <div class="relative max-h-[90vh] max-w-[90vw]">
-          <img :src="previewImageUrl" alt="撤回图片大图" class="max-h-[86vh] max-w-[88vw] rounded-lg object-contain shadow-2xl" />
-          <button
-            type="button"
-            class="absolute -top-3 -right-3 flex h-8 w-8 items-center justify-center rounded-full bg-black/75 text-white hover:bg-black"
-            @click="previewImageUrl = ''"
-          >
-            ✕
-          </button>
-        </div>
-      </div>
-    </Teleport>
+    <!-- Image & Video Preview Modal -->
+    <RevokeMediaPreviewModal
+      :media="previewMedia"
+      @close="previewMedia = null"
+      @locate="locateInChat"
+    />
 
     <!-- Floating Toast Notification -->
     <Transition name="toast">
@@ -672,6 +660,7 @@
 <script setup>
 import { onActivated } from 'vue'
 import { storeToRefs } from 'pinia'
+import RevokeMediaPreviewModal from '~/components/antirecall/RevokeMediaPreviewModal.vue'
 import RevokeMessageCard from '~/components/antirecall/RevokeMessageCard.vue'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
@@ -725,7 +714,27 @@ const feedUsername = ref(String(route.query?.username || '').trim())
 const feedMode = ref('intercepted') // intercepted | all
 const feedSender = ref('')
 const feedKeyword = ref('')
-const previewImageUrl = ref('')
+const previewMedia = ref(null)
+
+const openImagePreview = (payload) => {
+  const url = typeof payload === 'string' ? payload : String(payload?.url || '').trim()
+  if (!url) return
+  previewMedia.value = {
+    kind: 'image',
+    url,
+    item: typeof payload === 'object' ? payload?.item || null : null
+  }
+}
+
+const openVideoPreview = (payload) => {
+  if (!payload) return
+  previewMedia.value = {
+    kind: 'video',
+    videoUrl: String(payload.videoUrl || '').trim(),
+    posterUrl: String(payload.posterUrl || '').trim(),
+    item: payload.item || null
+  }
+}
 let feedRequestSeq = 0
 let feedKeywordTimer = null
 
